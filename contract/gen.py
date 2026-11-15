@@ -241,6 +241,8 @@ def generate(out=OUT, src=SRC):
         p = out / name
         if not p.exists() or p.read_text(encoding="utf-8") != text:
             p.write_text(text, encoding="utf-8")
+        else:
+            p.touch()      # 內容沒變也更新時間，make 才不會每次都重產
     return sorted(files)
 
 
