@@ -177,12 +177,15 @@ end
 local function make_styles(spec, mid, small, m, gap, rows)
   local W = spec.width
   local avail_w = W - 2 * m
-  local maxlabel, maxvalue, maxdetail = 0, 0, 0
+  local maxlabel, maxvalue, maxdetail, anysoon = 0, 0, 0, false
   for _, r in ipairs(rows) do
     maxlabel = math.max(maxlabel, #(r.label or ""))
     maxvalue = math.max(maxvalue, #(r.value_text or ""))
     maxdetail = math.max(maxdetail, #(r.detail or ""))
+    if r.soon then anysoon = true end
   end
+  -- mini 沒有 detail 欄：soon 的列在數字後面多一個 !（例如 66%!、X!），所以 mini 驗寬度時要多留一個字
+  local maxvalue_mini = maxvalue + (anysoon and 1 or 0)
   return {
     { name = "tall", h = mid.h + 3 + small.h,
       ok = function()
@@ -195,7 +198,7 @@ local function make_styles(spec, mid, small, m, gap, rows)
       end },
     { name = "mini", h = small.h + 2,
       ok = function()
-        return avail_w - maxlabel * small.w - maxvalue * small.w - 2 * gap >= 16
+        return avail_w - maxlabel * small.w - maxvalue_mini * small.w - 2 * gap >= 16
       end },
   }
 end
@@ -253,7 +256,8 @@ end
 -- 橫條清單：標題列＋每列一個「標籤、百分比條、數字、說明」。
 -- opts:
 --   title / title_mask、right / right_mask：標題列左右兩邊（文字或 raster.text 遮罩 {w,h,bits}；遮罩優先）
---   rows：{ { label =, value = 0..100 或 nil（讀不到＝空框）, value_text =, detail =, level = "ok"|"warn"|"bad"|"unknown" }, ... }
+--   rows：{ { label =, value = 0..100 或 nil（讀不到＝空框；用光的列也不填，只畫外框）, value_text =, detail =,
+--           level = "ok"|"warn"|"bad"|"unknown", soon = 快重置就 true（tall／compact 顯示在 detail，mini 沒有 detail 欄就跟在數字後面） }, ... }
 -- 回傳 scene, shown：shown 是實際畫出的列數（放不下的尾端列會被丟掉，呼叫端應先用 bar_list_capacity 取前幾列）。
 -- 列數少時用比較大的樣式，多時自動縮成 compact、mini，所以同一份 app 在不同螢幕都能用。
 function L.bar_list(spec, o)
@@ -286,13 +290,15 @@ function L.bar_list(spec, o)
   local pitch = style.h + extra
   local avail_w = W - 2 * m
 
-  local maxlabel, maxvalue, maxdetail = 0, 0, 0
+  local maxlabel, maxvalue, maxdetail, showsoon = 0, 0, 0, false
   for i = 1, shown do
     local r = rows[i]
     maxlabel = math.max(maxlabel, #(r.label or ""))
     maxvalue = math.max(maxvalue, #(r.value_text or ""))
     maxdetail = math.max(maxdetail, #(r.detail or ""))
+    if style.name == "mini" and r.soon then showsoon = true end
   end
+  if showsoon then maxvalue = maxvalue + 1 end -- mini 的 ! 跟在數字後面，這裡多留一個字
 
   local function bar(x, by, bw, bh, r)
     els[#els + 1] = { kind = "rect", x = x, y = by, w = bw, h = bh, color = fg }
@@ -317,6 +323,7 @@ function L.bar_list(spec, o)
     local ry = y + (i - 1) * pitch
     local vcolor = (r.level == "bad") and lc.bad or fg
     local vt = r.value_text or ""
+    if style.name == "mini" and r.soon then vt = vt .. "!" end -- mini 沒有 detail 欄，! 跟在數字後
     if style.name == "tall" then
       txt(m, ry, r.label, mid)
       txt(W - m - #vt * mid.w, ry, vt, mid, vcolor)
