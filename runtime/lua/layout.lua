@@ -237,20 +237,31 @@ local function header(spec, o, els, m, gap, fg, mid, small, y)
 end
 
 -- 這個螢幕最多放得下幾列「看得清楚」的橫條（用 compact；放不下才用 mini）。
--- opts.label_chars（預設 9）、opts.value_chars（預設 4，例如 "100%"）是最長的字數。
+-- opts.label_chars（預設 9）、opts.value_chars（預設 4，例如 "100%"）是最長的字數；只給規格不給列數時是保守估計。
+-- 有實際列數時多給 opts.rows（列數）、opts.detail_chars（說明最長字數）：照 bar_list 選樣式的同一套規則
+--（tall→compact→mini，寬度夠而且全部列放得下才選），回傳版面實際會畫出的列數；真的太多就跟 bar_list 一樣用 mini 硬塞。
 function L.bar_list_capacity(spec, o)
   o = o or {}
   local m = bl_margin(spec)
   local gap = math.max(2, m)
   local mid, small = mid_small(spec)
   local probe = { { label = string.rep("X", o.label_chars or 9), value_text = string.rep("9", o.value_chars or 4),
-                    detail = "" } }
+                    detail = string.rep("D", o.detail_chars or 0) } }
   local styles = make_styles(spec, mid, small, m, gap, probe)
   local top = has_header(spec) and (m + header_total(mid.h)) or m
   local avail = spec.height - top - m
-  local st = styles[2].ok() and styles[2] or styles[3]
-  local per_row = (st.name == "mini") and 4 or 5
-  return math.max(1, math.min(avail // st.h, (spec.max_elements - 3) // per_row))
+  if o.rows == nil then
+    local st = styles[2].ok() and styles[2] or styles[3]
+    local per_row = (st.name == "mini") and 4 or 5
+    return math.max(1, math.min(avail // st.h, (spec.max_elements - 3) // per_row))
+  end
+  for _, st in ipairs(styles) do
+    if st.ok() and o.rows * st.h <= avail then
+      local per_row = (st.name == "mini") and 4 or 5
+      return math.max(1, math.min(o.rows, avail // st.h, (spec.max_elements - 3) // per_row))
+    end
+  end
+  return math.max(1, math.min(o.rows, avail // styles[3].h, (spec.max_elements - 3) // 4))
 end
 
 -- 橫條清單：標題列＋每列一個「標籤、百分比條、數字、說明」。
