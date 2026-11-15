@@ -1,0 +1,148 @@
+# EdgeWeave 能力契約 v0（草稿）
+# 這是能力種類、方法、數據點與保留 topic 的唯一定義。
+# 其他程式一律讀由它產生的檔案，不抄這裡的數字。
+#
+# 型別：bool、int、float、text、bytes、list<T>、以及下面 [types.*] 定義的結構。
+# 數據點（data）：節點主動發布；方法（methods）：別人呼叫、有回覆。
+# 規格（spec）：節點在能力宣告裡填的固定值，app 用它決定版面或做法。
+
+contract_version = 0
+
+[topics]                       # BorrowLink Message profile 的 16-bit topic
+manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
+rpc_request   = 0x0002
+rpc_reply     = 0x0003
+directory     = 0x0004         # Hub 發布：能力池有變動
+data_first    = 0x0100         # 0x0100 起由各節點的宣告分配給數據點
+
+[permissions]                  # 只有這四類，各自 自動／先問我
+read    = "讀數據"
+control = "控制輸出"
+capture = "麥克風與相機"
+network = "借網路"
+
+# ---------------------------------------------------------------- 螢幕
+
+[capability."display.scene"]
+summary = "宣告式場景。整份驗證，不過就整份拒絕。"
+permission = "control"
+
+  [capability."display.scene".spec]
+  width        = "int"
+  height       = "int"
+  palette      = "list<text>"   # 顏色是列舉，例如 ["white","black","red","yellow"]；彩色螢幕列出支援的具名色
+  font_tiers   = "list<text>"   # 例如 ["small","medium","large"]，每級的字寬字高由渲染器的度量表決定
+  max_elements = "int"
+  max_mask_bytes = "int"
+  refresh      = "text"         # "fast" 連續重繪／"slow" 整頁刷新需數秒
+  sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
+
+  [capability."display.scene".methods.show]
+  args   = { scene = "Scene" }
+  result = { ok = "bool", error = "text" }   # error 指出第幾個元素、違反哪一條
+
+  [capability."display.scene".methods.snapshot]
+  summary = "讀回目前 framebuffer，當作真機證據"
+  args    = {}
+  result  = { width = "int", height = "int", format = "text", pixels = "bytes" }
+
+[types.Scene]
+background = "text"            # palette 裡的顏色
+elements   = "list<Element>"
+
+[types.Element]
+kind   = "text"                # "text" | "rect" | "polyline" | "mask"
+x      = "int"
+y      = "int"
+w      = "int"                 # rect、mask
+h      = "int"
+color  = "text"
+text   = "text"                # kind=text，只能含該字級度量表涵蓋的字符
+tier   = "text"                # kind=text
+filled = "bool"                # kind=rect
+points = "list<int>"           # kind=polyline：x0,y0,x1,y1,...
+stroke = "int"                 # kind=polyline 線寬，驗證邊界時要算進去
+bits   = "bytes"               # kind=mask：1 bpp，每列補齊到整個位元組
+
+# ---------------------------------------------------------------- 輸入
+
+[capability."input.button"]
+summary = "實體按鈕"
+permission = "read"
+  [capability."input.button".spec]
+  label = "text"
+  [capability."input.button".data.event]
+  type = "text"                # "down" | "up" | "click" | "long"
+
+[capability."input.touch"]
+summary = "觸控"
+permission = "read"
+  [capability."input.touch".spec]
+  width  = "int"
+  height = "int"
+  [capability."input.touch".data.event]
+  type = "TouchEvent"
+
+[types.TouchEvent]
+kind = "text"                  # "tap" | "down" | "move" | "up"
+x = "int"
+y = "int"
+
+# ---------------------------------------------------------------- 感測
+
+[capability."sense.temperature"]
+permission = "read"
+  [capability."sense.temperature".data.value]
+  type = "float"
+  unit = "C"
+
+[capability."sense.humidity"]
+permission = "read"
+  [capability."sense.humidity".data.value]
+  type = "float"
+  unit = "%RH"
+
+[capability."sense.battery"]
+permission = "read"
+  [capability."sense.battery".data.value]
+  type = "float"
+  unit = "%"
+
+# ---------------------------------------------------------------- 輸出
+
+[capability."actuator.led"]
+permission = "control"
+  [capability."actuator.led".spec]
+  colors = "list<text>"        # ["on"] 或具名色
+  [capability."actuator.led".methods.set]
+  args   = { color = "text", on = "bool" }
+  result = { ok = "bool" }
+
+[capability."audio.tone"]
+permission = "control"
+  [capability."audio.tone".methods.play]
+  args   = { hz = "int", ms = "int" }
+  result = { ok = "bool" }
+
+# ---------------------------------------------------------------- host 提供
+
+[capability."raster.text"]
+summary = "把任意文字（含中文）排版並點陣化成 1 bpp 遮罩"
+permission = "read"
+  [capability."raster.text".methods.render]
+  args   = { text = "text", px = "int", max_width = "int" }
+  result = { w = "int", h = "int", bits = "bytes" }
+
+[capability."ai.llm"]
+summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。"
+permission = "network"
+  [capability."ai.llm".methods.complete]
+  args   = { prompt = "text", max_tokens = "int" }
+  result = { text = "text" }
+
+[capability."net.http"]
+summary = "由提供者代送 HTTP（對應 BorrowLink HTTP profile）"
+permission = "network"
+  [capability."net.http".methods.request]
+  args   = { method = "text", url = "text", headers = "text", body = "bytes" }
+  result = { status = "int", headers = "text", body = "bytes" }

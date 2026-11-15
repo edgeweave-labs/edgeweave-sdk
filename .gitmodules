@@ -1,0 +1,3 @@
+[submodule "deps/borrowlink"]
+	path = deps/borrowlink
+	url = https://github.com/edgeweave-labs/borrowlink.git
