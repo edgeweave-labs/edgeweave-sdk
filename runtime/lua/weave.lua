@@ -62,6 +62,11 @@ end
 
 print = weave.log       -- print 會弄壞和 Hub 的協定，改成寫進 trace
 
+-- 單調時鐘（秒）。只拿來算「過了多久」，不是日期時間（沙箱沒有 os.time）；要日期時間找提供者要。
+function weave.now()
+  return P.now()
+end
+
 function weave.sleep(seconds)
   if type(seconds) ~= "number" or seconds < 0 then error("weave.sleep 要一個非負的秒數", 2) end
   if not co_isyieldable() then error("weave.sleep 只能在主程式或回呼裡呼叫", 2) end
@@ -153,6 +158,7 @@ function weave._on_message(msg)
   local op = msg.op
   if op == "init" then
     weave.metrics = msg.metrics or {}
+    weave.settings = msg.settings or {}
     weave.app_id = msg.app
     for name, n in pairs(msg.needs or {}) do
       needs["\0" .. name] = true
@@ -186,6 +192,20 @@ function weave._on_message(msg)
   elseif op == "lost" then
     local cap = handles[msg.handle]
     if cap then cap.online = false end
+  elseif op == "advance" then
+    -- 只有 weave-rt --virtual-clock 才有：時鐘往前撥 seconds 秒，途中到期的睡眠依時間順序、
+    -- 各自在它到期的那一刻醒來（一次撥很久也不會漏掉中間的週期）。
+    if not P.is_virtual() then
+      report("advance", "不是 --virtual-clock 模式，忽略 advance")
+      return
+    end
+    local target = P.now() + (tonumber(msg.seconds) or 0)
+    while sleepers[1] and sleepers[1].at <= target do
+      local e = table.remove(sleepers, 1)
+      P.set_now(e.at)
+      step(e.co)
+    end
+    P.set_now(target)
   elseif op == "quit" then
     P.quit()
   end

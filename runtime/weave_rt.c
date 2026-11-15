@@ -33,6 +33,8 @@ static int g_quit = 0;
 static double g_turn_start = 0.0;
 static double g_budget = DEFAULT_CPU_BUDGET_S;
 static const char *g_app_path = NULL;
+static int g_virtual = 0;          /* --virtual-clock：時間只在 Hub 送 advance 時前進（測試用，不等真的時間） */
+static double g_vnow = 0.0;
 
 static double now_s(void)
 {
@@ -107,7 +109,27 @@ static int p_send(lua_State *L)
 
 static int p_now(lua_State *L)
 {
-    lua_pushnumber(L, now_s());
+    lua_pushnumber(L, g_virtual ? g_vnow : now_s());
+    return 1;
+}
+
+/* P.set_now(t)：只有 --virtual-clock 時有效；時間只能往前 */
+static int p_set_now(lua_State *L)
+{
+    double t = luaL_checknumber(L, 1);
+    if (!g_virtual) {
+        return luaL_error(L, "不是 --virtual-clock 模式，不能撥時鐘");
+    }
+    if (t < g_vnow) {
+        return luaL_error(L, "時鐘不能倒退");
+    }
+    g_vnow = t;
+    return 0;
+}
+
+static int p_is_virtual(lua_State *L)
+{
+    lua_pushboolean(L, g_virtual);
     return 1;
 }
 
@@ -289,6 +311,9 @@ static void tick(lua_State *L)
 static int next_timeout_ms(lua_State *L)
 {
     int top = lua_gettop(L), ms = -1;
+    if (g_virtual) {
+        return -1;                 /* 虛擬時鐘：只在 advance 時才有睡眠到期 */
+    }
     if (call_weave(L, "_timeout", 0) == LUA_OK && lua_isnumber(L, -1)) {
         double d = lua_tonumber(L, -1) * 1000.0;
         ms = d > 3600000.0 ? 3600000 : (int)(d + 0.999);
@@ -305,12 +330,19 @@ int main(int argc, char **argv)
     int eof = 0;
 
     if (argc < 2) {
-        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒]\n");
+        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock]\n");
         return 2;
     }
     g_app_path = argv[1];
-    if (argc >= 4 && strcmp(argv[2], "--budget") == 0) {
-        g_budget = atof(argv[3]);
+    {
+        int i;
+        for (i = 2; i < argc; ++i) {
+            if (strcmp(argv[i], "--budget") == 0 && i + 1 < argc) {
+                g_budget = atof(argv[++i]);
+            } else if (strcmp(argv[i], "--virtual-clock") == 0) {
+                g_virtual = 1;
+            }
+        }
     }
     L = lua_newstate(limited_alloc, NULL);
     if (L == NULL) {
@@ -318,7 +350,11 @@ int main(int argc, char **argv)
     }
     open_sandbox_libs(L);
 
-    lua_createtable(L, 0, 4);
+    lua_createtable(L, 0, 6);
+    lua_pushcfunction(L, p_set_now);
+    lua_setfield(L, -2, "set_now");
+    lua_pushcfunction(L, p_is_virtual);
+    lua_setfield(L, -2, "is_virtual");
     lua_pushcfunction(L, p_send);
     lua_setfield(L, -2, "send");
     lua_pushcfunction(L, p_now);
