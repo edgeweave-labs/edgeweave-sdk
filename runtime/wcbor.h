@@ -1,0 +1,22 @@
+/* Lua 值 <-> CBOR（和 contract/cbor.py 同一個子集）。
+ * Lua 的字串沒有 text／bytes 之分：一律編成 bytes；Hub 依契約型別轉成 text。
+ * 空 table 編成 map；有 1..n 連續整數鍵的編成 array。 */
+#ifndef WCBOR_H
+#define WCBOR_H
+
+#include <lua.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    uint8_t *p;
+    size_t n, cap;
+} wbuf;
+
+void wbuf_free(wbuf *b);
+/* 把 idx 處的值編進 b。失敗回傳 NULL，成功回傳 ""；錯誤訊息是靜態字串。 */
+const char *wcbor_encode(lua_State *L, int idx, wbuf *b);
+/* 解一個值並 push 到堆疊；*used 是消耗的 bytes。失敗回傳錯誤訊息，否則 NULL。 */
+const char *wcbor_decode(lua_State *L, const uint8_t *p, size_t n, size_t *used);
+
+#endif

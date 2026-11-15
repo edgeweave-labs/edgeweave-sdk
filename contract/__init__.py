@@ -29,6 +29,6 @@ def load():
     return _cache
 
 
-def checker():
+def checker(lenient=False):
     from contract.types import Checker
-    return Checker(load())
+    return Checker(load(), lenient=lenient)

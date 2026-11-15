@@ -42,10 +42,16 @@ def refs(t):
 
 
 class Checker:
-    """用契約字典檢查值。檢查失敗丟 ValueError，訊息帶路徑。"""
+    """用契約字典檢查值。檢查失敗丟 ValueError，訊息帶路徑。
 
-    def __init__(self, contract):
+    lenient=True 只給 app 的輸入用：Lua 沒有 text／bytes、整數／浮點、list／map（空 table）的區分，
+    所以放寬成：text 可以收 bytes（要是合法 UTF-8）、int 可以收整數值的 float、
+    空的 map 可以當 list、空的 list 可以當 map。其他規則不變。
+    """
+
+    def __init__(self, contract, lenient=False):
         self.c = contract
+        self.lenient = lenient
 
     def check(self, typ, value, path="$"):
         """檢查並回傳正規化後的值（int 給 float 欄位會轉成 float）。"""
@@ -54,10 +60,14 @@ class Checker:
         if kind == "prim":
             return self._prim(x, value, path)
         if kind == "list":
+            if self.lenient and value == {}:
+                value = []
             if not isinstance(value, list):
                 raise ValueError("%s：應為 list" % path)
             return [self.check(x, v, "%s[%d]" % (path, i)) for i, v in enumerate(value)]
         if kind == "map":
+            if self.lenient and value == []:
+                value = {}
             if not isinstance(value, dict):
                 raise ValueError("%s：應為 map" % path)
             out = {}
@@ -75,6 +85,8 @@ class Checker:
             if not isinstance(v, bool):
                 raise ValueError("%s：應為 bool" % path)
         elif name == "int":
+            if self.lenient and isinstance(v, float) and v.is_integer():
+                return int(v)
             if isinstance(v, bool) or not isinstance(v, int):
                 raise ValueError("%s：應為 int" % path)
         elif name == "float":
@@ -82,6 +94,11 @@ class Checker:
                 raise ValueError("%s：應為 float" % path)
             return float(v)
         elif name == "text":
+            if self.lenient and isinstance(v, (bytes, bytearray)):
+                try:
+                    return bytes(v).decode("utf-8")
+                except UnicodeDecodeError:
+                    raise ValueError("%s：text 不是合法的 UTF-8" % path) from None
             if not isinstance(v, str):
                 raise ValueError("%s：應為 text" % path)
         elif name == "bytes":
@@ -92,6 +109,8 @@ class Checker:
 
     def _ref(self, name, v, path):
         enums = self.c["enums"]
+        if self.lenient and isinstance(v, (bytes, bytearray)) and (name == "Color" or name in enums):
+            v = self._prim("text", v, path)
         if name == "Color":
             if v not in self.c["colors"]:
                 raise ValueError("%s：未知的顏色 %r" % (path, v))
@@ -106,6 +125,8 @@ class Checker:
 
     def fields(self, spec, value, path="$"):
         """spec：欄位名 → 型別字串（可帶 ?）。嚴格：多餘的欄位算錯。"""
+        if self.lenient and value == []:
+            value = {}
         if not isinstance(value, dict):
             raise ValueError("%s：應為 map" % path)
         out = {}
