@@ -979,12 +979,10 @@ static void present(node *n, int with_marker)
     const node_board *b = n->cfg.board;
 
     if (with_marker) {
-        /* 標記只畫在交給面板的那一份；n->fb（和存下來的）仍是乾淨的畫面 */
-        static uint8_t shown[NODE_FB_MAX];
-        size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
-        memcpy(shown, n->fb, px);
-        draw_offline_marker(n, shown);
-        (void)n->plat.display_present(n->plat.ctx, shown, b->scene.width, b->scene.height);
+        /* 標記只畫在交給面板的這一次；存下來的畫面是乾淨的，刷新完再從它還原 */
+        draw_offline_marker(n, n->fb);
+        (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
+        fb_restore(n);
     } else {
         (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
     }
