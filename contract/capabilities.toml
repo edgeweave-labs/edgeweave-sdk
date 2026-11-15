@@ -328,7 +328,7 @@ permission = "control"
   result = { nodes = "list<any>" }
 
   [capability."hub.deploy".methods.versions]
-  summary = "一個小專案可上線的版本（最近動過 apps/<name>/ 的 commit，新的在前）、現在線上的是哪一版、最近上線過的版本。dirty＝工作目錄還有沒 commit 的改動（它們不會上線）。"
+  summary = "一個小專案可上線的版本（最近動過 apps/<name>/ 的 commit，新的在前）、現在線上的是哪一版、最近上線過的版本。dirty＝工作目錄還有沒 commit 的改動（它們不會上線）。每個版本的 same_content＝它會上線的內容和現在線上的一樣（只改縮圖、設計稿，或「回到這一版」產生的新 commit，內容相同）。"
   args   = { app = "text", limit = "int?" }
   result = { ok = "bool", message = "text", versions = "list<any>", current = "text?", history = "list<any>", dirty = "bool" }
 
@@ -366,6 +366,11 @@ permission = "control"
   summary = "登記一個節點的種類：fw-host（Linux 版 C 節點）、device（真裝置）、unknown（取消登記）。模擬節點（有 sim.control 的）自動認出，不需要登記。種類只是標示，讓介面和證據分得清模擬與真機。"
   args   = { node = "text", kind = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.evidence]
+  summary = "某個上線的小專案在某台裝置上最後一次讀回的畫面（PNG，base64 文字）：給工作台顯示，不必讀狀態目錄的檔案。模擬節點與 Linux 版 C 節點的圖 real_device 是 false，不是真機結果。"
+  args   = { app = "text", node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", app = "text?", node = "text?", sha256 = "text?", at = "float?", width = "int?", height = "int?", real_device = "bool?", node_kind = "text?", note = "text?", png_base64 = "text?" }
 
   [capability."hub.deploy".methods.status]
   summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
