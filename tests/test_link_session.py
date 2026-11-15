@@ -1,0 +1,247 @@
+import asyncio
+import struct
+import unittest
+
+from link import message as M
+from link import session, wire
+
+
+def run(coro):
+    return asyncio.run(asyncio.wait_for(coro, 5))
+
+
+class Pair:
+    """在 127.0.0.1 上開一個回應端，測試對它發起連線。"""
+
+    def __init__(self, **respond_kw):
+        self.respond_kw = respond_kw
+        self.raws = []
+        self.server_session = asyncio.get_running_loop().create_future()
+        self.server_error = asyncio.get_running_loop().create_future()
+
+    async def __aenter__(self):
+        async def on_conn(r, w):
+            try:
+                s = await session.respond(r, w, 0xAAAA, **self.respond_kw)
+                self.server_session.set_result(s)
+            except Exception as e:  # noqa: BLE001
+                self.server_error.set_result(e)
+        self.server = await asyncio.start_server(on_conn, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *a):
+        self.server.close()
+        self.server.close_clients()
+        for _, w in self.raws:
+            w.close()
+        await self.server.wait_closed()
+
+    async def connect(self, **kw):
+        r, w = await asyncio.open_connection("127.0.0.1", self.port)
+        self.raws.append((r, w))
+        return r, w
+
+
+class SessionTests(unittest.TestCase):
+    def test_handshake_and_messages(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=0x1234)
+                s = await p.server_session
+                self.assertEqual((c.peer_node_id, s.peer_node_id), (0xAAAA, 0xBBBB))
+                self.assertEqual((c.xid, s.xid), (0x1234, 0x1234))
+                self.assertEqual(c.profile, wire.PROFILE_MESSAGE)
+                await c.send_message(M.encode_publish(7, 0x0100, b"hi"))
+                got = M.decode(await s.recv_message())
+                self.assertEqual(got, {"cmd": "PUBLISH", "message_id": 7, "topic": 0x100, "payload": b"hi"})
+                await s.send_message(b"\x00")
+                self.assertEqual(await c.recv_message(), b"\x00")
+                await c.send_message(b"")          # 空訊息合法
+                self.assertEqual(await s.recv_message(), b"")
+                await c.close()
+        run(go())
+
+    def test_fragmentation_respects_peer_max_rx(self):
+        async def go():
+            async with Pair(max_rx=10) as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5, max_rx=64)
+                s = await p.server_session
+                self.assertEqual(c.peer_max_rx, 10)
+                big = bytes(range(256)) * 3
+                # 偷看線上實際送出的 frame：每個 payload ≤ 10，最後一個是 DATA_END_MESSAGE
+                sent = []
+                orig = c.writer.write
+                c.writer.write = lambda b: (sent.append(bytes(b)), orig(b))[1]
+                await c.send_message(big)
+                self.assertEqual(await s.recv_message(), big)
+                frames = [wire.frame_decode(b[3:]) for b in sent]
+                self.assertTrue(all(len(f["payload"]) <= 10 for f in frames))
+                self.assertEqual([f["opcode"] for f in frames[:-1]], [wire.OP_DATA] * (len(frames) - 1))
+                self.assertEqual(frames[-1]["opcode"], wire.OP_DATA_END_MESSAGE)
+                self.assertEqual([f["seq"] for f in frames], list(range(1, 1 + len(frames))))
+                # 另一個方向：伺服端要遵守 client 的 64
+                await s.send_message(big)
+                self.assertEqual(await c.recv_message(), big)
+        run(go())
+
+    def test_realtime_is_downgraded(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5, delivery=wire.DELIVERY_REALTIME)
+                s = await p.server_session
+                self.assertEqual((c.delivery, s.delivery), (wire.DELIVERY_RELIABLE, wire.DELIVERY_RELIABLE))
+        run(go())
+
+    def test_unsupported_profile_gets_reset(self):
+        async def go():
+            for profile in (wire.PROFILE_HTTP, wire.PROFILE_STREAM):
+                async with Pair() as p:
+                    r, w = await p.connect()
+                    with self.assertRaises(session.LinkReset) as cm:
+                        await session.initiate(r, w, 0xBBBB, xid=5, profile=profile)
+                    self.assertEqual(cm.exception.reason, wire.RESET_UNSUPPORTED_PROFILE)
+                    self.assertIsInstance(await p.server_error, session.LinkReset)
+        run(go())
+
+    def test_garbage_hello_gets_protocol_error(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                frame = wire.frame_encode(0, wire.OP_HELLO, b"\x01\x03\x00")   # 太短
+                w.write(struct.pack(">BH", 0, len(frame)) + frame)
+                await w.drain()
+                head = await r.readexactly(3)
+                f = wire.frame_decode(await r.readexactly(struct.unpack(">BH", head)[1]))
+                self.assertEqual((f["opcode"], f["payload"]), (wire.OP_RESET, bytes([wire.RESET_PROTOCOL_ERROR])))
+        run(go())
+
+    def _after_handshake(self, mutate):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                mutate(c)
+                await c.send_message(b"x")
+                with self.assertRaises(session.LinkReset) as cm:
+                    await s.recv_message()
+                self.assertTrue(cm.exception.local)
+                # client 這邊也會收到 RESET
+                with self.assertRaises(session.LinkReset) as cm2:
+                    await c.recv_message()
+                self.assertFalse(cm2.exception.local)
+                return cm.exception.reason, cm2.exception.reason
+        return run(go())
+
+    def test_seq_gap_resets(self):
+        def skip(c):
+            c.tx_seq = 5
+        self.assertEqual(self._after_handshake(skip), (wire.RESET_PROTOCOL_ERROR, wire.RESET_PROTOCOL_ERROR))
+
+    def test_repeated_seq_resets(self):
+        def back(c):
+            c.tx_seq = 0
+        self.assertEqual(self._after_handshake(back)[0], wire.RESET_PROTOCOL_ERROR)
+
+    def test_data_frame_on_control_channel_resets(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                frame = wire.frame_encode(1, wire.OP_DATA_END_MESSAGE, b"x")
+                w.write(struct.pack(">BH", session.CH_CONTROL, len(frame)) + frame)
+                await w.drain()
+                with self.assertRaises(session.LinkReset) as cm:
+                    await s.recv_message()
+                self.assertEqual(cm.exception.reason, wire.RESET_PROTOCOL_ERROR)
+        run(go())
+
+    def test_oversize_frame_and_message_limits(self):
+        async def go():
+            async with Pair(max_rx=16, max_message=100) as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5, max_rx=16)
+                s = await p.server_session
+                c.peer_max_rx = 16
+                await c.send_message(bytes(200))   # 切成 16 byte 的 frame，累積超過 100
+                with self.assertRaises(session.LinkReset) as cm:
+                    await s.recv_message()
+                self.assertEqual(cm.exception.reason, wire.RESET_LIMIT_EXCEEDED)
+            async with Pair(max_rx=16) as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                c.peer_max_rx = 1000               # 無視對方宣告的上限
+                await c.send_message(bytes(100))
+                with self.assertRaises(session.LinkReset) as cm:
+                    await s.recv_message()
+                self.assertEqual(cm.exception.reason, wire.RESET_LIMIT_EXCEEDED)
+        run(go())
+
+    def test_clean_close_and_abrupt_close(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                await c.close()
+                with self.assertRaises(session.LinkClosed):
+                    await s.recv_message()
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                w.close()
+                with self.assertRaises(session.LinkClosed):
+                    await s.recv_message()
+        run(go())
+
+    def test_realtime_channel_not_supported(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                frame = wire.frame_encode(1, wire.OP_DATA_END_MESSAGE, b"x")
+                w.write(struct.pack(">BH", session.CH_REALTIME, len(frame)) + frame)
+                await w.drain()
+                with self.assertRaises(session.LinkReset):
+                    await s.recv_message()
+        run(go())
+
+
+class MessageCodecTests(unittest.TestCase):
+    # PROTOCOL.md §11.1 沒有給 golden vector，這裡的位元組是照欄位表手算的（見回報）。
+    def test_vectors(self):
+        sub = M.encode_subscribe(0x0102, 0x1112131415161718, 0x0100, 60, M.QUEUE_LATEST)
+        self.assertEqual(sub.hex(), "01" "0102" "1112131415161718" "0100" "003c" "01")
+        self.assertEqual(M.encode_unsubscribe(0x0102, 0x1112131415161718, 0x0100).hex(),
+                         "02" "0102" "1112131415161718" "0100")
+        self.assertEqual(M.encode_publish(0xABCD, 0x0001, b"\xf6").hex(), "03" "abcd" "0001" "f6")
+        self.assertEqual(M.encode_deliver(0xABCD, 0x1112131415161718, 0x0001, b"\xf6").hex(),
+                         "04" "abcd" "1112131415161718" "0001" "f6")
+        self.assertEqual(M.encode_ack(0x0102, M.ACK_NO_CAPACITY).hex(), "05" "0102" "02")
+
+    def test_round_trip(self):
+        for raw in (M.encode_subscribe(1, 2, 3, 4, 2), M.encode_unsubscribe(1, 2, 3), M.encode_publish(1, 2, b""),
+                    M.encode_deliver(1, 2, 3, b"abc"), M.encode_ack(9, 4)):
+            self.assertIn(M.decode(raw)["cmd"], ("SUBSCRIBE", "UNSUBSCRIBE", "PUBLISH", "DELIVER", "ACK"))
+        d = M.decode(M.encode_deliver(5, 0x77, 0x0100, b"abc"))
+        self.assertEqual(d, {"cmd": "DELIVER", "message_id": 5, "source_node_id": 0x77, "topic": 0x100,
+                             "payload": b"abc"})
+
+    def test_rejects(self):
+        good = M.encode_subscribe(1, 2, 3, 4, 1)
+        for bad in (b"", b"\x09", good[:-1], good + b"\0", good[:-1] + b"\x07", b"\x02\x00", b"\x03\x00\x01",
+                    b"\x04" + bytes(10), b"\x05\x00\x01", b"\x05\x00\x01\x09"):
+            with self.assertRaises(M.MessageError, msg=bad.hex()):
+                M.decode(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

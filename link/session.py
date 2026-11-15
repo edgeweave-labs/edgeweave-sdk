@@ -1,0 +1,273 @@
+"""BorrowLink session：Stream binding（TCP）上的 HELLO／ACCEPT 與 Message 訊息收發。
+
+Stream binding（提案，見 docs/stream-binding.md）：TCP 上每個 frame 前面加
+channel(1 byte)＋length(2 bytes, big-endian)。P1 只做 profile=Message、RELIABLE 這條路徑。
+"""
+import asyncio
+import os
+import struct
+
+from link import wire
+
+CH_CONTROL, CH_RELIABLE, CH_REALTIME = 0, 1, 2
+DEFAULT_MAX_RX = 2048          # 我們願意收的單一 frame payload 上限（不含 3 bytes frame header）
+DEFAULT_MAX_MESSAGE = 256 * 1024
+MAX_RECORD = 0xFFFF            # length 欄位只有 2 bytes
+HANDSHAKE_TIMEOUT = 5.0
+
+
+class LinkClosed(Exception):
+    """對方正常結束（DATA_END_STREAM）或連線被關掉。"""
+
+
+class LinkReset(Exception):
+    """收到對方的 RESET，或我們因違規而送出 RESET。reason 是 wire.RESET_*。"""
+
+    def __init__(self, reason, msg="", local=False):
+        super().__init__("RESET %s%s%s" % (wire.RESET_NAMES.get(reason, hex(reason)),
+                                           "（本端送出）" if local else "（對方送來）", (" " + msg) if msg else ""))
+        self.reason = reason
+        self.local = local
+
+
+def _channel_for(opcode):
+    return CH_CONTROL if opcode in wire.CONTROL_OPCODES else CH_RELIABLE
+
+
+def _reset_reason_for(err):
+    if isinstance(err, wire.WireError) and err.code == "UNSUPPORTED_PROFILE":
+        return wire.RESET_UNSUPPORTED_PROFILE
+    if isinstance(err, wire.WireError) and err.code == "UNSUPPORTED_OPCODE":
+        return wire.RESET_UNSUPPORTED_OPCODE
+    return wire.RESET_PROTOCOL_ERROR
+
+
+class Session:
+    def __init__(self, reader, writer, *, role, xid, profile, delivery, my_node_id, peer_node_id,
+                 peer_max_rx, my_max_rx, max_message=DEFAULT_MAX_MESSAGE):
+        self.reader, self.writer = reader, writer
+        self.role = role
+        self.xid, self.profile, self.delivery = xid, profile, delivery
+        self.my_node_id, self.peer_node_id = my_node_id, peer_node_id
+        self.peer_max_rx, self.my_max_rx = peer_max_rx, my_max_rx
+        self.max_message = max_message
+        self.tx_seq = 1            # HELLO／ACCEPT 已用掉 seq 0
+        self.rx_seq = 1
+        self._buf = bytearray()
+        self._wlock = asyncio.Lock()
+        self.closed = False
+        self._eof = False
+        self.status_log = []
+
+    # -------------------------------------------------------- 底層 frame 收發
+
+    async def _send_frame(self, opcode, payload=b""):
+        data = wire.frame_encode(self.tx_seq, opcode, payload)
+        self.tx_seq = (self.tx_seq + 1) & 0xFFFF
+        ch = _channel_for(opcode)
+        self.writer.write(struct.pack(">BH", ch, len(data)) + data)
+        await self.writer.drain()
+
+    async def _read_frame(self):
+        try:
+            ch, frame = await read_record(self.reader, self.my_max_rx + wire.FRAME_HEADER_SIZE)
+        except LinkReset as e:
+            if e.local:
+                await self.reset(e.reason)
+            raise
+        try:
+            f = wire.frame_decode(frame)
+        except wire.WireError as e:
+            await self._reset_local(_reset_reason_for(e), str(e))
+        if ch == CH_REALTIME:
+            await self._reset_local(wire.RESET_PROTOCOL_ERROR, "P1 不支援 Realtime channel")
+        if _channel_for(f["opcode"]) != ch:
+            await self._reset_local(wire.RESET_PROTOCOL_ERROR, "frame 送錯 channel")
+        if f["seq"] != self.rx_seq:
+            await self._reset_local(wire.RESET_PROTOCOL_ERROR, "seq 不連續（收到 %d，應為 %d）" % (f["seq"], self.rx_seq))
+        self.rx_seq = (self.rx_seq + 1) & 0xFFFF
+        if len(f["payload"]) > self.my_max_rx and f["opcode"] in wire.DATA_OPCODES:
+            await self._reset_local(wire.RESET_LIMIT_EXCEEDED, "frame payload 超過 max_rx_payload")
+        return f
+
+    async def _reset_local(self, reason, msg=""):
+        await self.reset(reason)
+        raise LinkReset(reason, msg, local=True)
+
+    # -------------------------------------------------------- 邏輯訊息
+
+    async def send_message(self, payload):
+        """把一則邏輯訊息切成 DATA…DATA_END_MESSAGE 送出（每個 frame ≤ 對方的 max_rx_payload）。"""
+        if self.closed:
+            raise LinkClosed("session 已結束")
+        payload = bytes(payload)
+        step = self.peer_max_rx
+        async with self._wlock:
+            if not payload:
+                await self._send_frame(wire.OP_DATA_END_MESSAGE, b"")
+                return
+            for i in range(0, len(payload), step):
+                chunk = payload[i:i + step]
+                last = i + step >= len(payload)
+                await self._send_frame(wire.OP_DATA_END_MESSAGE if last else wire.OP_DATA, chunk)
+
+    async def recv_message(self):
+        """回傳下一則完整邏輯訊息；對方正常結束時丟 LinkClosed，被 RESET 時丟 LinkReset。"""
+        while True:
+            if self._eof:
+                self.closed = True
+                raise LinkClosed("對方結束串流")
+            try:
+                f = await self._read_frame()
+            except (asyncio.IncompleteReadError, ConnectionError):
+                self.closed = True
+                raise LinkClosed("連線中斷") from None
+            op = f["opcode"]
+            if op in (wire.OP_DATA, wire.OP_DATA_END_MESSAGE, wire.OP_DATA_END_STREAM, wire.OP_DATA_END_MESSAGE_STREAM):
+                self._buf += f["payload"]
+                if len(self._buf) > self.max_message:
+                    await self._reset_local(wire.RESET_LIMIT_EXCEEDED, "邏輯訊息超過上限")
+                end_msg = op in (wire.OP_DATA_END_MESSAGE, wire.OP_DATA_END_MESSAGE_STREAM)
+                end_stream = op in (wire.OP_DATA_END_STREAM, wire.OP_DATA_END_MESSAGE_STREAM)
+                msg = None
+                if end_msg:
+                    msg = bytes(self._buf)
+                    self._buf.clear()
+                if end_stream:
+                    self._eof = True
+                if msg is not None:
+                    return msg
+                if end_stream:
+                    self.closed = True
+                    raise LinkClosed("對方結束串流")
+            elif op == wire.OP_STATUS:
+                self.status_log.append(f["payload"])
+            elif op == wire.OP_RESET:
+                self.closed = True
+                reason = f["payload"][0] if f["payload"] else wire.RESET_PROTOCOL_ERROR
+                raise LinkReset(reason)
+            else:  # 連線建立後又收到 HELLO／ACCEPT
+                await self._reset_local(wire.RESET_PROTOCOL_ERROR, "session 中途收到 HELLO／ACCEPT")
+
+    # -------------------------------------------------------- 結束
+
+    async def reset(self, reason):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            await self._send_frame(wire.OP_RESET, bytes([reason]))
+        except (ConnectionError, OSError):
+            pass
+        await self._close_transport()
+
+    async def close(self):
+        """正常結束本方向（DATA_END_STREAM）並關掉連線。"""
+        if not self.closed:
+            self.closed = True
+            try:
+                async with self._wlock:
+                    await self._send_frame(wire.OP_DATA_END_STREAM, b"")
+            except (ConnectionError, OSError):
+                pass
+        await self._close_transport()
+
+    async def _close_transport(self):
+        try:
+            self.writer.close()
+            await self.writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+
+
+async def read_record(reader, max_frame):
+    """讀一筆 stream binding 記錄，回傳 (channel, frame bytes)。"""
+    try:
+        head = await reader.readexactly(3)
+        ch, n = struct.unpack(">BH", head)
+        if n > max_frame:
+            raise LinkReset(wire.RESET_LIMIT_EXCEEDED, "frame 長度 %d 超過上限 %d" % (n, max_frame), local=True)
+        body = await reader.readexactly(n)
+    except asyncio.IncompleteReadError:
+        raise
+    if ch > CH_REALTIME:
+        raise LinkReset(wire.RESET_PROTOCOL_ERROR, "未知的 channel %d" % ch, local=True)
+    return ch, body
+
+
+def _write_record(writer, seq, opcode, payload):
+    data = wire.frame_encode(seq, opcode, payload)
+    writer.write(struct.pack(">BH", _channel_for(opcode), len(data)) + data)
+
+
+async def _read_control(reader, max_frame):
+    ch, frame = await read_record(reader, max_frame)
+    f = wire.frame_decode(frame)
+    if ch != CH_CONTROL:
+        raise LinkReset(wire.RESET_PROTOCOL_ERROR, "握手必須走 Control channel", local=True)
+    return f
+
+
+async def initiate(reader, writer, node_id, *, profile=wire.PROFILE_MESSAGE, delivery=wire.DELIVERY_RELIABLE,
+                   xid=None, max_rx=DEFAULT_MAX_RX, timeout=HANDSHAKE_TIMEOUT, max_message=DEFAULT_MAX_MESSAGE):
+    """發起端：送 HELLO，等 ACCEPT，回傳 Session。"""
+    if xid is None:
+        xid = int.from_bytes(os.urandom(2), "big") or 1
+    hello = wire.hello_encode(wire.VERSION, profile, delivery, xid, node_id, max_rx)
+    _write_record(writer, 0, wire.OP_HELLO, hello)
+    await writer.drain()
+    try:
+        f = await asyncio.wait_for(_read_control(reader, max_rx + 3), timeout)
+    except asyncio.IncompleteReadError:
+        raise LinkClosed("握手時連線中斷") from None
+    if f["opcode"] == wire.OP_RESET:
+        raise LinkReset(f["payload"][0] if f["payload"] else wire.RESET_PROTOCOL_ERROR)
+    if f["opcode"] != wire.OP_ACCEPT or f["seq"] != 0:
+        _write_record(writer, 1, wire.OP_RESET, bytes([wire.RESET_PROTOCOL_ERROR]))
+        raise LinkReset(wire.RESET_PROTOCOL_ERROR, "握手時收到預期外的 frame", local=True)
+    try:
+        acc = wire.accept_decode(f["payload"])
+    except wire.WireError as e:
+        _write_record(writer, 1, wire.OP_RESET, bytes([_reset_reason_for(e)]))
+        raise LinkReset(_reset_reason_for(e), str(e), local=True)
+    if acc["xid"] != xid or acc["delivery"] > delivery:      # 不能升級 delivery
+        _write_record(writer, 1, wire.OP_RESET, bytes([wire.RESET_PROTOCOL_ERROR]))
+        raise LinkReset(wire.RESET_PROTOCOL_ERROR, "ACCEPT 與 HELLO 不符", local=True)
+    return Session(reader, writer, role="initiator", xid=xid, profile=profile, delivery=acc["delivery"],
+                   my_node_id=node_id, peer_node_id=acc["node_id"], peer_max_rx=acc["max_rx_payload"],
+                   my_max_rx=max_rx, max_message=max_message)
+
+
+async def respond(reader, writer, node_id, *, profiles=(wire.PROFILE_MESSAGE,), max_rx=DEFAULT_MAX_RX,
+                  timeout=HANDSHAKE_TIMEOUT, max_message=DEFAULT_MAX_MESSAGE):
+    """回應端：等 HELLO，驗證後送 ACCEPT（REALTIME 降級成 RELIABLE），回傳 Session。
+    不支援的 profile 會先送 RESET：UNSUPPORTED_PROFILE 再丟 LinkReset。"""
+    async def bail(reason, msg):
+        _write_record(writer, 0, wire.OP_RESET, bytes([reason]))
+        try:
+            await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        raise LinkReset(reason, msg, local=True)
+
+    try:
+        f = await asyncio.wait_for(_read_control(reader, wire.HELLO_SIZE + 3), timeout)
+    except asyncio.IncompleteReadError:
+        raise LinkClosed("握手時連線中斷") from None
+    except wire.WireError as e:
+        await bail(_reset_reason_for(e), str(e))
+    if f["opcode"] != wire.OP_HELLO or f["seq"] != 0:
+        await bail(wire.RESET_PROTOCOL_ERROR, "第一個 frame 必須是 HELLO（seq 0）")
+    try:
+        hello = wire.hello_decode(f["payload"])
+    except wire.WireError as e:
+        await bail(_reset_reason_for(e), str(e))
+    if hello["profile"] not in profiles:
+        await bail(wire.RESET_UNSUPPORTED_PROFILE, "profile 0x%02x" % hello["profile"])
+    delivery = wire.DELIVERY_RELIABLE            # 只做 RELIABLE；REALTIME 降級
+    acc = wire.accept_encode(wire.VERSION, delivery, hello["xid"], node_id, max_rx)
+    _write_record(writer, 0, wire.OP_ACCEPT, acc)
+    await writer.drain()
+    return Session(reader, writer, role="responder", xid=hello["xid"], profile=hello["profile"], delivery=delivery,
+                   my_node_id=node_id, peer_node_id=hello["node_id"], peer_max_rx=hello["max_rx_payload"],
+                   my_max_rx=max_rx, max_message=max_message)
