@@ -143,6 +143,9 @@ count = "all"           # "all"＝所有符合的（拿到陣列）；"one"＝�
 # where = { label = "BOOT" }   # 規格條件：欄位相等；數字可寫成 { min = 200 }
 ```
 
+app.toml 頂層另有（平台的 app 清單會讀）：`summary`（一句白話）、`tags`（文字清單）、`interval_minutes`（定時更新的 app 多久做一次）；
+app 自己的設定放 `[settings]`。這些都用 `weave.settings.<名字>` 在 main.lua 讀（`interval_minutes` 也在裡面）。
+
 ## main.lua 的寫法
 
 ```lua
@@ -154,6 +157,8 @@ local res = screens[1]:show(scene)             -- 呼叫方法，回傳 result �
 weave.sleep(1.0)                               -- 協程式等待，不卡住其他回呼
 weave.every(60, fn)                            -- 每 60 秒呼叫一次
 weave.log("...")                               -- 寫進 trace
+weave.now()                                    -- 單調時鐘（秒），只拿來算「過了多久」；沒有日期時間（沙箱沒有 os.time），要的話向提供者要（例如 usage.ai 的 now）
+weave.settings.interval_minutes                -- app.toml 的設定
 -- 每個能力物件有 .node（節點名稱）、.kind、.spec
 ```
 
@@ -168,6 +173,23 @@ local scene = weave.layout.big_number(spec, { title = "Temp", value = 23.5, unit
 
 依 `spec`（螢幕規格）的寬高、palette、字級排出一份合法場景。標題可以是英文字串（`title`），
 也可以是 `raster.text` 點陣化後的遮罩（`title_mask = { w =, h =, bits = }`，會置中）。
+
+橫條清單（額度、進度、排行這類「一列一個項目」的畫面）：
+
+```lua
+local cap = weave.layout.bar_list_capacity(spec)          -- 這個螢幕看得清楚的最多列數（200×200 是 5）
+local scene, shown = weave.layout.bar_list(spec, {
+  title = "AI QUOTA", title_mask = ..., right = "UPD 10:42", right_mask = ...,   -- 標題列左右；遮罩優先，放不下退回文字
+  rows = { { label = "CLAUDE 5H", value = 35, value_text = "35%", detail = "2h10m", level = "ok" }, ... },
+})
+```
+
+`level` 是 ok／warn／bad／unknown，版面照螢幕的 palette 選色：ok 綠（沒有綠就前景色）、warn 黃、bad 紅（數字也變紅）、unknown 空框。
+`value` 是 0–100（nil＝空框）。列數少時用大字（兩行一列），多時自動縮成三種樣式之一；放不下的尾端列會被丟掉（回傳的 `shown` 是畫出的列數），
+所以呼叫端要自己先取前 `bar_list_capacity` 列。`weave.layout.header_size(spec)` 是向 `raster.text` 要標題列遮罩時該用的大小。
+`weave.layout.notice(spec, { title, right, headline, headline_mask, detail, detail_mask, level })` 是整頁訊息（例如「讀不到」）；
+`weave.layout.headline_size(spec)` 是大字遮罩該用的大小。
+
 `weave.layout.title_size(spec)` 回傳 `{ px =, max_width = }`，是向 `raster.text:render` 要遮罩時該用的大小。
 
 ## 場景（display.scene 的 show 參數）
@@ -179,6 +201,13 @@ local scene = weave.layout.big_number(spec, { title = "Temp", value = 23.5, unit
 - 文字只能含字級度量表涵蓋的字符（ASCII 0x20–0x7E）；中文請用 `raster.text` 取遮罩再放 `mask` 元素。
 - 一份場景的元素數不得超過 `spec.max_elements`，遮罩不得超過 `spec.max_mask_bytes`。
 - 字級（`tier`）：small、medium、large；各級的字寬字高由渲染器決定，layout 函式庫已經知道。
+
+## 時間與省電
+
+- `display.scene.show` 的選用參數 `next_wake_seconds`：告訴節點「我大概這麼多秒之後才會再找你」，會睡覺的節點可以睡這麼久。
+  沒有東西要畫、只想告訴節點下次什麼時候再來，呼叫它的 `node.sleep` 的 `hint`。內容沒變就不要重畫（電子紙每次刷新都耗電）。
+- 測試 app 的時間邏輯不用真的等：`AppHost(..., virtual_clock=True)` 之後 `host.advance(秒)`（見 `tests/support_aiq.py`），
+  app 的 `weave.sleep`／`weave.every`／`weave.now` 都跟著這個時鐘走。
 """
 
 

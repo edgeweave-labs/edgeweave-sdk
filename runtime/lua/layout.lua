@@ -130,5 +130,263 @@ function L.big_number(spec, o)
   return { background = bg, elements = els }
 end
 
+-- ================================================================ 橫條清單
+
+-- 每個層級（ok／warn／bad／unknown）用的顏色，只取螢幕 palette 裡有的：
+-- ok＝綠（沒有綠就用前景色）、warn＝黃、bad＝紅、unknown＝前景色（空框）。
+local function level_colors(spec)
+  local bg, fg = colors(spec)
+  local function pick(name)
+    return (has(spec, name) and name ~= bg) and name or fg
+  end
+  return { ok = pick("green"), warn = pick("yellow"), bad = pick("red"), unknown = fg }, bg, fg
+end
+
+local function bl_margin(spec)
+  return math.max(2, math.min(spec.width, spec.height) // 50)
+end
+
+-- 標題列是否畫（太矮的螢幕不畫）
+local function has_header(spec)
+  return spec.height >= 100
+end
+
+-- 大字（約螢幕高的 1/8 以內最大的字級）與小字（最小的字級）
+local function mid_small(spec)
+  local tiers = tier_list(spec)
+  local small = tiers[#tiers]
+  local mid
+  for _, t in ipairs(tiers) do
+    if t.h * 8 <= spec.height then mid = t break end
+  end
+  return mid or small, small
+end
+
+-- 向 raster.text 要標題列遮罩時該用的大小（比 title_size 小，標題列只佔一行）
+function L.header_size(spec)
+  local m = bl_margin(spec)
+  return { px = math.max(10, math.min(20, spec.height // 12)), max_width = spec.width - 2 * m }
+end
+
+local function header_total(hh)
+  return hh + 2 + 2 + 3      -- 標題列＋間距＋分隔線＋下方留白
+end
+
+-- 三種列的樣式，由高到低：tall（兩行：標籤與數字大、條與說明在下）、compact（標籤與說明疊在左邊、條在中間、數字在右）、
+-- mini（一行小字）。row_h 是一列需要的高度，fits 檢查寬度夠不夠。
+local function make_styles(spec, mid, small, m, gap, rows)
+  local W = spec.width
+  local avail_w = W - 2 * m
+  local maxlabel, maxvalue, maxdetail = 0, 0, 0
+  for _, r in ipairs(rows) do
+    maxlabel = math.max(maxlabel, #(r.label or ""))
+    maxvalue = math.max(maxvalue, #(r.value_text or ""))
+    maxdetail = math.max(maxdetail, #(r.detail or ""))
+  end
+  return {
+    { name = "tall", h = mid.h + 3 + small.h,
+      ok = function()
+        return maxlabel * mid.w + gap + maxvalue * mid.w <= avail_w
+            and avail_w - maxdetail * small.w - gap >= 40
+      end },
+    { name = "compact", h = mid.h + 8,
+      ok = function()
+        return avail_w - math.max(maxlabel, maxdetail) * small.w - maxvalue * mid.w - 2 * gap >= 30
+      end },
+    { name = "mini", h = small.h + 2,
+      ok = function()
+        return avail_w - maxlabel * small.w - maxvalue * small.w - 2 * gap >= 16
+      end },
+  }
+end
+
+-- 標題列：左 title／title_mask，右 right／right_mask（遮罩優先；放不下就退回文字），下面一條分隔線。
+-- 太矮的螢幕或沒有任何標題內容就不畫。回傳標題列之後的 y。
+local function header(spec, o, els, m, gap, fg, mid, small, y)
+  local W, H = spec.width, spec.height
+  if not (has_header(spec) and (o.title or o.title_mask or o.right or o.right_mask)) then return y end
+  local function item(mask, txt)
+    if mask and mask_ok(spec, mask, W - 2 * m) then return { w = mask.w, h = mask.h, mask = mask } end
+    if txt then return { w = #txt * small.w, h = small.h, text = txt, tier = small } end
+  end
+  local right = item(o.right_mask, o.right)
+  local room = W - 2 * m - (right and (right.w + gap) or 0)
+  local left = item(o.title_mask, nil)
+  if left and left.w > room then left = nil end
+  if not left and o.title then
+    local t = (#o.title * mid.w <= room) and mid or small
+    left = { w = #o.title * t.w, h = t.h, text = o.title, tier = t }
+  end
+  local hh = math.max(left and left.h or 0, right and right.h or 0)
+  local function put(it, x, yy)
+    if it.mask then
+      els[#els + 1] = { kind = "mask", x = x, y = yy, w = it.mask.w, h = it.mask.h, color = fg, bits = it.mask.bits }
+    else
+      els[#els + 1] = { kind = "text", x = x, y = yy, text = it.text, tier = it.tier.name, color = fg }
+    end
+  end
+  if left then put(left, m, y + hh - left.h) end
+  if right then put(right, W - m - right.w, y + hh - right.h) end
+  y = y + hh + 2
+  local bar = H >= 160 and 2 or 1
+  els[#els + 1] = { kind = "rect", x = m, y = y, w = W - 2 * m, h = bar, color = fg, filled = true }
+  return y + bar + 3
+end
+
+-- 這個螢幕最多放得下幾列「看得清楚」的橫條（用 compact；放不下才用 mini）。
+-- opts.label_chars（預設 9）、opts.value_chars（預設 4，例如 "100%"）是最長的字數。
+function L.bar_list_capacity(spec, o)
+  o = o or {}
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local mid, small = mid_small(spec)
+  local probe = { { label = string.rep("X", o.label_chars or 9), value_text = string.rep("9", o.value_chars or 4),
+                    detail = "" } }
+  local styles = make_styles(spec, mid, small, m, gap, probe)
+  local top = has_header(spec) and (m + header_total(mid.h)) or m
+  local avail = spec.height - top - m
+  local st = styles[2].ok() and styles[2] or styles[3]
+  local per_row = (st.name == "mini") and 4 or 5
+  return math.max(1, math.min(avail // st.h, (spec.max_elements - 3) // per_row))
+end
+
+-- 橫條清單：標題列＋每列一個「標籤、百分比條、數字、說明」。
+-- opts:
+--   title / title_mask、right / right_mask：標題列左右兩邊（文字或 raster.text 遮罩 {w,h,bits}；遮罩優先）
+--   rows：{ { label =, value = 0..100 或 nil（讀不到＝空框）, value_text =, detail =, level = "ok"|"warn"|"bad"|"unknown" }, ... }
+-- 回傳 scene, shown：shown 是實際畫出的列數（放不下的尾端列會被丟掉，呼叫端應先用 bar_list_capacity 取前幾列）。
+-- 列數少時用比較大的樣式，多時自動縮成 compact、mini，所以同一份 app 在不同螢幕都能用。
+function L.bar_list(spec, o)
+  local W, H = spec.width, spec.height
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local lc, bg, fg = level_colors(spec)
+  local mid, small = mid_small(spec)
+  local els = {}
+  local rows = o.rows or {}
+  local y = m
+
+  local y = header(spec, o, els, m, gap, fg, mid, small, y)
+
+  -- 選樣式：由高到低，第一個「寬度夠、放得下全部列」的
+  local avail = H - y - m
+  local styles = make_styles(spec, mid, small, m, gap, rows)
+  local style
+  for _, st in ipairs(styles) do
+    if st.ok() and #rows * st.h <= avail then style = st break end
+  end
+  local shown = #rows
+  if not style then
+    style = styles[3]
+    shown = math.max(0, math.min(#rows, avail // style.h))
+  end
+  local per_row = (style.name == "mini") and 4 or 5          -- 一列最多用幾個元素
+  shown = math.max(0, math.min(shown, (spec.max_elements - #els) // per_row))
+  local extra = shown > 0 and math.min(math.max(1, small.h // 4), math.max(0, (avail - shown * style.h) // shown)) or 0
+  local pitch = style.h + extra
+  local avail_w = W - 2 * m
+
+  local maxlabel, maxvalue, maxdetail = 0, 0, 0
+  for i = 1, shown do
+    local r = rows[i]
+    maxlabel = math.max(maxlabel, #(r.label or ""))
+    maxvalue = math.max(maxvalue, #(r.value_text or ""))
+    maxdetail = math.max(maxdetail, #(r.detail or ""))
+  end
+
+  local function bar(x, by, bw, bh, r)
+    els[#els + 1] = { kind = "rect", x = x, y = by, w = bw, h = bh, color = fg }
+    if type(r.value) == "number" then
+      local v = math.max(0, math.min(100, r.value))
+      local fw = math.floor((bw - 4) * v / 100 + 0.5)
+      if v > 0 and fw < 1 then fw = 1 end
+      if fw > 0 then
+        els[#els + 1] = { kind = "rect", x = x + 2, y = by + 2, w = fw, h = bh - 4, color = lc[r.level or "ok"] or fg,
+          filled = true }
+      end
+    end
+  end
+  local function txt(x, ty, s, tier, color)
+    if s and #s > 0 then
+      els[#els + 1] = { kind = "text", x = x, y = ty, text = s, tier = tier.name, color = color or fg }
+    end
+  end
+
+  for i = 1, shown do
+    local r = rows[i]
+    local ry = y + (i - 1) * pitch
+    local vcolor = (r.level == "bad") and lc.bad or fg
+    local vt = r.value_text or ""
+    if style.name == "tall" then
+      txt(m, ry, r.label, mid)
+      txt(W - m - #vt * mid.w, ry, vt, mid, vcolor)
+      local dw = maxdetail * small.w
+      local bw = avail_w - (dw > 0 and (dw + gap) or 0)
+      bar(m, ry + mid.h + 3, bw, small.h, r)
+      txt(W - m - #(r.detail or "") * small.w, ry + mid.h + 3, r.detail, small)
+    elseif style.name == "compact" then
+      local lw = math.max(maxlabel, maxdetail) * small.w
+      txt(m, ry + 2, r.label, small)
+      txt(m, ry + 2 + small.h + 3, r.detail, small)
+      local vw = maxvalue * mid.w
+      local bx = m + lw + gap
+      local bh = small.h + 4
+      bar(bx, ry + (style.h - bh) // 2, W - m - vw - gap - bx, bh, r)
+      txt(W - m - #vt * mid.w, ry + (style.h - mid.h) // 2, vt, mid, vcolor)
+    else
+      txt(m, ry + 1, r.label, small)
+      local vw = maxvalue * small.w
+      local bx = m + maxlabel * small.w + gap
+      local bh = small.h - 2
+      bar(bx, ry + 1 + (small.h - bh) // 2, W - m - vw - gap - bx, bh, r)
+      txt(W - m - #vt * small.w, ry + 1, vt, small, vcolor)
+    end
+  end
+  return { background = bg, elements = els }, shown
+end
+
+-- 訊息頁：標題列＋置中的一句大字（headline）和一行說明（detail）。用在「全部讀不到」這類整頁狀態。
+-- opts：title／title_mask／right／right_mask 同 bar_list；headline／headline_mask、detail／detail_mask；
+--       level（"bad" 之類，決定大字顏色，預設前景色）
+function L.headline_size(spec)
+  local m = bl_margin(spec)
+  return { px = math.max(14, math.min(36, spec.height // 7)), max_width = spec.width - 2 * m }
+end
+
+function L.notice(spec, o)
+  local W, H = spec.width, spec.height
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local lc, bg, fg = level_colors(spec)
+  local tiers = tier_list(spec)
+  local mid, small = mid_small(spec)
+  local els = {}
+  local y = header(spec, o, els, m, gap, fg, mid, small, m)
+  local function block(mask, txt, tiers_try, color)
+    if mask and mask_ok(spec, mask, W - 2 * m) then return { w = mask.w, h = mask.h, mask = mask, color = color } end
+    if not txt then return nil end
+    for _, t in ipairs(tiers_try) do
+      if #txt * t.w <= W - 2 * m then return { w = #txt * t.w, h = t.h, text = txt, tier = t, color = color } end
+    end
+    return { w = #txt * small.w, h = small.h, text = txt, tier = small, color = color }
+  end
+  local head = block(o.headline_mask, o.headline, tiers, lc[o.level or "unknown"] or fg)
+  local det = block(o.detail_mask, o.detail, { mid, small }, fg)
+  local total = (head and head.h or 0) + ((head and det) and (gap * 2) or 0) + (det and det.h or 0)
+  local cy = y + math.max(0, (H - m - y - total) // 2)
+  for _, b in ipairs({ head or false, det or false }) do
+    if b then
+      local x = (W - b.w) // 2
+      if b.mask then
+        els[#els + 1] = { kind = "mask", x = x, y = cy, w = b.mask.w, h = b.mask.h, color = b.color, bits = b.mask.bits }
+      else
+        els[#els + 1] = { kind = "text", x = x, y = cy, text = b.text, tier = b.tier.name, color = b.color }
+      end
+      cy = cy + b.h + gap * 2
+    end
+  end
+  return { background = bg, elements = els }
+end
+
 weave.layout = L
 return L

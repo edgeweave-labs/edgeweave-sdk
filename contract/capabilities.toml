@@ -17,6 +17,9 @@
 #   - 新增 Manifest／RpcRequest 等 payload 型別：manifest、RPC 信封、目錄變動的 payload 型別。
 #   - 新增 sim.control：只有假節點宣告，讓測試與 CLI 注入按鈕、觸控、感測值。
 #   - ai.llm／net.http 維持草稿，P1 沒有提供者。
+# ai-quota 加的（P1 之後）：
+#   - display.scene.show 加選用的 next_wake_seconds；新增 node.sleep（通用的「下次什麼時候再來」）。
+#   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
 
 contract_version = 0
 
@@ -69,7 +72,8 @@ permission = "control"
   sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
 
   [capability."display.scene".methods.show]
-  args   = { scene = "Scene" }
+  summary = "next_wake_seconds（選用）：呼叫方預計這麼多秒之後才會再找這個節點；會睡覺的節點可以睡這麼久（見 node.sleep）。只有場景被接受時才記下。"
+  args   = { scene = "Scene", next_wake_seconds = "int?" }
   result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 
   [capability."display.scene".methods.snapshot]
@@ -182,6 +186,49 @@ permission = "network"
   [capability."net.http".methods.request]
   args   = { method = "text", url = "text", headers = "text", body = "bytes" }
   result = { status = "int", headers = "text", body = "bytes" }
+
+# ---------------------------------------------------------------- 通用：睡眠
+
+[capability."node.sleep"]
+summary = """通用的「下次什麼時候再來」。任何能力的任何方法，只要 args 裡帶選用的 next_wake_seconds（正整數秒，上限 30 天），\
+方法成功後節點就記下它（display.scene.show 是第一個這樣用的）；沒有東西要送、只想告訴節點下次什麼時候再來時，呼叫 hint。\
+這只是提示：節點照它決定睡多久（可以更早醒，例如按鈕），不保證指令在睡眠期間送達。"""
+permission = "control"
+  [capability."node.sleep".spec]
+  deep = "bool"          # true＝收到提示後真的會深度睡眠（睡眠期間不在線，之後走信箱）；false＝只記錄
+
+  [capability."node.sleep".methods.hint]
+  args   = { next_wake_seconds = "int" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."node.sleep".methods.status]
+  summary = "讀回節點記下的提示。remaining_seconds 是「還要睡多久」（醒來時間已過則為 0）；沒有提示過時三個欄位都省略。"
+  args   = {}
+  result = { next_wake_seconds = "int?", hint_age_seconds = "int?", remaining_seconds = "int?" }
+
+# ---------------------------------------------------------------- host 提供：AI 用量
+
+[capability."usage.ai"]
+summary = """各個 AI 額度的用量（來源 usage tool，由提供者呼叫並快取；app 不自己跑指令）。每個額度一項。\
+不含 email、帳號 id、組織名稱；多帳號用設定檔裡的代稱區分。逾時或讀不到的項目 ok=false，\
+並保留上次成功的值（used_percent、resets_at）與它的年紀（age_seconds）；從沒成功過的沒有這幾個欄位。\
+ok=false 時 used_percent 只是舊資料，不可以當成現在的數字顯示。"""
+permission = "read"
+  [capability."usage.ai".spec]
+  cache_seconds = "int"      # 提供者向 usage tool 詢問的最短間隔（秒）；比這更頻繁地呼叫 snapshot 也只會拿到快取
+
+  [capability."usage.ai".methods.snapshot]
+  summary = "now 是提供者的現在（epoch 秒）、utc_offset_minutes 是它的時區，app 用來算「更新於 HH:MM」與重置倒數。"
+  args   = {}
+  result = { now = "int", utc_offset_minutes = "int", items = "list<UsageItem>" }
+
+[types.UsageItem]
+label          = "text"      # 短標籤，只含 ASCII，例如 "CLAUDE 5H"
+ok             = "bool"
+used_percent   = "float?"    # 0–100；ok=false 時是上次成功的值
+resets_at      = "int?"      # 重置時間（epoch 秒）
+window_minutes = "int?"
+age_seconds    = "int?"      # used_percent 是多久以前讀到的
 
 # ---------------------------------------------------------------- 只有假節點才有
 

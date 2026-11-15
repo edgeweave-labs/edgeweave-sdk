@@ -57,6 +57,7 @@ class Session:
         self._wlock = asyncio.Lock()
         self.closed = False
         self._eof = False
+        self._sent_end = False     # 已送出本方向的 DATA_END_STREAM
         self.status_log = []
 
     # -------------------------------------------------------- 底層 frame 收發
@@ -115,7 +116,6 @@ class Session:
         """回傳下一則完整邏輯訊息；對方正常結束時丟 LinkClosed，被 RESET 時丟 LinkReset。"""
         while True:
             if self._eof:
-                self.closed = True
                 raise LinkClosed("對方結束串流")
             try:
                 f = await self._read_frame()
@@ -133,12 +133,14 @@ class Session:
                 if end_msg:
                     msg = bytes(self._buf)
                     self._buf.clear()
+                if end_stream and not end_msg and self._buf:
+                    # PROTOCOL.md §8：邏輯訊息只傳到一半就 END_STREAM 是協定錯誤，不是正常關閉
+                    await self._reset_local(wire.RESET_PROTOCOL_ERROR, "邏輯訊息傳到一半就結束串流")
                 if end_stream:
-                    self._eof = True
+                    self._eof = True            # 只結束對方那個方向；我們這個方向還能送（PROTOCOL.md：DATA_END_STREAM 只關閉發送方向）
                 if msg is not None:
                     return msg
                 if end_stream:
-                    self.closed = True
                     raise LinkClosed("對方結束串流")
             elif op == wire.OP_STATUS:
                 self.status_log.append(f["payload"])
@@ -162,9 +164,10 @@ class Session:
         await self._close_transport()
 
     async def close(self):
-        """正常結束本方向（DATA_END_STREAM）並關掉連線。"""
-        if not self.closed:
+        """正常結束本方向（DATA_END_STREAM）並關掉連線。對方已先結束它的方向時，我們這個方向也要送 END_STREAM 再關。"""
+        if not self._sent_end and not self.closed:
             self.closed = True
+            self._sent_end = True
             try:
                 async with self._wlock:
                     await self._send_frame(wire.OP_DATA_END_STREAM, b"")

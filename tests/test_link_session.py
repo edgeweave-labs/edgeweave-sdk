@@ -201,6 +201,61 @@ class SessionTests(unittest.TestCase):
                     await s.recv_message()
         run(go())
 
+    def test_end_stream_in_the_middle_of_a_message_is_a_protocol_error(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                await c._send_frame(wire.OP_DATA, b"half")          # 一則訊息還沒結束
+                await c._send_frame(wire.OP_DATA_END_STREAM, b"")
+                with self.assertRaises(session.LinkReset) as cm:
+                    await s.recv_message()
+                self.assertEqual(cm.exception.reason, wire.RESET_PROTOCOL_ERROR)
+                with self.assertRaises(session.LinkReset) as cm2:     # 對方收到的是 RESET，不是安靜地被關掉
+                    await c.recv_message()
+                self.assertEqual(cm2.exception.reason, wire.RESET_PROTOCOL_ERROR)
+        run(go())
+
+    def test_end_stream_with_payload_but_no_end_message_is_also_partial(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                await c._send_frame(wire.OP_DATA_END_STREAM, b"x")
+                with self.assertRaises(session.LinkReset):
+                    await s.recv_message()
+        run(go())
+
+    def test_end_stream_after_complete_messages_is_still_a_clean_close(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                await c.send_message(b"whole")
+                await c._send_frame(wire.OP_DATA_END_STREAM, b"")
+                self.assertEqual(await s.recv_message(), b"whole")
+                with self.assertRaises(session.LinkClosed):
+                    await s.recv_message()
+        run(go())
+
+    def test_close_after_peer_ended_sends_our_own_end_stream(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                await c._send_frame(wire.OP_DATA_END_STREAM, b"")      # 對方先結束它的方向
+                with self.assertRaises(session.LinkClosed):
+                    await s.recv_message()
+                await s.close()                                        # 我們再結束自己這個方向
+                with self.assertRaises(session.LinkClosed):
+                    await asyncio.wait_for(c.recv_message(), 3)
+                self.assertTrue(c._eof)                                # 是收到 END_STREAM，不是連線突然斷掉
+        run(go())
+
     def test_realtime_channel_not_supported(self):
         async def go():
             async with Pair() as p:
