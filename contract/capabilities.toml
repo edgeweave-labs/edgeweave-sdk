@@ -301,6 +301,77 @@ permission = "control"
   args   = { on = "bool" }
   result = { ok = "bool", on = "bool" }
 
+# ---------------------------------------------------------------- 正式場的上線介面（SPEC-DEPLOY）
+
+# 只有「正式場」Hub（weave hub --production）提供；模擬場的 Hub 沒有這個介面（呼叫會得到 no_such_capability）。
+# 呼叫方式：RPC 的 to 是 Hub 的 node_id、cap 固定寫 deploy。工作台的「裝到裝置」和 weave deploy 用同一組方法。
+# 上線的是版本（git commit 裡的 apps/<name>/），不是工作目錄。商業上的拒絕（裝置不符、有人在用、沒跑過模擬…）
+# 不是 RPC 錯誤：ok＝false，code 說明是哪一類，reasons 是白話原因；RPC 錯誤只用在參數不合契約。
+# 會改變狀態的方法（deploy、rollback、stop、retry、set_settings、register_node）的回覆都是同一種形狀（見 deploy 的 result）：
+#   ok、code（ok＝false 時：no_such_app／bad_version／blocked／conflict／needs_confirm／sim_failed／no_previous／not_deployed／bad_settings／bad_node）、
+#   message（一句白話）、reasons（逐項原因）、conflicts（[{node, cap, kind, label, used_by}]：這台的這個能力現在是誰在用，要帶 replace 才換）、
+#   needs_confirm（要再確認的權限類別）、check（上線前檢查的完整結果，同 check 方法）、deployment（上線後的狀態，同 status 的一項）。
+# deployment／status 的一項：
+#   app、summary、version、short、subject、deployed_at、state（running／applying／waiting_wake／faulted／stopped）、headline（一句白話）、
+#   targets[{node、kind（sim／fw-host／device／unknown）、kind_label、real_device、board、state（running／applying／waiting_wake／offline／faulted／stopped）、
+#     online、sleepy、asleep、link（online／sleeping／overdue／lost／offline）、next_wake_at、wake_in_seconds、last_update、evidence}]、
+#   evidence{source、node、node_id、boot_id、sha256、sha256_verified、width、height、png、at、node_kind、real_device}：
+#     從節點即時讀回的畫面；睡覺中讀不到時是 {readback：unavailable、reason}。kind 不是 device 的證據是模擬或主機版的結果，不是真機。
+#   permissions{uses、approved、labels}、settings{defaults、overrides、effective}、fault（faulted 時：reason、at、consecutive、errors）、history[{version、short、subject、at、action、targets}]。
+
+[capability."hub.deploy"]
+summary = "正式場的上線介面（不在能力池裡，app 不能 need）：哪些裝置符合、上線前檢查、上線、回到上一版、停止、線上狀態、設定覆寫。"
+permission = "control"
+  [capability."hub.deploy".methods.nodes]
+  summary = "正式場知道的所有裝置（含睡覺中、離線的）：種類（模擬節點／Linux 版 C 節點／真裝置）、是否在線、是否會深睡、下次預計醒來、各能力現在被哪個小專案佔用。"
+  args   = {}
+  result = { nodes = "list<any>" }
+
+  [capability."hub.deploy".methods.versions]
+  summary = "一個小專案可上線的版本（最近動過 apps/<name>/ 的 commit，新的在前）、現在線上的是哪一版、最近上線過的版本。dirty＝工作目錄還有沒 commit 的改動（它們不會上線）。"
+  args   = { app = "text", limit = "int?" }
+  result = { ok = "bool", message = "text", versions = "list<any>", current = "text?", history = "list<any>", dirty = "bool" }
+
+  [capability."hub.deploy".methods.check]
+  summary = "上線前檢查（不會真的上線）：版本、每台裝置符不符合（不符合要寫原因）、缺的必要能力、會佔用的能力與目前佔用者、權限類別、這一版在同規格模擬節點上有沒有跑過（沒跑過就自動跑一次；recheck 強制重跑；sim＝false 不跑）。ok＝現在按上線會成功。"
+  args   = { app = "text", version = "text?", nodes = "list<text>?", recheck = "bool?", sim = "bool?" }
+  result = { ok = "bool", app = "text", version = "text?", short = "text?", subject = "text?", dirty = "bool", message = "text", reasons = "list<text>", warnings = "list<text>", nodes = "list<any>", targets = "list<text>", missing = "list<any>", conflicts = "list<any>", permissions = "any", needs_confirm = "list<text>", sim_check = "any", settings = "any", bindings = "list<any>" }
+
+  [capability."hub.deploy".methods.deploy]
+  summary = "上線：把某一版放到指定的裝置上。nodes 是這個小專案要在哪些裝置上（完整清單；沒給而且已經上線過＝維持原本的）。replace＝允許取代正在用同一個能力的別的小專案；confirm＝同意新增的權限類別；settings＝順便覆寫設定值；wait＝最多等幾秒讓在線的裝置畫出第一張畫面並讀回（睡覺中的裝置不等，狀態是 waiting_wake）。"
+  args   = { app = "text", version = "text?", nodes = "list<text>?", replace = "bool?", confirm = "list<text>?", settings = "map<any>?", recheck = "bool?", wait = "float?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.rollback]
+  summary = "回到上一版（或指定 to 的那一版，要是最近上線過的）。不重新跑模擬檢查，幾秒生效。"
+  args   = { app = "text", to = "text?", replace = "bool?", wait = "float?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.stop]
+  summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。"
+  args   = { app = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.retry]
+  summary = "重新啟動目前的版本（被標為故障、或被停止之後）。不會自己無限重啟，要人按。"
+  args   = { app = "text", wait = "float?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.set_settings]
+  summary = "覆寫某個上線小專案的設定值（app.toml 的 [settings] 與 interval_minutes 的預設值不動，覆寫另外存）；reset 列出要恢復預設的鍵。只能覆寫這一版有的鍵、型別要相同。改完這個小專案會重新啟動（不產生新版本）。"
+  args   = { app = "text", values = "map<any>?", reset = "list<text>?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.register_node]
+  summary = "登記一個節點的種類：fw-host（Linux 版 C 節點）、device（真裝置）、unknown（取消登記）。模擬節點（有 sim.control 的）自動認出，不需要登記。種類只是標示，讓介面和證據分得清模擬與真機。"
+  args   = { node = "text", kind = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.status]
+  summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
+  args   = { app = "text?", readback = "bool?" }
+  result = { deployments = "list<any>", now = "float", state_dir = "text" }
+
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
 # 認證握手（reserved topic auth，docs/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
