@@ -302,10 +302,13 @@ weave_status weave_validate(const weave_spec *spec, const weave_scene *scene)
 typedef struct {
     uint8_t *fb;
     int32_t w, h;
+    int32_t ox, oy;              /* 場景座標到畫布座標的位移（輪廓模式留邊用；一般渲染是 0） */
 } canvas;
 
 static void put(canvas *c, int64_t x, int64_t y, uint8_t v)
 {
+    x += c->ox;
+    y += c->oy;
     if (x >= 0 && y >= 0 && x < c->w && y < c->h) {
         c->fb[(size_t)y * (size_t)c->w + (size_t)x] = v;
     }
@@ -408,6 +411,8 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
     c.fb = fb;
     c.w = spec->width;
     c.h = spec->height;
+    c.ox = 0;
+    c.oy = 0;
     memset(fb, (int)palette_index(spec, scene->background), (size_t)spec->width * (size_t)spec->height);
 
     for (i = 0; i < scene->count; ++i) {
@@ -435,6 +440,185 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
         default:
             draw_mask(&c, e, v);
             break;
+        }
+    }
+    return status(WEAVE_OK, -1);
+}
+
+/* ---- 輪廓模式：不經 validate 的閘門，把場景的每個元素畫成框 ---------------------- */
+
+static int32_t sat32(int64_t v)
+{
+    return v > INT32_MAX ? INT32_MAX : (v < INT32_MIN ? INT32_MIN : (int32_t)v);
+}
+
+/* 元素占的矩形（場景座標，可能超出螢幕）。欄位缺到畫不出框時回傳 0。 */
+static int element_box(const weave_element *e, int64_t *bx, int64_t *by, int64_t *bw, int64_t *bh)
+{
+    size_t i, n;
+    uint32_t cp;
+    size_t used;
+    const tier_def *tier;
+
+    if (e->kind >= WEAVE_ELEM__COUNT) {
+        return 0;
+    }
+    switch (e->kind) {
+    case WEAVE_ELEM_TEXT:
+        tier = find_tier(e->tier);
+        if (tier == NULL || (e->has & (WEAVE_HAS_X | WEAVE_HAS_Y)) != (WEAVE_HAS_X | WEAVE_HAS_Y) ||
+            (e->text == NULL && e->text_len != 0u)) {
+            return 0;
+        }
+        n = 0;
+        for (i = 0; i < e->text_len; ++n) {
+            used = utf8_next((const uint8_t *)e->text + i, e->text_len - i, &cp);
+            i += used == 0 ? 1 : used;       /* 壞掉的 UTF-8 每個 byte 算一格，框仍然畫得出來 */
+        }
+        *bx = e->x;
+        *by = e->y;
+        *bw = (int64_t)(n == 0 ? 1 : n) * tier->cell_w;
+        *bh = tier->cell_h;
+        return 1;
+    case WEAVE_ELEM_RECT:
+    case WEAVE_ELEM_MASK:
+        if ((e->has & (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H)) !=
+                (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H) || e->w <= 0 || e->h <= 0) {
+            return 0;
+        }
+        *bx = e->x;
+        *by = e->y;
+        *bw = e->w;
+        *bh = e->h;
+        return 1;
+    default: { /* polyline */
+        int64_t x0, y0, x1, y1, s;
+        if (e->points == NULL || e->point_ints < 2u) {
+            return 0;
+        }
+        s = (e->has & WEAVE_HAS_STROKE) && e->stroke >= 1 ? (e->stroke > WEAVE_MAX_STROKE ? WEAVE_MAX_STROKE : e->stroke) : 1;
+        x0 = x1 = e->points[0];
+        y0 = y1 = e->points[1];
+        for (i = 0; i + 1u < e->point_ints && i < WEAVE_MAX_POINT_INTS; i += 2) {
+            if (e->points[i] < x0) x0 = e->points[i];
+            if (e->points[i] > x1) x1 = e->points[i];
+            if (e->points[i + 1] < y0) y0 = e->points[i + 1];
+            if (e->points[i + 1] > y1) y1 = e->points[i + 1];
+        }
+        *bx = x0;
+        *by = y0;
+        *bw = x1 - x0 + s;
+        *bh = y1 - y0 + s;
+        return 1;
+    }
+    }
+}
+
+uint32_t weave_element_boxes(const weave_spec *spec, const weave_scene *scene, weave_box *out, uint32_t cap)
+{
+    uint32_t i;
+    if (spec == NULL || scene == NULL || scene->elements == NULL) {
+        return 0;
+    }
+    for (i = 0; i < scene->count && i < cap; ++i) {
+        const weave_element *e = &scene->elements[i];
+        int64_t x = 0, y = 0, w = 0, h = 0;
+        weave_box *b = &out[i];
+        b->has_box = (uint8_t)element_box(e, &x, &y, &w, &h);
+        b->x = sat32(x);
+        b->y = sat32(y);
+        b->w = sat32(w);
+        b->h = sat32(h);
+        b->code = validate_element(spec, e, (int32_t)i).code;
+    }
+    return scene->count;
+}
+
+/* 在畫布上畫一圈 thick 粗的框（場景座標；只碰得到畫布內的格子，框再大也不會多花時間）。 */
+static void frame(canvas *c, int64_t x, int64_t y, int64_t w, int64_t h, int32_t thick, uint8_t v)
+{
+    int32_t t;
+    int64_t i;
+    int64_t lo_x = -(int64_t)c->ox, hi_x = (int64_t)c->w - c->ox;
+    int64_t lo_y = -(int64_t)c->oy, hi_y = (int64_t)c->h - c->oy;
+    for (t = 0; t < thick && t * 2 < w && t * 2 < h; ++t) {
+        int64_t x0 = x + t, y0 = y + t, x1 = x + w - 1 - t, y1 = y + h - 1 - t;
+        int64_t a = x0 < lo_x ? lo_x : x0, b = x1 > hi_x ? hi_x : x1;
+        for (i = a; i <= b; ++i) {
+            put(c, i, y0, v);
+            put(c, i, y1, v);
+        }
+        a = y0 < lo_y ? lo_y : y0;
+        b = y1 > hi_y ? hi_y : y1;
+        for (i = a; i <= b; ++i) {
+            put(c, x0, i, v);
+            put(c, x1, i, v);
+        }
+    }
+}
+
+weave_status weave_render_outline(const weave_spec *spec, const weave_scene *scene, int32_t margin,
+                                  uint8_t *fb, size_t fb_size)
+{
+    canvas c;
+    int64_t cw, ch;
+    uint32_t i, p;
+    int64_t sy;
+
+    if (spec == NULL || scene == NULL || spec->width <= 0 || spec->height <= 0 || spec->width > 4096 ||
+        spec->height > 4096 || margin < 0 || margin > 1024 || (scene->count != 0u && scene->elements == NULL)) {
+        return status(WEAVE_E_BAD_SPEC, -1);
+    }
+    cw = (int64_t)spec->width + 2 * (int64_t)margin;
+    ch = (int64_t)spec->height + 2 * (int64_t)margin;
+    if (fb == NULL || fb_size < (size_t)(cw * ch)) {
+        return status(WEAVE_E_FB_TOO_SMALL, -1);
+    }
+    c.fb = fb;
+    c.w = (int32_t)cw;
+    c.h = (int32_t)ch;
+    c.ox = margin;
+    c.oy = margin;
+    memset(fb, WEAVE_OUTLINE_OUTSIDE, (size_t)(cw * ch));
+    for (sy = 0; sy < spec->height; ++sy) {
+        memset(fb + (size_t)(sy + margin) * (size_t)cw + (size_t)margin, WEAVE_OUTLINE_SCREEN, (size_t)spec->width);
+    }
+    /* 先畫「通過驗證」的元素的實際內容（淡色），再畫所有框；出錯的框最後畫，才不會被蓋住 */
+    for (i = 0; i < scene->count; ++i) {
+        const weave_element *e = &scene->elements[i];
+        if (validate_element(spec, e, (int32_t)i).code != WEAVE_OK) {
+            continue;
+        }
+        switch (e->kind) {
+        case WEAVE_ELEM_TEXT:
+            draw_text(&c, e, WEAVE_OUTLINE_GHOST);
+            break;
+        case WEAVE_ELEM_RECT:
+            if (e->filled) {
+                fill_rect(&c, e->x, e->y, e->w, e->h, WEAVE_OUTLINE_GHOST);
+            }
+            break;
+        case WEAVE_ELEM_POLYLINE:
+            for (p = 0; p + 3u < e->point_ints; p += 2u) {
+                draw_line(&c, e->points[p], e->points[p + 1], e->points[p + 2], e->points[p + 3], e->stroke,
+                          WEAVE_OUTLINE_GHOST);
+            }
+            break;
+        default:
+            draw_mask(&c, e, WEAVE_OUTLINE_GHOST);
+            break;
+        }
+    }
+    frame(&c, 0, 0, spec->width, spec->height, 1, WEAVE_OUTLINE_SCREEN_EDGE);
+    for (p = 0; p < 2u; ++p) {     /* 第一輪好的、第二輪壞的 */
+        for (i = 0; i < scene->count; ++i) {
+            const weave_element *e = &scene->elements[i];
+            int64_t x, y, w, h;
+            int bad = validate_element(spec, e, (int32_t)i).code != WEAVE_OK;
+            if (bad != (p == 1u) || !element_box(e, &x, &y, &w, &h)) {
+                continue;
+            }
+            frame(&c, x, y, w, h, bad ? 2 : 1, bad ? WEAVE_OUTLINE_BAD : WEAVE_OUTLINE_OK);
         }
     }
     return status(WEAVE_OK, -1);

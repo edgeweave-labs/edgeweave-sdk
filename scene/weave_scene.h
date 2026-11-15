@@ -102,6 +102,33 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
 
 const char *weave_code_name(int32_t code);
 
+/* ---- 輪廓模式（除錯用）----------------------------------------------------------
+ * 場景被拒絕時，把它「畫出來」讓人看出錯在哪：不經 validate 的閘門，每個元素畫成一個框，
+ * 通過驗證的元素另外畫淡色的實際內容，出錯的元素用粗框標出。純函式、不配置 heap。 */
+
+typedef struct {
+    int32_t x, y, w, h;            /* 元素占的矩形（場景座標；超出螢幕時照實給出） */
+    int32_t code;                  /* 這個元素單獨驗證的結果（weave_code；WEAVE_OK＝沒問題） */
+    uint8_t has_box;               /* 欄位不夠、畫不出框時是 0 */
+} weave_box;
+
+/* 輪廓畫布每像素的值（不是 palette 索引）。 */
+enum {
+    WEAVE_OUTLINE_OUTSIDE = 0,     /* 螢幕外（留邊） */
+    WEAVE_OUTLINE_SCREEN = 1,      /* 螢幕範圍內的底 */
+    WEAVE_OUTLINE_SCREEN_EDGE = 2, /* 螢幕邊界 */
+    WEAVE_OUTLINE_GHOST = 3,       /* 通過驗證的元素的實際內容 */
+    WEAVE_OUTLINE_OK = 4,          /* 元素的框 */
+    WEAVE_OUTLINE_BAD = 5          /* 出錯元素的框 */
+};
+
+/* 填每個元素的矩形與單獨驗證結果（最多 cap 個）；回傳場景的元素總數。 */
+uint32_t weave_element_boxes(const weave_spec *spec, const weave_scene *scene, weave_box *out, uint32_t cap);
+
+/* 畫輪廓。fb 需要 (width+2*margin)*(height+2*margin) bytes，列優先；margin 讓超出螢幕的部分看得到。 */
+weave_status weave_render_outline(const weave_spec *spec, const weave_scene *scene, int32_t margin,
+                                  uint8_t *fb, size_t fb_size);
+
 #ifdef __cplusplus
 }
 #endif
