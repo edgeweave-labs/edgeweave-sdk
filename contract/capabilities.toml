@@ -73,9 +73,9 @@ permission = "control"
   result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 
   [capability."display.scene".methods.snapshot]
-  summary = "讀回目前 framebuffer，當作真機證據。pixels 每像素 1 byte，值是 palette 的索引，列優先。"
+  summary = "讀回目前 framebuffer，當作真機證據。pixels 每像素 1 byte，值是 palette 的索引，列優先。node_id／boot_id 是回覆者當下的身分，sha256 是 pixels 的雜湊。"
   args    = {}
-  result  = { width = "int", height = "int", format = "text", palette = "list<Color>", pixels = "bytes" }
+  result  = { width = "int", height = "int", format = "text", palette = "list<Color>", pixels = "bytes", node_id = "int", boot_id = "text", sha256 = "text" }   # 後三個是身分證據
 
 [types.Scene]
 background = "Color"           # 必須在 palette 裡
@@ -199,6 +199,8 @@ permission = "control"
 [types.Manifest]
 auth  = "text"
 name  = "text"                 # 節點實例名稱，同一個 Hub 內不可重複
+node_id = "int"                # 必須和 HELLO 的 initiator_node_id 相同
+boot_id = "text"               # 每次開機都不同；驗收時用它證明「這是這次開機的結果」
 board = "text"
 caps  = "list<CapDecl>"
 
@@ -232,4 +234,5 @@ nodes = "list<DirNode>"
 node_id = "int"
 name    = "text"
 board   = "text"
+boot_id = "text"
 caps    = "list<CapDecl>"
