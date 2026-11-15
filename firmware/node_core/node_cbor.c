@@ -229,7 +229,7 @@ static int rstr(ncbor_r *r, unsigned want, const uint8_t **p, size_t *len)
 
 int ncbor_r_text(ncbor_r *r, const char **s, size_t *len)
 {
-    const uint8_t *p;
+    const uint8_t *p = NULL;
     int rc = rstr(r, 3, &p, len);
     *s = (const char *)p;
     return rc;

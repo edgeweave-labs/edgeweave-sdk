@@ -1,0 +1,1227 @@
+#include "node_core.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <weave_contract.h>
+
+#include "node_cbor.h"
+#include "node_scene.h"
+#include "node_sha256.h"
+
+#define MAX_NEXT_WAKE_S (30u * 86400u)
+#define STATE_LEN 12u
+#define HEX "0123456789abcdef"
+
+/* ------------------------------------------------------------ 小工具 */
+
+static void logf_(node *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void logf_(node *n, const char *fmt, ...)
+{
+    char line[160];
+    va_list ap;
+
+    if (n->plat.log == NULL) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    n->plat.log(n->plat.ctx, line);
+}
+
+void node_config_defaults(node_config *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->wait_ms = 20000u;
+    c->linger_ms = 1000u;
+    c->default_interval_s = 900u;
+    c->backoff_base_s = 60u;
+    c->backoff_max_s = 3600u;
+    c->offline_after = 3u;
+    c->min_sleep_s = 30u;
+    c->max_hold_s = 600u;
+}
+
+uint64_t node_id_for_name(const char *name)
+{
+    static const char prefix[] = "edgeweave:node:";
+    uint8_t d[32];
+    node_sha256 c;
+    uint64_t v = 0;
+    int i;
+
+    node_sha256_init(&c);
+    node_sha256_update(&c, prefix, sizeof(prefix) - 1u);
+    node_sha256_update(&c, name, strlen(name));
+    node_sha256_final(&c, d);
+    for (i = 0; i < 8; ++i) {
+        v = (v << 8) | d[i];
+    }
+    return v != 0u ? v : 1u;
+}
+
+static uint32_t now(node *n) { return n->plat.now_ms(n->plat.ctx); }
+static uint32_t since(node *n, uint32_t t) { return now(n) - t; }
+
+static const node_cap_desc *cap_of_kind(node *n, const char *kind)
+{
+    unsigned i;
+
+    for (i = 0; i < n->cfg.board->ncaps; ++i) {
+        if (strcmp(n->cfg.board->caps[i].kind, kind) == 0) {
+            return &n->cfg.board->caps[i];
+        }
+    }
+    return NULL;
+}
+
+/* kind 的某個數據點被分配到的 topic；沒有回 0 */
+static uint16_t topic_of(node *n, const char *kind, const char *data)
+{
+    unsigned i, j;
+
+    for (i = 0; i < n->cfg.board->ncaps; ++i) {
+        const node_cap_desc *c = &n->cfg.board->caps[i];
+        if (strcmp(c->kind, kind) != 0) {
+            continue;
+        }
+        for (j = 0; j < c->ndata; ++j) {
+            if (strcmp(c->data[j], data) == 0) {
+                return (uint16_t)(n->topic_base[i] + j);
+            }
+        }
+    }
+    return 0;
+}
+
+static void hex_of(const uint8_t *b, size_t len, char *out)
+{
+    size_t i;
+
+    for (i = 0; i < len; ++i) {
+        out[i * 2] = HEX[b[i] >> 4];
+        out[i * 2 + 1] = HEX[b[i] & 15];
+    }
+    out[len * 2] = '\0';
+}
+
+/* ------------------------------------------------------------ 持久狀態與 framebuffer */
+
+static void state_load(node *n)
+{
+    uint8_t b[STATE_LEN];
+
+    n->failures = 0; n->missed = 0; n->last_interval = n->cfg.default_interval_s; n->offline = 0;
+    if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)STATE_LEN && b[0] == 1) {
+        n->failures = (uint32_t)b[1] | ((uint32_t)b[2] << 8);
+        n->missed = (uint32_t)b[3] | ((uint32_t)b[4] << 8);
+        n->last_interval = (uint32_t)b[5] | ((uint32_t)b[6] << 8) | ((uint32_t)b[7] << 16) | ((uint32_t)b[8] << 24);
+        n->offline = b[9];
+        if (n->last_interval == 0u) {
+            n->last_interval = n->cfg.default_interval_s;
+        }
+    }
+}
+
+static void state_save(node *n)
+{
+    uint8_t b[STATE_LEN];
+
+    memset(b, 0, sizeof(b));
+    b[0] = 1;
+    b[1] = (uint8_t)n->failures; b[2] = (uint8_t)(n->failures >> 8);
+    b[3] = (uint8_t)n->missed; b[4] = (uint8_t)(n->missed >> 8);
+    b[5] = (uint8_t)n->last_interval; b[6] = (uint8_t)(n->last_interval >> 8);
+    b[7] = (uint8_t)(n->last_interval >> 16); b[8] = (uint8_t)(n->last_interval >> 24);
+    b[9] = (uint8_t)n->offline;
+    (void)n->plat.store_put(n->plat.ctx, "state", b, sizeof(b));
+}
+
+static unsigned bpp_of(const node_board *b)
+{
+    return b->scene.palette_count <= 2u ? 1u : (b->scene.palette_count <= 4u ? 2u : 4u);
+}
+
+static size_t packed_size(const node_board *b)
+{
+    size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
+    return (px * bpp_of(b) + 7u) / 8u;
+}
+
+/* 面板內容在 RAM 裡不會跨過深睡：每次 show 之後把畫面（依調色盤大小壓成 1／2／4 bpp）存起來，醒來時還原。 */
+static void fb_save(node *n)
+{
+    const node_board *b = n->cfg.board;
+    size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
+    unsigned bpp = bpp_of(b);
+    size_t sz = packed_size(b);
+    uint8_t *tmp = n->cur_payload;           /* 這時候沒有訊息在用它 */
+
+    if (sz > sizeof(n->cur_payload)) {
+        return;
+    }
+    memset(tmp, 0, sz);
+    for (i = 0; i < px; ++i) {
+        size_t bit = i * bpp;
+        tmp[bit >> 3] |= (uint8_t)((n->fb[i] & ((1u << bpp) - 1u)) << (bit & 7u));
+    }
+    (void)n->plat.store_put(n->plat.ctx, "fb", tmp, sz);
+}
+
+static void fb_restore(node *n)
+{
+    const node_board *b = n->cfg.board;
+    size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
+    unsigned bpp = bpp_of(b);
+    size_t sz = packed_size(b);
+    uint8_t *tmp = n->cur_payload;
+
+    memset(n->fb, 0, px);
+    if (sz > sizeof(n->cur_payload) || n->plat.store_get(n->plat.ctx, "fb", tmp, sz) != (int)sz) {
+        return;
+    }
+    for (i = 0; i < px; ++i) {
+        size_t bit = i * bpp;
+        n->fb[i] = (uint8_t)((tmp[bit >> 3] >> (bit & 7u)) & ((1u << bpp) - 1u));
+    }
+}
+
+/* 離線標記：右上角一個 10×10 的實心方塊（有 red 用 red，否則用第二個顏色）。只畫在要交給面板的那一份，不存。 */
+static void draw_offline_marker(node *n, uint8_t *fb)
+{
+    const node_board *b = n->cfg.board;
+    unsigned i, idx = 1;
+    int x, y, w = b->scene.width, h = b->scene.height;
+
+    for (i = 0; i < b->scene.palette_count; ++i) {
+        if (strcmp(b->scene.palette[i], "red") == 0) {
+            idx = i;
+        }
+    }
+    for (y = 2; y < 12 && y < h; ++y) {
+        for (x = w - 12; x < w - 2; ++x) {
+            if (x >= 0) {
+                fb[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)idx;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------ BorrowLink 的接線 */
+
+static int hook_send(void *ctx, const uint8_t *bytes, size_t len)
+{
+    node *n = (node *)ctx;
+    return n->plat.net_send(n->plat.ctx, bytes, len);
+}
+
+static void hook_open(void *ctx, const bl_action *a)
+{
+    node *n = (node *)ctx;
+    n->opened = 1;
+    n->hub_id = a->peer_node_id;
+}
+
+static void hook_msg(void *ctx, const bl_msg_event *ev)
+{
+    node *n = (node *)ctx;
+
+    switch (ev->kind) {
+    case BL_MSG_EV_HEADER:
+        n->cur = ev->header;
+        n->cur_len = 0u;
+        n->cur_overflow = 0;
+        break;
+    case BL_MSG_EV_PAYLOAD:
+        if (n->cur_len + ev->size > sizeof(n->cur_payload)) {
+            n->cur_overflow = 1;
+        } else {
+            memcpy(n->cur_payload + n->cur_len, ev->data, ev->size);
+            n->cur_len += ev->size;
+        }
+        break;
+    case BL_MSG_EV_END:
+        if (n->cur.cmd == BORROWLINK_MSG_ACK) {
+            (void)bl_msg_client_release_id(&n->client, n->cur.id);
+            if (n->cur.status != BORROWLINK_ACK_ACCEPTED) {
+                n->ack_rejected = 1;
+            }
+        } else if (n->cur.cmd == BORROWLINK_MSG_DELIVER) {
+            n->deliver_ready = 1;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void hook_end(void *ctx, const bl_action *a)
+{
+    node *n = (node *)ctx;
+    n->finished = 1;
+    n->end_type = a->type;
+    n->end_reason = a->reset_reason;
+}
+
+static int handle_deliver(node *n);
+
+/* 收一次（最多 timeout_ms）。一次只餵一個位元組，所以收到完整的 DELIVER 就停，先處理它（不會被下一則蓋掉）。
+ * 回傳 0、NODE_RECV_TIMEOUT，或 -1（連線結束）。 */
+static int pump(node *n, int timeout_ms)
+{
+    if (n->deliver_ready) {
+        return 0;
+    }
+    if (n->in_off >= n->in_len) {
+        int r = n->plat.net_recv(n->plat.ctx, n->in, sizeof(n->in), timeout_ms);
+
+        if (r == NODE_RECV_TIMEOUT) {
+            return NODE_RECV_TIMEOUT;
+        }
+        if (r == 0) {
+            (void)bl_driver_link_closed(&n->drv);
+            return -1;
+        }
+        if (r < 0) {
+            (void)bl_driver_link_lost(&n->drv);
+            return -1;
+        }
+        n->in_len = (size_t)r;
+        n->in_off = 0u;
+    }
+    while (n->in_off < n->in_len) {
+        bl_result rc = bl_driver_feed(&n->drv, &n->in[n->in_off++], 1u);
+
+        if (n->finished) {
+            return -1;
+        }
+        if (rc != BL_OK) {
+            return -1;
+        }
+        if (n->deliver_ready) {
+            break;
+        }
+    }
+    return 0;
+}
+
+/* 做事直到 cond 成立、逾時或連線結束。途中收到的 DELIVER 會被處理（都是不阻塞的）。
+ * 回傳 0 成立、NODE_RECV_TIMEOUT 逾時、-1 連線結束。 */
+static int wait_until(node *n, int (*cond)(const node *), int timeout_ms)
+{
+    uint32_t start = now(n);
+
+    for (;;) {
+        uint32_t used;
+        int r, left;
+
+        if (n->deliver_ready) {
+            if (handle_deliver(n) != 0) {
+                return -1;
+            }
+        }
+        if (cond(n)) {
+            return 0;
+        }
+        if (n->finished) {
+            return -1;
+        }
+        used = since(n, start);
+        if (used >= (uint32_t)timeout_ms) {
+            return NODE_RECV_TIMEOUT;
+        }
+        left = timeout_ms - (int)used;
+        r = pump(n, left < 50 ? left : 50);
+        if (r == -1) {
+            return -1;
+        }
+        (void)bl_driver_tick(&n->drv, now(n));
+    }
+}
+
+/* ------------------------------------------------------------ 送訊息 */
+
+/* 一則邏輯訊息：標頭加兩段 payload（不必先拼成一塊，快照的像素直接從 framebuffer 送）。 */
+static int send_msg(node *n, bl_msg_header *h, const uint8_t *a, size_t al, const uint8_t *b, size_t bl, uint16_t *out_id)
+{
+    uint8_t hb[BORROWLINK_MSG_HEADER_MAX];
+    size_t hw = 0u;
+    size_t total = al + bl;
+
+    if (h->cmd == BORROWLINK_MSG_PUBLISH) {
+        uint16_t id = 0u;
+        if (bl_msg_client_alloc_id(&n->client, &id) != BL_OK) {
+            return -1;
+        }
+        h->id = id;
+        if (out_id != NULL) {
+            *out_id = id;
+        }
+    }
+    if (bl_msg_header_encode(hb, sizeof(hb), &hw, h) != BL_OK) {
+        return -1;
+    }
+    if (bl_driver_send(&n->drv, hb, hw, total == 0u, 0) != BL_OK) {
+        return -1;
+    }
+    if (al != 0u && bl_driver_send(&n->drv, a, al, bl == 0u, 0) != BL_OK) {
+        return -1;
+    }
+    if (bl != 0u && bl_driver_send(&n->drv, b, bl, 1, 0) != BL_OK) {
+        return -1;
+    }
+    return 0;
+}
+
+static int publish(node *n, uint16_t topic, const uint8_t *a, size_t al, const uint8_t *b, size_t bl, uint16_t *id)
+{
+    bl_msg_header h;
+
+    memset(&h, 0, sizeof(h));
+    h.cmd = BORROWLINK_MSG_PUBLISH;
+    h.topic = topic;
+    return send_msg(n, &h, a, al, b, bl, id);
+}
+
+static int send_ack(node *n, uint16_t id)
+{
+    bl_msg_header h;
+
+    memset(&h, 0, sizeof(h));
+    h.cmd = BORROWLINK_MSG_ACK;
+    h.id = id;
+    h.status = BORROWLINK_ACK_ACCEPTED;
+    return send_msg(n, &h, NULL, 0u, NULL, 0u, NULL);
+}
+
+static uint16_t g_wait_id;
+static int id_acked(const node *n) { return !bl_msg_client_is_pending(&n->client, g_wait_id); }
+static int none_pending(const node *n) { return n->client.count == 0u; }
+static int is_open(const node *n) { return n->opened; }
+static int has_challenge(const node *n) { return n->auth_chal_ready; }
+
+static int publish_wait(node *n, uint16_t topic, const uint8_t *a, size_t al, int timeout_ms)
+{
+    uint16_t id = 0u;
+
+    n->ack_rejected = 0;
+    if (publish(n, topic, a, al, NULL, 0u, &id) != 0) {
+        return -1;
+    }
+    g_wait_id = id;
+    if (wait_until(n, id_acked, timeout_ms) != 0) {
+        return -1;
+    }
+    return n->ack_rejected ? -1 : 0;
+}
+
+/* ------------------------------------------------------------ 認證（docs/auth.md） */
+
+static void auth_proof(node *n, int hub_side, const uint8_t *nonce_n, const uint8_t *nonce_h, uint8_t out[32])
+{
+    static const char L_HUB[] = "edgeweave-auth-v1:hub";
+    static const char L_NODE[] = "edgeweave-auth-v1:node";
+    uint8_t m[sizeof(L_NODE) + 8 + 8 + 16 + 16];
+    size_t p = 0;
+    const char *label = hub_side ? L_HUB : L_NODE;
+    size_t ll = hub_side ? sizeof(L_HUB) - 1u : sizeof(L_NODE) - 1u;
+    int i;
+
+    memcpy(m, label, ll);
+    p = ll;
+    for (i = 0; i < 8; ++i) { m[p++] = (uint8_t)(n->node_id >> (56 - 8 * i)); }
+    for (i = 0; i < 8; ++i) { m[p++] = (uint8_t)(n->hub_id >> (56 - 8 * i)); }
+    memcpy(m + p, nonce_n, 16); p += 16;
+    memcpy(m + p, nonce_h, 16); p += 16;
+    node_hmac_sha256(n->cfg.key, n->cfg.key_len, m, p, out);
+}
+
+/* 回傳 0 通過。Hub 先證明它知道金鑰，我們驗證通過才送出自己的證明。 */
+static int do_auth(node *n)
+{
+    uint8_t nonce_n[16];
+    uint8_t buf[96];
+    ncbor_w w;
+    ncbor_r r;
+    uint64_t pairs, i;
+    const uint8_t *nonce_h = NULL, *proof_h = NULL;
+    size_t nl = 0, pl = 0;
+    uint8_t expect[32], mine[32];
+
+    if (n->plat.random(n->plat.ctx, nonce_n, sizeof(nonce_n)) != 0) {
+        return -1;
+    }
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "nonce");
+    ncbor_w_bytes(&w, nonce_n, sizeof(nonce_n));
+    n->auth_chal_ready = 0;
+    if (publish_wait(n, WEAVE_TOPIC_AUTH, buf, w.len, 5000) != 0) {
+        logf_(n, "auth: hello not accepted");
+        return -1;
+    }
+    if (wait_until(n, has_challenge, 5000) != 0) {
+        logf_(n, "auth: no challenge");
+        return -1;
+    }
+    ncbor_r_init(&r, n->auth_chal, n->auth_chal_len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return -1;
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return -1; }
+        if (ncbor_text_is(k, kl, "nonce")) {
+            if (ncbor_r_bytes(&r, &nonce_h, &nl) != 0) { return -1; }
+        } else if (ncbor_text_is(k, kl, "proof")) {
+            if (ncbor_r_bytes(&r, &proof_h, &pl) != 0) { return -1; }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return -1;
+        }
+    }
+    if (nonce_h == NULL || nl != 16u || proof_h == NULL || pl != 32u) {
+        return -1;
+    }
+    auth_proof(n, 1, nonce_n, nonce_h, expect);
+    if (!node_ct_equal(expect, proof_h, 32u)) {
+        logf_(n, "auth: hub proof does not match");
+        return -1;
+    }
+    auth_proof(n, 0, nonce_n, nonce_h, mine);
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "proof");
+    ncbor_w_bytes(&w, mine, sizeof(mine));
+    if (publish_wait(n, WEAVE_TOPIC_AUTH, buf, w.len, 5000) != 0) {
+        logf_(n, "auth: response not accepted");
+        return -1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------ 能力宣告與資料 */
+
+static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
+{
+    const node_board *b = n->cfg.board;
+    ncbor_w w;
+    unsigned i, j;
+
+    ncbor_w_init(&w, buf, cap);
+    ncbor_w_map(&w, 6);
+    ncbor_w_text(&w, "auth");
+    ncbor_w_text(&w, n->cfg.key != NULL ? "" : (n->cfg.token != NULL ? n->cfg.token : ""));
+    ncbor_w_text(&w, "name");
+    ncbor_w_text(&w, n->cfg.name);
+    ncbor_w_text(&w, "node_id");
+    ncbor_w_uint(&w, n->node_id);
+    ncbor_w_text(&w, "boot_id");
+    ncbor_w_text(&w, n->boot_id);
+    ncbor_w_text(&w, "board");
+    ncbor_w_text(&w, b->board);
+    ncbor_w_text(&w, "caps");
+    ncbor_w_array(&w, b->ncaps);
+    for (i = 0; i < b->ncaps; ++i) {
+        const node_cap_desc *c = &b->caps[i];
+
+        ncbor_w_map(&w, 5);
+        ncbor_w_text(&w, "id");
+        ncbor_w_text(&w, c->id);
+        ncbor_w_text(&w, "kind");
+        ncbor_w_text(&w, c->kind);
+        ncbor_w_text(&w, "spec");
+        if (strcmp(c->kind, "node.sleep") == 0) {
+            ncbor_w_map(&w, 1);
+            ncbor_w_text(&w, "deep");
+            ncbor_w_bool(&w, n->cfg.deep);
+        } else {
+            ncbor_w_raw(&w, c->spec, c->spec_len);
+        }
+        ncbor_w_text(&w, "data");
+        ncbor_w_map(&w, c->ndata);
+        for (j = 0; j < c->ndata; ++j) {
+            ncbor_w_text(&w, c->data[j]);
+            ncbor_w_uint(&w, (uint64_t)(n->topic_base[i] + j));
+        }
+        ncbor_w_text(&w, "methods");
+        ncbor_w_array(&w, c->nmethods);
+        for (j = 0; j < c->nmethods; ++j) {
+            ncbor_w_text(&w, c->methods[j]);
+        }
+    }
+    return w.overflow ? 0u : w.len;
+}
+
+static const char *const WAKE_NAMES[] = {"first_boot", "timer", "button", "other"};
+
+static int publish_data(node *n, const char *kind, const char *data, const uint8_t *p, size_t len)
+{
+    uint16_t t = topic_of(n, kind, data);
+    return t == 0u ? 0 : publish(n, t, p, len, NULL, 0u, NULL);
+}
+
+static int publish_woke(node *n, int reason)
+{
+    ncbor_w w;
+
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 4);
+    ncbor_w_text(&w, "reason");
+    ncbor_w_text(&w, WAKE_NAMES[reason >= 0 && reason < 4 ? reason : 3]);
+    ncbor_w_text(&w, "missed");
+    ncbor_w_uint(&w, n->missed);
+    ncbor_w_text(&w, "failures");
+    ncbor_w_uint(&w, n->failures);
+    ncbor_w_text(&w, "offline");
+    ncbor_w_bool(&w, n->offline);
+    return publish_data(n, "node.sleep", "woke", n->out, w.len);
+}
+
+static int publish_button(node *n, int code)
+{
+    static const char *const names[] = {"", "down", "up", "click", "long"};
+    ncbor_w w;
+
+    if (code < 1 || code > 4) {
+        return 0;
+    }
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_text(&w, names[code]);
+    return publish_data(n, "input.button", "event", n->out, w.len);
+}
+
+static int publish_sensors(node *n)
+{
+    static const struct { int which; const char *kind; } S[] = {
+        {NODE_SENSOR_TEMP, "sense.temperature"}, {NODE_SENSOR_HUMIDITY, "sense.humidity"},
+        {NODE_SENSOR_BATTERY, "sense.battery"}};
+    unsigned i;
+
+    for (i = 0; i < 3; ++i) {
+        double v;
+        ncbor_w w;
+
+        if (cap_of_kind(n, S[i].kind) == NULL || n->plat.read_sensor == NULL ||
+            n->plat.read_sensor(n->plat.ctx, S[i].which, &v) != 0) {
+            continue;
+        }
+        ncbor_w_init(&w, n->out, sizeof(n->out));
+        ncbor_w_f64(&w, v);
+        if (publish_data(n, S[i].kind, "value", n->out, w.len) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------ RPC */
+
+typedef struct {
+    uint64_t id;
+    char cap[40];
+    char method[40];
+    const uint8_t *args;
+    size_t args_len;
+} rpc_req;
+
+static void copy_trunc(char *dst, size_t cap, const char *s, size_t len)
+{
+    size_t k = len < cap - 1u ? len : cap - 1u;
+    memcpy(dst, s, k);
+    dst[k] = '\0';
+}
+
+/* 讀 RpcRequest；overflow 時只嘗試讀出 id（它在訊息最前面）。回傳 0 成功。 */
+static int parse_rpc(const uint8_t *p, size_t len, rpc_req *q, int partial)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+
+    memset(q, 0, sizeof(*q));
+    ncbor_r_init(&r, p, len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return -1;
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k, *v;
+        size_t kl, vl;
+
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return -1; }
+        if (ncbor_text_is(k, kl, "id")) {
+            if (ncbor_r_uint(&r, &q->id) != 0) { return -1; }
+            if (partial) { return 0; }
+        } else if (ncbor_text_is(k, kl, "cap")) {
+            if (ncbor_r_text(&r, &v, &vl) != 0) { return -1; }
+            copy_trunc(q->cap, sizeof(q->cap), v, vl);
+        } else if (ncbor_text_is(k, kl, "method")) {
+            if (ncbor_r_text(&r, &v, &vl) != 0) { return -1; }
+            copy_trunc(q->method, sizeof(q->method), v, vl);
+        } else if (ncbor_text_is(k, kl, "args")) {
+            size_t start = r.pos;
+            if (ncbor_r_skip(&r) != 0) { return -1; }
+            q->args = p + start;
+            q->args_len = r.pos - start;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* 回覆：{id, ok, result|error}。result 的內容由 build 寫進 out（已經寫了 map 標頭之後的欄位），tail 是接在後面的原始位元組（快照的像素）。 */
+static int reply_error(node *n, uint64_t id, const char *msg)
+{
+    ncbor_w w;
+
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 3);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, id);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 0);
+    ncbor_w_text(&w, "error");
+    ncbor_w_text(&w, msg);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static void reply_head(ncbor_w *w, node *n, uint64_t id, unsigned result_pairs)
+{
+    ncbor_w_init(w, n->out, sizeof(n->out));
+    ncbor_w_map(w, 3);
+    ncbor_w_text(w, "id");
+    ncbor_w_uint(w, id);
+    ncbor_w_text(w, "ok");
+    ncbor_w_bool(w, 1);
+    ncbor_w_text(w, "result");
+    ncbor_w_map(w, result_pairs);
+}
+
+static int reply_ok_flag(node *n, uint64_t id, int ok, const char *error)
+{
+    ncbor_w w;
+
+    reply_head(&w, n, id, ok ? 1u : 2u);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, ok);
+    if (!ok) {
+        ncbor_w_text(&w, "error");
+        ncbor_w_text(&w, error);
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int check_next_wake(int64_t v, char *err, size_t cap)
+{
+    if (v < 1 || v > (int64_t)MAX_NEXT_WAKE_S) {
+        snprintf(err, cap, "bad_next_wake: next_wake_seconds must be an integer from 1 to %u (got %lld)", (unsigned)MAX_NEXT_WAKE_S,
+                 (long long)v);
+        return -1;
+    }
+    return 0;
+}
+
+static void note_hint(node *n, uint32_t seconds)
+{
+    n->hint_set = 1;
+    n->hint_s = seconds;
+    n->hint_at = now(n);
+    n->answer_sleep_s = seconds;
+}
+
+static int rpc_show(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    weave_scene scene;
+    int have_scene = 0, have_hint = 0;
+    int64_t hint = 0;
+    char err[96];
+    weave_status st;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return reply_error(n, q->id, "bad_args: args is not a map");
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args: unreadable key"); }
+        if (ncbor_text_is(k, kl, "scene")) {
+            if (node_scene_decode(n, &r, &scene, err, sizeof(err)) != 0) {
+                return reply_ok_flag(n, q->id, 0, err);
+            }
+            have_scene = 1;
+        } else if (ncbor_text_is(k, kl, "next_wake_seconds")) {
+            if (ncbor_r_int(&r, &hint) != 0) { return reply_error(n, q->id, "bad_next_wake: not an integer"); }
+            have_hint = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args: unreadable field");
+        }
+    }
+    if (!have_scene) {
+        return reply_error(n, q->id, "bad_args: scene is required");
+    }
+    if (have_hint && check_next_wake(hint, err, sizeof(err)) != 0) {
+        return reply_error(n, q->id, err);
+    }
+    st = weave_render(&n->cfg.board->scene, &scene, n->fb, n->fb_size);
+    if (st.code != WEAVE_OK) {
+        snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    n->fb_dirty = 1;
+    n->answered = 1;
+    n->answer_sleep_s = 0u;
+    if (have_hint) {
+        note_hint(n, (uint32_t)hint);
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_hint(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = 0;
+    int have = 0;
+    char err[96];
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return reply_error(n, q->id, "bad_args: args is not a map");
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "next_wake_seconds")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_next_wake: not an integer"); }
+            have = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!have) {
+        return reply_error(n, q->id, "bad_args: next_wake_seconds is required");
+    }
+    if (check_next_wake(v, err, sizeof(err)) != 0) {
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    note_hint(n, (uint32_t)v);
+    n->answered = 1;
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_hold(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = 0;
+    char err[96];
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return reply_error(n, q->id, "bad_args: args is not a map");
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "seconds")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: seconds"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (v < 1 || v > (int64_t)n->cfg.max_hold_s) {
+        snprintf(err, sizeof(err), "bad_hold: seconds must be an integer from 1 to %u (got %lld)", (unsigned)n->cfg.max_hold_s,
+                 (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    n->hold_until = now(n) + (uint32_t)v * 1000u;
+    if (n->hold_until == 0u) {
+        n->hold_until = 1u;
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_status(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+
+    if (!n->hint_set) {
+        reply_head(&w, n, q->id, 0);
+    } else {
+        uint32_t age = since(n, n->hint_at) / 1000u;
+        uint32_t remaining = n->hint_s > age ? n->hint_s - age : 0u;
+
+        reply_head(&w, n, q->id, 3);
+        ncbor_w_text(&w, "next_wake_seconds");
+        ncbor_w_uint(&w, n->hint_s);
+        ncbor_w_text(&w, "hint_age_seconds");
+        ncbor_w_uint(&w, age);
+        ncbor_w_text(&w, "remaining_seconds");
+        ncbor_w_uint(&w, remaining);
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_snapshot(node *n, const rpc_req *q)
+{
+    const node_board *b = n->cfg.board;
+    ncbor_w w;
+    uint8_t digest[32];
+    char hex[65];
+    size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
+    unsigned i;
+
+    node_sha256_oneshot(n->fb, px, digest);
+    hex_of(digest, 32, hex);
+    reply_head(&w, n, q->id, 8);
+    ncbor_w_text(&w, "width");
+    ncbor_w_uint(&w, (uint64_t)b->scene.width);
+    ncbor_w_text(&w, "height");
+    ncbor_w_uint(&w, (uint64_t)b->scene.height);
+    ncbor_w_text(&w, "format");
+    ncbor_w_text(&w, "idx8");
+    ncbor_w_text(&w, "palette");
+    ncbor_w_array(&w, b->scene.palette_count);
+    for (i = 0; i < b->scene.palette_count; ++i) {
+        ncbor_w_text(&w, b->scene.palette[i]);
+    }
+    ncbor_w_text(&w, "node_id");
+    ncbor_w_uint(&w, n->node_id);
+    ncbor_w_text(&w, "boot_id");
+    ncbor_w_text(&w, n->boot_id);
+    ncbor_w_text(&w, "sha256");
+    ncbor_w_text(&w, hex);
+    ncbor_w_text(&w, "pixels");
+    ncbor_w_bytes_head(&w, px);          /* 像素直接從 framebuffer 接在後面送出 */
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, n->fb, px, NULL);
+}
+
+static int dispatch_rpc(node *n)
+{
+    rpc_req q;
+    const node_board *b = n->cfg.board;
+    const node_cap_desc *sleep_cap = cap_of_kind(n, "node.sleep");
+    char msg[100];
+
+    if (n->cur_overflow) {
+        if (parse_rpc(n->cur_payload, n->cur_len, &q, 1) == 0) {
+            return reply_error(n, q.id, "too_large: request does not fit in this node's receive buffer");
+        }
+        return 0;
+    }
+    if (parse_rpc(n->cur_payload, n->cur_len, &q, 0) != 0 || q.args == NULL) {
+        if (parse_rpc(n->cur_payload, n->cur_len, &q, 1) == 0) {
+            return reply_error(n, q.id, "bad_request: unreadable RPC");
+        }
+        return 0;
+    }
+    if (strcmp(q.cap, b->screen_cap_id) == 0) {
+        if (strcmp(q.method, "show") == 0) { return rpc_show(n, &q); }
+        if (strcmp(q.method, "snapshot") == 0) { return rpc_snapshot(n, &q); }
+    } else if (sleep_cap != NULL && strcmp(q.cap, sleep_cap->id) == 0) {
+        if (strcmp(q.method, "hint") == 0) { return rpc_hint(n, &q); }
+        if (strcmp(q.method, "status") == 0) { return rpc_status(n, &q); }
+        if (strcmp(q.method, "hold") == 0) { return rpc_hold(n, &q); }
+    }
+    snprintf(msg, sizeof(msg), "no_such_method: %.30s.%.30s", q.cap, q.method);
+    return reply_error(n, q.id, msg);
+}
+
+/* 處理剛收完的一則 DELIVER（先 ACK 它）。回傳 0 或 -1（送不出去＝連線有問題）。 */
+static int handle_deliver(node *n)
+{
+    uint16_t topic = n->cur.topic;
+    uint16_t id = n->cur.id;
+    int rc = 0;
+
+    n->deliver_ready = 0;
+    if (send_ack(n, id) != 0) {
+        return -1;
+    }
+    if (topic == WEAVE_TOPIC_AUTH) {
+        if (n->cur_len <= sizeof(n->auth_chal) && !n->cur_overflow) {
+            memcpy(n->auth_chal, n->cur_payload, n->cur_len);
+            n->auth_chal_len = n->cur_len;
+            n->auth_chal_ready = 1;
+        }
+    } else if (topic == WEAVE_TOPIC_RPC_REQUEST && n->opened && !n->finished) {
+        rc = dispatch_rpc(n);
+    }
+    return rc;
+}
+
+/* ------------------------------------------------------------ 一次醒來 */
+
+static uint32_t backoff_seconds(const node *n)
+{
+    uint32_t s = n->cfg.backoff_base_s;
+    uint32_t k;
+
+    for (k = 1; k < n->failures && s < n->cfg.backoff_max_s; ++k) {
+        s *= 2u;
+    }
+    return s < n->cfg.backoff_max_s ? s : n->cfg.backoff_max_s;
+}
+
+static void present(node *n, int with_marker)
+{
+    const node_board *b = n->cfg.board;
+
+    if (with_marker) {
+        /* 標記只畫在交給面板的那一份；n->fb（和存下來的）仍是乾淨的畫面 */
+        static uint8_t shown[NODE_FB_MAX];
+        size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
+        memcpy(shown, n->fb, px);
+        draw_offline_marker(n, shown);
+        (void)n->plat.display_present(n->plat.ctx, shown, b->scene.width, b->scene.height);
+    } else {
+        (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
+    }
+    n->result.presented = 1;
+}
+
+static void link_down(node *n)
+{
+    n->plat.net_close(n->plat.ctx);
+    n->opened = 0;
+}
+
+/* 連不上（或認證、宣告失敗）：失敗次數加一、指數退避；畫面保留，超過門檻才畫一次離線標記。 */
+static void finish_failed(node *n)
+{
+    link_down(n);
+    n->failures = n->failures < 65535u ? n->failures + 1u : 65535u;
+    if (n->failures >= n->cfg.offline_after && !n->offline) {
+        n->offline = 1;
+        present(n, 1);
+    }
+    n->result.sleep_seconds = backoff_seconds(n);
+    n->result.connected = 0;
+    state_save(n);
+}
+
+static int session_start(node *n)
+{
+    bl_driver_config dc;
+    bl_driver_ops ops;
+    uint16_t xid = 0;
+
+    memset(&dc, 0, sizeof(dc));
+    dc.session.role = BL_ROLE_INITIATOR;
+    dc.session.profile = BORROWLINK_PROFILE_MESSAGE;
+    dc.session.delivery = BORROWLINK_DELIVERY_RELIABLE;
+    dc.session.node_id = n->node_id;
+    dc.session.max_rx_payload = NODE_MY_MAX_RX;
+    dc.session.max_message_size = NODE_RPC_MAX + 4096u;     /* 比緩衝大：太大的請求由 overflow 旗標回錯誤，不是 RESET */
+    dc.session.handshake_timeout_ms = 5000u;
+    dc.tx_buf = n->tx; dc.tx_buf_size = sizeof(n->tx);
+    dc.wire_buf = n->wire; dc.wire_buf_size = sizeof(n->wire);
+    dc.rx_buf = n->rx; dc.rx_buf_size = sizeof(n->rx);
+    memset(&ops, 0, sizeof(ops));
+    ops.send = hook_send;
+    ops.on_open = hook_open;
+    ops.on_msg = hook_msg;
+    ops.on_end = hook_end;
+    n->opened = 0; n->finished = 0; n->deliver_ready = 0; n->in_len = n->in_off = 0u;
+    n->auth_chal_ready = 0; n->cur_len = 0u;
+    if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, 16u) != BL_OK) {
+        return -1;
+    }
+    if (n->plat.random(n->plat.ctx, &xid, sizeof(xid)) != 0) {
+        return -1;
+    }
+    if (xid == 0u) {
+        xid = 1u;
+    }
+    if (bl_driver_start(&n->drv, xid, now(n)) != BL_OK) {
+        return -1;
+    }
+    return wait_until(n, is_open, 5000) == 0 ? 0 : -1;
+}
+
+static int holding(node *n)
+{
+    return n->hold_until != 0u && (int32_t)(n->hold_until - now(n)) > 0;
+}
+
+static int link_finished(const node *n) { return n->finished; }
+
+/* 把還在途中的 ACK 收完，關掉我們這個方向並等 Hub 也關（最多各 1 秒），然後放掉 TCP。 */
+static void close_session(node *n)
+{
+    (void)wait_until(n, none_pending, 1000);
+    if (!n->finished) {
+        (void)bl_driver_close(&n->drv);
+        (void)wait_until(n, link_finished, 1000);
+    }
+    link_down(n);
+}
+
+static uint32_t clamp_sleep(node *n, uint32_t want)
+{
+    uint32_t awake = since(n, n->t_start) / 1000u;
+    uint32_t s = want > awake ? want - awake : 1u;
+    uint32_t floor_s = want < n->cfg.min_sleep_s ? want : n->cfg.min_sleep_s;
+
+    return s < floor_s ? floor_s : s;
+}
+
+int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size)
+{
+    unsigned i, topic = WEAVE_TOPIC_DATA_FIRST;
+    size_t px;
+
+    if (n == NULL || cfg == NULL || plat == NULL || fb == NULL || cfg->board == NULL || cfg->name == NULL) {
+        return -1;
+    }
+    px = (size_t)cfg->board->scene.width * (size_t)cfg->board->scene.height;
+    if (px == 0u || px > NODE_FB_MAX || fb_size < px || cfg->board->ncaps > 16u) {
+        return -1;
+    }
+    memset(n, 0, sizeof(*n));
+    n->cfg = *cfg;
+    n->plat = *plat;
+    n->fb = fb;
+    n->fb_size = px;
+    n->node_id = node_id_for_name(cfg->name);
+    for (i = 0; i < cfg->board->ncaps; ++i) {
+        n->topic_base[i] = (uint16_t)topic;
+        topic += cfg->board->caps[i].ndata;
+    }
+    return 0;
+}
+
+int node_run_cycle(node *n)
+{
+    uint8_t rnd[8];
+    int reason;
+    size_t mlen;
+
+    memset(&n->result, 0, sizeof(n->result));
+    n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->hold_until = 0u; n->hint_set = 0;
+    n->t_start = now(n);
+    reason = n->plat.wake_reason(n->plat.ctx);
+    n->result.wake_reason = reason;
+    state_load(n);
+    fb_restore(n);
+    if (n->plat.random(n->plat.ctx, rnd, sizeof(rnd)) != 0) {
+        return -1;
+    }
+    hex_of(rnd, 8, n->boot_id);
+    memcpy(n->result.boot_id, n->boot_id, sizeof(n->boot_id));
+
+    if (n->plat.net_connect(n->plat.ctx) != 0) {
+        logf_(n, "cycle: cannot reach the hub (failure %u)", (unsigned)(n->failures + 1u));
+        finish_failed(n);
+        goto sleep_now;
+    }
+    if (session_start(n) != 0) {
+        logf_(n, "cycle: BorrowLink session did not open");
+        finish_failed(n);
+        goto sleep_now;
+    }
+    if (n->cfg.key != NULL && do_auth(n) != 0) {
+        finish_failed(n);
+        goto sleep_now;
+    }
+    mlen = build_manifest(n, n->out, sizeof(n->out));
+    if (mlen == 0u || publish_wait(n, WEAVE_TOPIC_MANIFEST, n->out, mlen, 5000) != 0) {
+        logf_(n, "cycle: manifest was not accepted");
+        finish_failed(n);
+        goto sleep_now;
+    }
+    n->result.connected = 1;
+    if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
+        finish_failed(n);
+        goto sleep_now;
+    }
+    n->failures = 0u;                        /* 連上了 */
+    if (publish_sensors(n) != 0 ||
+        (reason == NODE_WAKE_BUTTON && (publish_button(n, 1) || publish_button(n, 2) || publish_button(n, 3)))) {
+        finish_failed(n);
+        goto sleep_now;
+    }
+    n->t_wake = now(n);
+
+    /* ---- 等 app：show 或 hint 到了就答覆、睡；awake_forever 則一直服務到連線結束 */
+    for (;;) {
+        uint32_t t = now(n);
+        int pr, b;
+
+        if (n->deliver_ready && handle_deliver(n) != 0) {
+            break;
+        }
+        if (n->answered && n->answer_t == 0u) {
+            n->answer_t = t != 0u ? t : 1u;
+        }
+        if (!n->cfg.awake_forever && !holding(n)) {
+            if (n->answered && (t - n->answer_t) >= n->cfg.linger_ms) {
+                break;
+            }
+            if (!n->answered && (t - n->t_wake) >= n->cfg.wait_ms) {
+                break;
+            }
+        }
+        if (n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
+            (void)publish_button(n, b);
+        }
+        pr = pump(n, 50);
+        (void)bl_driver_tick(&n->drv, now(n));
+        if (pr == -1 || n->finished) {
+            n->finished = 1;
+            break;
+        }
+    }
+
+    if (n->cfg.awake_forever) {
+        link_down(n);
+        n->result.answered = n->answered;
+        return 0;
+    }
+    if (!n->answered && !n->finished) {          /* 沒人理我 */
+        n->missed = n->missed < 65535u ? n->missed + 1u : 65535u;
+        n->result.sleep_seconds = n->last_interval;
+        close_session(n);
+    } else if (!n->answered) {                  /* 連線中途斷了、還沒有人答覆 */
+        finish_failed(n);
+        goto sleep_now;
+    } else {
+        uint32_t want = n->answer_sleep_s != 0u ? n->answer_sleep_s : n->cfg.default_interval_s;
+
+        n->result.answered = 1;
+        n->missed = 0u;
+        n->last_interval = want;
+        n->result.sleep_seconds = want;
+        close_session(n);
+        if (n->fb_dirty) {
+            fb_save(n);
+        }
+        if (n->fb_dirty) {
+            present(n, 0);
+        } else if (n->offline) {
+            present(n, 0);                       /* 回來了但畫面沒變：把離線標記擦掉（一次刷新） */
+        }
+        n->offline = 0;
+        n->result.sleep_seconds = clamp_sleep(n, want);
+    }
+    n->result.connected = 1;
+    state_save(n);
+
+sleep_now:
+    n->result.missed = n->missed;
+    n->result.failures = n->failures;
+    n->result.offline = n->offline;
+    n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
+    return 0;
+}

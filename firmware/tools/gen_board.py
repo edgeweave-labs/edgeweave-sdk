@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""boards/<id>.toml → 韌體用的 C 標頭（node_board）。板子資料只有 boards/*.toml 那一份；韌體不另外寫第二份。
+
+用法：gen_board.py <板子 id 或 .toml 路徑> <輸出的 .h>
+只收韌體做得到的能力（見 FW_METHODS）；板子描述裡有韌體不會做的能力（例如 raster.text）就拒絕，不靜默略過。
+每個能力的 spec 先用契約檢查過，再編成 CBOR；數據點的名稱與順序取自契約（Hub 與模擬節點用同一個順序分配 topic）。
+"""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT))
+
+import contract  # noqa: E402
+from contract import cbor  # noqa: E402
+from sim.node import load_board  # noqa: E402
+
+# 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法
+FW_METHODS = {
+    "display.scene": ["show", "snapshot"],
+    "input.button": [],
+    "sense.temperature": [],
+    "sense.humidity": [],
+    "sense.battery": [],
+    "node.sleep": ["hint", "status", "hold"],
+}
+
+
+def cstr(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def generate(board_ref):
+    c = contract.load()
+    ck = contract.checker()
+    b = load_board(board_ref)
+    out = ["/* 由 firmware/tools/gen_board.py 從 boards/%s.toml 產生，不要手改。 */" % b["id"],
+           "#include \"node_core.h\"", ""]
+    descs, screen = [], None
+    for i, d in enumerate(b["capability"]):
+        kind = d["kind"]
+        if kind not in FW_METHODS:
+            raise SystemExit("韌體還不會做 %s（板子 %s 的能力 %s）：先在 firmware/node_core 實作，再加進 gen_board.py 的 FW_METHODS" % (kind, b["id"], d["id"]))
+        cdef = c["capabilities"][kind]
+        spec = ck.fields(cdef["spec"], dict(d.get("spec", {})), "%s.spec" % d["id"])
+        blob = cbor.dumps(spec)
+        methods = FW_METHODS[kind]
+        for m in methods:
+            if m not in cdef["methods"]:
+                raise SystemExit("契約的 %s 沒有方法 %s" % (kind, m))
+        data = list(cdef["data"])
+        out.append("static const uint8_t CAP%d_SPEC[] = {%s};" % (i, ", ".join("0x%02x" % x for x in blob)))
+        out.append("static const char *const CAP%d_DATA[] = {%s};" % (i, ", ".join(cstr(x) for x in data) or "NULL"))
+        out.append("static const char *const CAP%d_METHODS[] = {%s};" % (i, ", ".join(cstr(x) for x in methods) or "NULL"))
+        descs.append("    {%s, %s, CAP%d_SPEC, sizeof(CAP%d_SPEC), CAP%d_DATA, %d, CAP%d_METHODS, %d}" % (
+            cstr(d["id"]), cstr(kind), i, i, i, len(data), i, len(methods)))
+        if kind == "display.scene":
+            if screen is not None:
+                raise SystemExit("韌體目前只支援一個螢幕")
+            screen = (d["id"], spec)
+        out.append("")
+    if screen is None:
+        raise SystemExit("板子 %s 沒有 display.scene" % b["id"])
+    sid, sp = screen
+    out.append("static const node_cap_desc EDGEWEAVE_CAPS[] = {\n%s};" % ",\n".join(descs))
+    out.append("static const char *const EDGEWEAVE_PALETTE[] = {%s};" % ", ".join(cstr(x) for x in sp["palette"]))
+    out.append("static const char *const EDGEWEAVE_TIERS[] = {%s};" % ", ".join(cstr(x) for x in sp["font_tiers"]))
+    out.append("static const node_board EDGEWEAVE_BOARD = {")
+    out.append("    %s," % cstr(b["id"]))
+    out.append("    EDGEWEAVE_CAPS, %d," % len(descs))
+    out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d}," % (
+        sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"], sp["max_mask_bytes"]))
+    out.append("    %s" % cstr(sid))
+    out.append("};")
+    out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
+    return "\n".join(out) + "\n"
+
+
+def main(argv):
+    if len(argv) != 3:
+        raise SystemExit(__doc__)
+    text = generate(argv[1])
+    Path(argv[2]).parent.mkdir(parents=True, exist_ok=True)
+    Path(argv[2]).write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

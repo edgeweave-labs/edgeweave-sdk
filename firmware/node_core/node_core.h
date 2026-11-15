@@ -1,0 +1,182 @@
+#ifndef NODE_CORE_H
+#define NODE_CORE_H
+/*
+ * EdgeWeave 節點核心（可攜 C）。不含任何 ESP-IDF／FreeRTOS／socket 標頭、不配置 heap：
+ * 所有平台相關的事都經由 node_platform 這一張函式表。Linux 版（firmware/host）與 ESP-IDF 版（firmware/idf/epd154g）
+ * 編同一份。連線層用 BorrowLink（deps/borrowlink：session、Message profile、stream binding、adapters/common/bl_driver）；
+ * display.scene 的 validate／render 直接用 scene/weave_scene.c（和模擬器同一份原始碼）。
+ *
+ * 一次「醒來」是 node_run_cycle()：連線 → 認證 → 能力宣告 → 發布「醒了」→ 等 app 的 show／hint → 回覆 → 睡。
+ * 規則見 docs/sleep-cycle.md。
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#include <bl_driver.h>
+#include <weave_scene.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NODE_RECV_TIMEOUT (-2)
+
+/* 醒來的原因（和契約的 WakeReason 同順序：first_boot、timer、button、other） */
+enum { NODE_WAKE_FIRST_BOOT = 0, NODE_WAKE_TIMER = 1, NODE_WAKE_BUTTON = 2, NODE_WAKE_OTHER = 3 };
+/* 感測器種類 */
+enum { NODE_SENSOR_TEMP = 0, NODE_SENSOR_HUMIDITY = 1, NODE_SENSOR_BATTERY = 2 };
+
+/* ---- 板子描述（由 firmware/tools/gen_board.py 從 boards 目錄的 toml 產生；板子資料只有那一份） */
+typedef struct {
+    const char *id;
+    const char *kind;
+    const uint8_t *spec;              /* 這個能力的 spec，CBOR map（node.sleep 例外：核心依設定自己寫） */
+    size_t spec_len;
+    const char *const *data;          /* 數據點名稱（依契約的順序），topic 由核心從 0x0100 起依序分配 */
+    unsigned ndata;
+    const char *const *methods;       /* 韌體實作的方法 */
+    unsigned nmethods;
+} node_cap_desc;
+
+typedef struct {
+    const char *board;                /* 宣告裡的 board 欄 */
+    const node_cap_desc *caps;
+    unsigned ncaps;
+    weave_spec scene;                 /* display.scene 的規格（渲染用） */
+    const char *screen_cap_id;
+} node_board;
+
+/* ---- 平台函式表 */
+typedef struct {
+    void *ctx;
+    /* 網路：net_connect 做完「連上區網＋連上 Hub 的 TCP」；0 成功。 */
+    int (*net_connect)(void *ctx);
+    int (*net_send)(void *ctx, const uint8_t *bytes, size_t n);                       /* 0 成功 */
+    int (*net_recv)(void *ctx, uint8_t *buf, size_t cap, int timeout_ms);             /* >0 位元組、0 對方關閉、<0 錯誤、NODE_RECV_TIMEOUT */
+    void (*net_close)(void *ctx);
+    uint32_t (*now_ms)(void *ctx);                                                    /* 單調時間（毫秒，會繞回） */
+    int (*random)(void *ctx, void *buf, size_t n);                                    /* 0 成功 */
+    /* 把 framebuffer（每像素 1 byte，palette 索引）交給面板；會阻塞到刷新完成。 */
+    int (*display_present)(void *ctx, const uint8_t *fb, int width, int height);
+    /* 小量持久資料（NVS）：get 回傳長度或 -1；put 回傳 0 成功。 */
+    int (*store_get)(void *ctx, const char *key, void *buf, size_t cap);
+    int (*store_put)(void *ctx, const char *key, const void *buf, size_t len);
+    int (*read_sensor)(void *ctx, int which, double *value);                          /* 0 成功 */
+    int (*wake_reason)(void *ctx);                                                    /* NODE_WAKE_* */
+    int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
+    /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
+    void (*deep_sleep)(void *ctx, uint32_t seconds);
+    void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
+} node_platform;
+
+/* ---- 設定 */
+typedef struct {
+    const node_board *board;
+    const char *name;                 /* 節點名稱；node_id 由它決定（sha256("edgeweave:node:"+name) 前 8 bytes），和 Hub 的 hub/ids.py 一致 */
+    const uint8_t *key;               /* 每個節點一把的金鑰（HMAC 模式）；NULL＝用明文 token（只給本機 Hub） */
+    size_t key_len;
+    const char *token;
+    int deep;                         /* node.sleep 的 deep：1＝真的會睡、由「醒了」驅動 */
+    int awake_forever;                /* 1＝不睡、也不發「醒了」，連著等指令（Linux 版當 C 版模擬節點用）；連線結束才返回 */
+    uint32_t wait_ms;                 /* 醒來後等 app 回 show／hint 的時間（預設 20000） */
+    uint32_t linger_ms;               /* 收到回覆之後再多等多久才睡（讓 hold 之類來得及；預設 1000） */
+    uint32_t default_interval_s;      /* 沒人給過間隔時睡多久（預設 900） */
+    uint32_t backoff_base_s, backoff_max_s;   /* 連不上時的指數退避（預設 60、3600） */
+    uint32_t offline_after;           /* 連續失敗幾次才畫離線標記（預設 3） */
+    uint32_t min_sleep_s;             /* 睡眠下限（扣掉醒著的時間之後；預設 30） */
+    uint32_t max_hold_s;              /* hold 的上限（預設 600） */
+} node_config;
+
+void node_config_defaults(node_config *cfg);
+
+/* ---- 一次醒來的結果 */
+typedef struct {
+    int connected;                    /* 連上 Hub 且宣告被接受 */
+    int answered;                     /* 收到 show 或 hint */
+    uint32_t sleep_seconds;
+    uint32_t missed, failures;        /* 這次結束之後的值（持久） */
+    int offline;
+    int presented;                    /* 這次有沒有刷新面板 */
+    int wake_reason;
+    char boot_id[17];
+} node_result;
+
+#define NODE_MAX_ELEMENTS 64
+#define NODE_POOL_BYTES 2048
+#define NODE_RPC_MAX 16384
+#define NODE_MY_MAX_RX 1024u
+#define NODE_FB_MAX 65536               /* 支援到 256×256 的面板 */
+
+typedef struct node node;
+
+struct node {
+    node_config cfg;
+    node_platform plat;
+    uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
+    size_t fb_size;
+    node_result result;
+
+    /* 連線 */
+    bl_driver drv;
+    uint8_t tx[NODE_MY_MAX_RX + 3u];
+    uint8_t wire[NODE_MY_MAX_RX + 6u];
+    uint8_t rx[NODE_MY_MAX_RX + 3u];
+    uint16_t pending[16];
+    bl_msg_client client;
+    uint8_t in[512];
+    size_t in_len, in_off;
+    int opened, finished;
+    uint8_t end_type, end_reason;
+    uint64_t hub_id;
+    uint64_t node_id;
+    char boot_id[17];
+
+    /* 正在組裝的訊息 */
+    bl_msg_header cur;
+    uint8_t cur_payload[NODE_RPC_MAX];
+    size_t cur_len;
+    int cur_overflow;
+    int deliver_ready;
+    int ack_rejected;
+    uint8_t auth_chal[96];            /* 認證挑戰的 payload */
+    size_t auth_chal_len;
+    int auth_chal_ready;
+
+    /* 輸出緩衝 */
+    uint8_t out[4096];
+    uint16_t topic_base[16];          /* 每個能力的第一個數據點 topic */
+
+    /* 場景解碼的工作區 */
+    weave_element els[NODE_MAX_ELEMENTS];
+    int32_t pts[WEAVE_MAX_POINT_INTS];
+    char pool[NODE_POOL_BYTES];
+
+    /* 這次醒來的狀態 */
+    uint32_t t_start, t_wake, answer_t;
+    int answered;
+    uint32_t answer_sleep_s;          /* 0＝沒人給間隔 */
+    int fb_dirty;
+    uint32_t hold_until;              /* 0＝沒有 */
+    int hint_set;
+    uint32_t hint_s, hint_at;
+
+    /* 持久的狀態（store "state"） */
+    uint32_t failures, missed, last_interval;
+    int offline;
+};
+
+/* fb 要給 width*height 位元組（不大於 NODE_FB_MAX）。 */
+int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
+
+/* 做一次完整的醒來。回傳 0（結果在 n->result）；平台出錯（例如沒有 fb 空間）回 -1。
+ * 結束時呼叫 plat.deep_sleep（awake_forever 時除外）。 */
+int node_run_cycle(node *n);
+
+/* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
+uint64_t node_id_for_name(const char *name);
+
+
+#ifdef __cplusplus
+}
+#endif
+#endif

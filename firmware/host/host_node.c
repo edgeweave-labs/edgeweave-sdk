@@ -1,0 +1,478 @@
+#define _POSIX_C_SOURCE 200809L
+/*
+ * edgeweave-node-host：節點核心的 Linux 平台層。它就是「用 C 寫的模擬節點」：
+ * POSIX socket、framebuffer 在記憶體、持久資料放在一個目錄裡的檔案、時間用 CLOCK_MONOTONIC。
+ *
+ * 兩種用法：
+ *   預設（awake）：不睡覺，連上 Hub 後一直服務到連線結束，行為對應 sim/node.py 的 SimNode。
+ *               stdin 的一行 `press click|down|up|long` 會發布按鈕事件，`quit` 結束。
+ *   --deep：宣告 node.sleep deep＝true，一次一次醒來。每次醒來結束時在 stdout 印一行 JSON（event=cycle），
+ *           接著等 stdin 一行：`wake <first_boot|timer|button|other>` 開始下一次醒來，`quit` 結束。
+ *           「睡多久」只是 JSON 裡的數字，不真的睡；呼叫它的測試用虛擬時鐘撥過去（tests/test_node_fw.py）。
+ *
+ * 金鑰／token 只從命令列參數進來（測試用的假值）；真的金鑰不會經過這個程式。只連 --host 指定的位址（預設 127.0.0.1）。
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "node_core.h"
+
+#include BOARD_HEADER
+
+typedef struct {
+    int fd;
+    const char *host;
+    int port;
+    const char *state_dir;
+    int deep;
+    int verbose;
+    int wake;
+    double temp, humidity, battery;
+    int have_temp, have_humidity, have_battery;
+    char line[256];
+    size_t line_len;
+    int stdin_eof;
+    int presents;
+    int sleeping_cmd_quit;
+} host_ctx;
+
+static host_ctx G;
+static node N;
+static uint8_t FB[EDGEWEAVE_FB_BYTES];
+
+/* ---- 網路 */
+
+static int h_connect(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    struct addrinfo hints, *res = NULL, *it;
+    char service[16];
+    int fd = -1;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    snprintf(service, sizeof(service), "%d", h->port);
+    if (getaddrinfo(h->host, service, &hints, &res) != 0) {
+        return -1;
+    }
+    for (it = res; it != NULL; it = it->ai_next) {
+        int one = 1;
+
+        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0) {
+            continue;
+        }
+        if (connect(fd, it->ai_addr, it->ai_addrlen) == 0) {
+            (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            break;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    h->fd = fd;
+    return fd < 0 ? -1 : 0;
+}
+
+static int h_send(void *ctx, const uint8_t *b, size_t n)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    while (n != 0u) {
+        ssize_t w = send(h->fd, b, n, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        b += (size_t)w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+static int h_recv(void *ctx, uint8_t *buf, size_t cap, int timeout_ms)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    struct pollfd p;
+    int r;
+    ssize_t n;
+
+    p.fd = h->fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    do {
+        r = poll(&p, 1, timeout_ms);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) {
+        return -1;
+    }
+    if (r == 0) {
+        return NODE_RECV_TIMEOUT;
+    }
+    do {
+        n = recv(h->fd, buf, cap, 0);
+    } while (n < 0 && errno == EINTR);
+    return n < 0 ? -1 : (int)n;
+}
+
+static void h_close(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    if (h->fd >= 0) {
+        close(h->fd);
+        h->fd = -1;
+    }
+}
+
+static uint32_t h_now(void *ctx)
+{
+    struct timespec ts;
+
+    (void)ctx;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static int h_random(void *ctx, void *buf, size_t n)
+{
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    uint8_t *p = (uint8_t *)buf;
+
+    (void)ctx;
+    if (fd < 0) {
+        return -1;
+    }
+    while (n != 0u) {
+        ssize_t r = read(fd, p, n);
+        if (r <= 0) {
+            close(fd);
+            return -1;
+        }
+        p += (size_t)r;
+        n -= (size_t)r;
+    }
+    close(fd);
+    return 0;
+}
+
+/* ---- 面板與持久資料 */
+
+static int h_present(void *ctx, const uint8_t *fb, int w, int hgt)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    (void)fb; (void)w; (void)hgt;
+    h->presents++;
+    return 0;
+}
+
+static int path_of(host_ctx *h, const char *key, char *out, size_t cap)
+{
+    if (h->state_dir == NULL || strchr(key, '/') != NULL) {
+        return -1;
+    }
+    return snprintf(out, cap, "%s/%s", h->state_dir, key) < (int)cap ? 0 : -1;
+}
+
+/* 沒給 --state-dir 就存在這個行程的記憶體裡 */
+static struct { char key[16]; uint8_t data[20000]; int len; } MEM[4];
+
+static int h_get(void *ctx, const char *key, void *buf, size_t cap)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char path[512];
+    unsigned i;
+
+    if (h->state_dir == NULL) {
+        for (i = 0; i < 4; ++i) {
+            if (MEM[i].len > 0 && strcmp(MEM[i].key, key) == 0) {
+                if ((size_t)MEM[i].len > cap) {
+                    return -1;
+                }
+                memcpy(buf, MEM[i].data, (size_t)MEM[i].len);
+                return MEM[i].len;
+            }
+        }
+        return -1;
+    }
+    if (path_of(h, key, path, sizeof(path)) == 0) {
+        FILE *f = fopen(path, "rb");
+        size_t n;
+
+        if (f == NULL) {
+            return -1;
+        }
+        n = fread(buf, 1, cap, f);
+        fclose(f);
+        return (int)n;
+    }
+    return -1;
+}
+
+static int h_put(void *ctx, const char *key, const void *buf, size_t len)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char path[512];
+    unsigned i;
+
+    if (h->state_dir == NULL) {
+        for (i = 0; i < 4; ++i) {
+            if (MEM[i].len == 0 || strcmp(MEM[i].key, key) == 0) {
+                if (len > sizeof(MEM[i].data)) {
+                    return -1;
+                }
+                snprintf(MEM[i].key, sizeof(MEM[i].key), "%s", key);
+                memcpy(MEM[i].data, buf, len);
+                MEM[i].len = (int)len;
+                return 0;
+            }
+        }
+        return -1;
+    }
+    if (path_of(h, key, path, sizeof(path)) == 0) {
+        FILE *f = fopen(path, "wb");
+
+        if (f == NULL) {
+            return -1;
+        }
+        fwrite(buf, 1, len, f);
+        fclose(f);
+        return 0;
+    }
+    return -1;
+}
+
+static int h_sensor(void *ctx, int which, double *v)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    if (which == NODE_SENSOR_TEMP && h->have_temp) { *v = h->temp; return 0; }
+    if (which == NODE_SENSOR_HUMIDITY && h->have_humidity) { *v = h->humidity; return 0; }
+    if (which == NODE_SENSOR_BATTERY && h->have_battery) { *v = h->battery; return 0; }
+    return -1;
+}
+
+static int h_wake(void *ctx) { return ((host_ctx *)ctx)->wake; }
+
+static void h_log(void *ctx, const char *line)
+{
+    if (((host_ctx *)ctx)->verbose) {
+        fprintf(stderr, "node: %s\n", line);
+    }
+}
+
+/* ---- stdin 的控制行 */
+
+/* 讀一行（blocking 為真時等到有為止）。回傳 1 有一行、0 沒有、-1 EOF。 */
+static int read_line(host_ctx *h, char *out, size_t cap, int blocking)
+{
+    for (;;) {
+        char *nl = memchr(h->line, '\n', h->line_len);
+
+        if (nl != NULL) {
+            size_t n = (size_t)(nl - h->line);
+            size_t k = n < cap - 1u ? n : cap - 1u;
+
+            memcpy(out, h->line, k);
+            out[k] = '\0';
+            memmove(h->line, nl + 1, h->line_len - n - 1u);
+            h->line_len -= n + 1u;
+            return 1;
+        }
+        if (h->stdin_eof) {
+            return -1;
+        }
+        {
+            struct pollfd p = {0, POLLIN, 0};
+            int r = poll(&p, 1, blocking ? -1 : 0);
+
+            if (r <= 0) {
+                return 0;
+            }
+            if (h->line_len >= sizeof(h->line) - 1u) {
+                h->line_len = 0;
+            }
+            {
+                ssize_t n = read(0, h->line + h->line_len, sizeof(h->line) - h->line_len);
+                if (n <= 0) {
+                    h->stdin_eof = 1;
+                } else {
+                    h->line_len += (size_t)n;
+                }
+            }
+        }
+    }
+}
+
+static int h_button(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char l[64];
+    int r;
+
+    if (h->deep) {
+        return 0;
+    }
+    r = read_line(h, l, sizeof(l), 0);
+    if (r == 1 && strcmp(l, "quit") == 0) {
+        h->sleeping_cmd_quit = 1;
+        raise(SIGTERM);
+        return 0;
+    }
+    if (r == 1 && strncmp(l, "press ", 6) == 0) {
+        if (strcmp(l + 6, "down") == 0) { return 1; }
+        if (strcmp(l + 6, "up") == 0) { return 2; }
+        if (strcmp(l + 6, "click") == 0) { return 3; }
+        if (strcmp(l + 6, "long") == 0) { return 4; }
+    }
+    return 0;
+}
+
+static int wake_from_name(const char *s)
+{
+    if (strcmp(s, "first_boot") == 0) { return NODE_WAKE_FIRST_BOOT; }
+    if (strcmp(s, "timer") == 0) { return NODE_WAKE_TIMER; }
+    if (strcmp(s, "button") == 0) { return NODE_WAKE_BUTTON; }
+    return NODE_WAKE_OTHER;
+}
+
+/* deep 模式：一次醒來結束了。印結果，等下一個指令。 */
+static void h_sleep(void *ctx, uint32_t seconds)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    static const char *const W[] = {"first_boot", "timer", "button", "other"};
+    const node_result *r = &N.result;
+    char l[64];
+
+    printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
+           "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\"}\n",
+           r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
+           r->presented, W[r->wake_reason & 3], r->boot_id);
+    fflush(stdout);
+    for (;;) {
+        int rc = read_line(h, l, sizeof(l), 1);
+
+        if (rc <= 0 || strcmp(l, "quit") == 0) {
+            exit(0);
+        }
+        if (strncmp(l, "wake ", 5) == 0) {
+            h->wake = wake_from_name(l + 5);
+            return;
+        }
+    }
+}
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    return -1;
+}
+
+static void usage(const char *a0)
+{
+    fprintf(stderr,
+            "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
+            "          [--temp C] [--humidity P] [--battery P] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
+            "          [--default-interval S] [--verbose]\n", a0);
+}
+
+int main(int argc, char **argv)
+{
+    node_config cfg;
+    node_platform plat;
+    static uint8_t key[64];
+    const char *name = "epaper-c";
+    size_t key_len = 0;
+    int i;
+
+    signal(SIGPIPE, SIG_IGN);
+    memset(&G, 0, sizeof(G));
+    G.fd = -1;
+    G.host = "127.0.0.1";
+    node_config_defaults(&cfg);
+    cfg.board = &EDGEWEAVE_BOARD;
+    cfg.token = "";
+    for (i = 1; i < argc; ++i) {
+        const char *a = argv[i];
+        const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+
+        if (strcmp(a, "--deep") == 0) { G.deep = 1; }
+        else if (strcmp(a, "--verbose") == 0) { G.verbose = 1; }
+        else if (v == NULL) { usage(argv[0]); return 2; }
+        else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }
+        else if (strcmp(a, "--port") == 0) { G.port = atoi(v); ++i; }
+        else if (strcmp(a, "--name") == 0) { name = v; ++i; }
+        else if (strcmp(a, "--token") == 0) { cfg.token = v; ++i; }
+        else if (strcmp(a, "--key-hex") == 0) {
+            size_t n = strlen(v), k;
+            if (n % 2 != 0 || n / 2 > sizeof(key)) { usage(argv[0]); return 2; }
+            for (k = 0; k < n / 2; ++k) {
+                int hi = hexval(v[2 * k]), lo = hexval(v[2 * k + 1]);
+                if (hi < 0 || lo < 0) { usage(argv[0]); return 2; }
+                key[k] = (uint8_t)(hi * 16 + lo);
+            }
+            key_len = n / 2;
+            ++i;
+        }
+        else if (strcmp(a, "--state-dir") == 0) { G.state_dir = v; ++i; }
+        else if (strcmp(a, "--temp") == 0) { G.temp = atof(v); G.have_temp = 1; ++i; }
+        else if (strcmp(a, "--humidity") == 0) { G.humidity = atof(v); G.have_humidity = 1; ++i; }
+        else if (strcmp(a, "--battery") == 0) { G.battery = atof(v); G.have_battery = 1; ++i; }
+        else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
+        else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--default-interval") == 0) { cfg.default_interval_s = (uint32_t)atoi(v); ++i; }
+        else { usage(argv[0]); return 2; }
+    }
+    if (G.port <= 0 || G.port > 65535) {
+        usage(argv[0]);
+        return 2;
+    }
+    cfg.name = name;
+    cfg.deep = G.deep;
+    cfg.awake_forever = !G.deep;
+    if (key_len != 0u) {
+        cfg.key = key;
+        cfg.key_len = key_len;
+    }
+    memset(&plat, 0, sizeof(plat));
+    plat.ctx = &G;
+    plat.net_connect = h_connect; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
+    plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present;
+    plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
+    plat.poll_button = h_button; plat.deep_sleep = h_sleep; plat.log = h_log;
+    if (node_init(&N, &cfg, &plat, FB, sizeof(FB)) != 0) {
+        fprintf(stderr, "node: init failed\n");
+        return 4;
+    }
+    if (G.state_dir != NULL) {
+        (void)mkdir(G.state_dir, 0700);
+    }
+    for (;;) {
+        if (node_run_cycle(&N) != 0) {
+            return 4;
+        }
+        if (!G.deep) {
+            return N.result.connected ? 0 : 3;       /* awake：連線結束就結束 */
+        }
+    }
+}
