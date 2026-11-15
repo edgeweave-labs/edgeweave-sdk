@@ -1,0 +1,169 @@
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+from contract import cbor, gen, load, checker
+
+# RFC 8949 附錄 A 的範例（子集範圍內的）。(值, hex)
+RFC_VECTORS = [
+    (0, "00"), (1, "01"), (10, "0a"), (23, "17"), (24, "1818"), (25, "1819"),
+    (100, "1864"), (1000, "1903e8"), (1000000, "1a000f4240"),
+    (1000000000000, "1b000000e8d4a51000"),
+    (18446744073709551615, "1bffffffffffffffff"),
+    (-1, "20"), (-10, "29"), (-100, "3863"), (-1000, "3903e7"),
+    (-18446744073709551616, "3bffffffffffffffff"),
+    (1.1, "fb3ff199999999999a"), (1.0e+300, "fb7e37e43c8800759c"), (-4.1, "fbc010666666666666"),
+    (False, "f4"), (True, "f5"), (None, "f6"),
+    (b"", "40"), (bytes([1, 2, 3, 4]), "4401020304"),
+    ("", "60"), ("a", "6161"), ("IETF", "6449455446"), ('"\\', "62225c"),
+    ("ü", "62c3bc"), ("水", "63e6b0b4"), ("\U00010151", "64f0908591"),
+    ([], "80"), ([1, 2, 3], "83010203"), ([1, [2, 3], [4, 5]], "8301820203820405"),
+    (list(range(1, 26)), "98190102030405060708090a0b0c0d0e0f101112131415161718181819"),
+    ({}, "a0"), ({1: 2, 3: 4}, "a201020304"),
+    ({"a": 1, "b": [2, 3]}, "a26161016162820203"),
+    (["a", {"b": "c"}], "826161a161626163"),
+    ({"a": "A", "b": "B", "c": "C", "d": "D", "e": "E"}, "a56161614161626142616361436164614461656145"),
+]
+
+# 只能解碼（我們不編 float16/32）
+DECODE_ONLY = [
+    (0.0, "f90000"), (1.0, "f93c00"), (1.5, "f93e00"), (65504.0, "f97bff"),
+    (100000.0, "fa47c35000"), (3.4028234663852886e+38, "fa7f7fffff"),
+    (5.960464477539063e-8, "f90001"), (-4.0, "f9c400"),
+    (math.inf, "f97c00"), (-math.inf, "f9fc00"),
+]
+
+
+class CborTests(unittest.TestCase):
+    def test_rfc_appendix_a_encode(self):
+        for value, hexs in RFC_VECTORS:
+            with self.subTest(hex=hexs):
+                self.assertEqual(cbor.dumps(value).hex(), hexs)
+
+    def test_rfc_appendix_a_decode(self):
+        for value, hexs in RFC_VECTORS + DECODE_ONLY:
+            with self.subTest(hex=hexs):
+                got = cbor.loads(bytes.fromhex(hexs))
+                self.assertEqual(got, value)
+                self.assertIs(type(got), type(value))
+
+    def test_nan_decodes(self):
+        self.assertTrue(math.isnan(cbor.loads(bytes.fromhex("f97e00"))))
+
+    def test_rejects_garbage(self):
+        bad = ["", "18", "1a0001", "62c3", "62c328", "83010203ff", "9f01ff", "bf6161 01ff".replace(" ", ""),
+               "c074323031332d30332d32315432303a30343a30305a",  # tag
+               "f7", "f0", "01 02".replace(" ", ""), "a201020103", "a1 f6 01".replace(" ", ""),
+               "5f4101ff"]
+        for h in bad:
+            with self.subTest(hex=h):
+                with self.assertRaises(cbor.CborError):
+                    cbor.loads(bytes.fromhex(h))
+
+    def test_depth_limit(self):
+        with self.assertRaises(cbor.CborError):
+            cbor.loads(b"\x81" * 100 + b"\x00")
+        deep = []
+        for _ in range(100):
+            deep = [deep]
+        with self.assertRaises(cbor.CborError):
+            cbor.dumps(deep)
+
+    def test_huge_declared_length_does_not_allocate(self):
+        with self.assertRaises(cbor.CborError):
+            cbor.loads(bytes.fromhex("9bffffffffffffffff"))
+        with self.assertRaises(cbor.CborError):
+            cbor.loads(bytes.fromhex("5bffffffffffffffff"))
+
+    def test_encode_rejects(self):
+        for v in (1 << 64, -(1 << 64) - 1, {1.5: 1}, {True: 1}, object(), {(1,): 2}):
+            with self.subTest(v=repr(v)):
+                with self.assertRaises(cbor.CborError):
+                    cbor.dumps(v)
+
+    def test_bool_is_not_int(self):
+        self.assertEqual(cbor.dumps(True), b"\xf5")
+        self.assertEqual(cbor.dumps([True, 1]), b"\x82\xf5\x01")
+
+
+class GenTests(unittest.TestCase):
+    def test_generate_is_deterministic_and_complete(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as d:
+            a = Path(d) / "a"
+            b = Path(d) / "b"
+            names = gen.generate(a)
+            gen.generate(b)
+            self.assertEqual(names, ["api.md", "contract_defs.py", "weave_contract.h"])
+            for n in names:
+                self.assertEqual((a / n).read_bytes(), (b / n).read_bytes())
+            self.assertIn("#define WEAVE_TOPIC_RPC_REQUEST 0x0002u", (a / "weave_contract.h").read_text())
+            self.assertIn("WEAVE_ELEM_POLYLINE = 2", (a / "weave_contract.h").read_text())
+
+    def test_api_md_covers_every_capability_and_method(self):
+        c = load()
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as d:
+            gen.generate(d)
+            md = (Path(d) / "api.md").read_text(encoding="utf-8")
+        for kind, cap in c["capabilities"].items():
+            self.assertIn("`%s`" % kind, md)
+            for m in cap["methods"]:
+                self.assertIn("obj:%s(" % m, md)
+
+    def test_verify_catches_unknown_type_and_permission(self):
+        c = gen.load_source()
+        c["types"]["Scene"]["background"] = "Nope"
+        with self.assertRaises(SystemExit):
+            gen.verify(c)
+        c = gen.load_source()
+        c["capabilities"]["audio.tone"]["permission"] = "root"
+        with self.assertRaises(SystemExit):
+            gen.verify(c)
+
+    def test_topics_are_the_ones_in_design(self):
+        t = load()["topics"]
+        self.assertEqual((t["manifest"], t["rpc_request"], t["rpc_reply"], t["directory"], t["data_first"]),
+                         (1, 2, 3, 4, 0x100))
+
+    def test_method_arg_order_is_file_order(self):
+        c = load()
+        self.assertEqual(list(c["capabilities"]["raster.text"]["methods"]["render"]["args"]),
+                         ["text", "px", "max_width"])
+
+
+class CheckerTests(unittest.TestCase):
+    def setUp(self):
+        self.ck = checker()
+
+    def test_scene_ok_and_strictness(self):
+        scene = {"background": "white", "elements": [
+            {"kind": "rect", "x": 1, "y": 2, "w": 3, "h": 4, "color": "black", "filled": True}]}
+        self.assertEqual(self.ck.check("Scene", scene), scene)
+        bad = {"background": "white", "elements": [{"kind": "circle", "color": "black"}]}
+        with self.assertRaises(ValueError):
+            self.ck.check("Scene", bad)
+        bad = {"background": "pink", "elements": []}
+        with self.assertRaises(ValueError):
+            self.ck.check("Scene", bad)
+        extra = {"background": "white", "elements": [], "oops": 1}
+        with self.assertRaises(ValueError):
+            self.ck.check("Scene", extra)
+
+    def test_float_accepts_int_but_not_bool(self):
+        self.assertEqual(self.ck.check("float", 3), 3.0)
+        self.assertIsInstance(self.ck.check("float", 3), float)
+        with self.assertRaises(ValueError):
+            self.ck.check("float", True)
+        with self.assertRaises(ValueError):
+            self.ck.check("int", True)
+
+    def test_optional_fields_and_required(self):
+        c = load()
+        res = c["capabilities"]["display.scene"]["methods"]["show"]["result"]
+        self.assertEqual(self.ck.fields(res, {"ok": True}), {"ok": True})
+        with self.assertRaises(ValueError):
+            self.ck.fields(res, {"error": "x"})
+
+
+if __name__ == "__main__":
+    unittest.main()

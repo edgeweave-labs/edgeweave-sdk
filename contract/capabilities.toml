@@ -1,10 +1,22 @@
-# EdgeWeave 能力契約 v0（草稿）
-# 這是能力種類、方法、數據點與保留 topic 的唯一定義。
-# 其他程式一律讀由它產生的檔案，不抄這裡的數字。
+# EdgeWeave 能力契約 v0
+# 這是能力種類、方法、數據點、型別與保留 topic 的唯一定義。
+# 其他程式一律讀由它產生的檔案（build/gen/），不抄這裡的數字。
 #
-# 型別：bool、int、float、text、bytes、list<T>、以及下面 [types.*] 定義的結構。
+# 型別寫法：
+#   bool、int、float、text、bytes、any（任意 CBOR 值）
+#   list<T>、map<T>（key 一律是 text）
+#   結構名（[types.*]）、列舉名（[enums]）
+#   尾端加 ? 表示可省略（只用在結構欄位與 result 欄位）
 # 數據點（data）：節點主動發布；方法（methods）：別人呼叫、有回覆。
 # 規格（spec）：節點在能力宣告裡填的固定值，app 用它決定版面或做法。
+#
+# v0 草稿修改紀錄（P1 實作時）：
+#   - 新增 [enums]、[colors]：場景的顏色、字級、元素種類原本只寫在註解，改成可機讀。
+#   - 新增 any、map<T>、? 可省略標記，Element／result 才寫得出「依 kind 才有的欄位」。
+#   - snapshot 的 result 加 palette（回傳索引，要有色名才能還原成顏色）。
+#   - 新增 Manifest／RpcRequest 等 payload 型別：manifest、RPC 信封、目錄變動的 payload 型別。
+#   - 新增 sim.control：只有假節點宣告，讓測試與 CLI 注入按鈕、觸控、感測值。
+#   - ai.llm／net.http 維持草稿，P1 沒有提供者。
 
 contract_version = 0
 
@@ -12,7 +24,7 @@ contract_version = 0
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
 rpc_request   = 0x0002
 rpc_reply     = 0x0003
-directory     = 0x0004         # Hub 發布：能力池有變動
+directory     = 0x0004         # Hub 發布：能力池有變動（LATEST，新訂閱者立刻拿到完整目錄）
 data_first    = 0x0100         # 0x0100 起由各節點的宣告分配給數據點
 
 [permissions]                  # 只有這四類，各自 自動／先問我
@@ -21,48 +33,72 @@ control = "控制輸出"
 capture = "麥克風與相機"
 network = "借網路"
 
+# ---------------------------------------------------------------- 列舉與色表
+
+[enums]
+ElementKind = ["text", "rect", "polyline", "mask"]
+Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
+Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
+ButtonEvent = ["down", "up", "click", "long"]
+TouchKind   = ["tap", "down", "move", "up"]
+
+# 具名色與它在 PNG／模擬器裡的 RGB。裝置只認名字；調色盤（palette）是這張表的子集。
+[colors]
+white  = "#ffffff"
+black  = "#000000"
+red    = "#d00000"
+yellow = "#f0d000"
+green  = "#00a000"
+blue   = "#0050e0"
+gray   = "#808080"
+
 # ---------------------------------------------------------------- 螢幕
 
 [capability."display.scene"]
-summary = "宣告式場景。整份驗證，不過就整份拒絕。"
+summary = "宣告式場景。整份驗證，不過就整份拒絕（不裁切、不夾限）。"
 permission = "control"
 
   [capability."display.scene".spec]
   width        = "int"
   height       = "int"
-  palette      = "list<text>"   # 顏色是列舉，例如 ["white","black","red","yellow"]；彩色螢幕列出支援的具名色
-  font_tiers   = "list<text>"   # 例如 ["small","medium","large"]，每級的字寬字高由渲染器的度量表決定
+  palette      = "list<Color>"  # 顏色是列舉（[colors] 的子集），例如 ["white","black","red","yellow"]
+  font_tiers   = "list<Tier>"
   max_elements = "int"
   max_mask_bytes = "int"
-  refresh      = "text"         # "fast" 連續重繪／"slow" 整頁刷新需數秒
+  refresh      = "Refresh"
   sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
 
   [capability."display.scene".methods.show]
   args   = { scene = "Scene" }
-  result = { ok = "bool", error = "text" }   # error 指出第幾個元素、違反哪一條
+  result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 
   [capability."display.scene".methods.snapshot]
-  summary = "讀回目前 framebuffer，當作真機證據"
+  summary = "讀回目前 framebuffer，當作真機證據。pixels 每像素 1 byte，值是 palette 的索引，列優先。"
   args    = {}
-  result  = { width = "int", height = "int", format = "text", pixels = "bytes" }
+  result  = { width = "int", height = "int", format = "text", palette = "list<Color>", pixels = "bytes" }
 
 [types.Scene]
-background = "text"            # palette 裡的顏色
+background = "Color"           # 必須在 palette 裡
 elements   = "list<Element>"
 
+# 各 kind 用到的欄位：
+#   text     x y color text tier        （w、h 由字級度量表決定，不必填；填了會被忽略）
+#   rect     x y w h color filled?      （filled 預設 false＝1 px 外框）
+#   polyline points stroke color        （點座標是畫筆的左上角，畫筆是 stroke×stroke 方塊）
+#   mask     x y w h color bits         （1 bpp，1＝塗 color，0＝保留底色；bits 長度必須恰為 ceil(w/8)*h）
 [types.Element]
-kind   = "text"                # "text" | "rect" | "polyline" | "mask"
-x      = "int"
-y      = "int"
-w      = "int"                 # rect、mask
-h      = "int"
-color  = "text"
-text   = "text"                # kind=text，只能含該字級度量表涵蓋的字符
-tier   = "text"                # kind=text
-filled = "bool"                # kind=rect
-points = "list<int>"           # kind=polyline：x0,y0,x1,y1,...
-stroke = "int"                 # kind=polyline 線寬，驗證邊界時要算進去
-bits   = "bytes"               # kind=mask：1 bpp，每列補齊到整個位元組
+kind   = "ElementKind"
+x      = "int?"
+y      = "int?"
+w      = "int?"
+h      = "int?"
+color  = "Color"
+text   = "text?"               # 只能含該字級度量表涵蓋的字符（ASCII 0x20–0x7E）
+tier   = "Tier?"
+filled = "bool?"
+points = "list<int>?"          # x0,y0,x1,y1,...
+stroke = "int?"                # 線寬，驗證邊界時要算進去
+bits   = "bytes?"
 
 # ---------------------------------------------------------------- 輸入
 
@@ -72,7 +108,7 @@ permission = "read"
   [capability."input.button".spec]
   label = "text"
   [capability."input.button".data.event]
-  type = "text"                # "down" | "up" | "click" | "long"
+  type = "ButtonEvent"
 
 [capability."input.touch"]
 summary = "觸控"
@@ -84,7 +120,7 @@ permission = "read"
   type = "TouchEvent"
 
 [types.TouchEvent]
-kind = "text"                  # "tap" | "down" | "move" | "up"
+kind = "TouchKind"
 x = "int"
 y = "int"
 
@@ -127,22 +163,73 @@ permission = "control"
 # ---------------------------------------------------------------- host 提供
 
 [capability."raster.text"]
-summary = "把任意文字（含中文）排版並點陣化成 1 bpp 遮罩"
+summary = "把任意文字（含中文）排版並點陣化成 1 bpp 遮罩。bits 每列補齊到整個位元組，1＝有墨。"
 permission = "read"
   [capability."raster.text".methods.render]
   args   = { text = "text", px = "int", max_width = "int" }
   result = { w = "int", h = "int", bits = "bytes" }
 
 [capability."ai.llm"]
-summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。"
+summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。（P1 沒有提供者）"
 permission = "network"
   [capability."ai.llm".methods.complete]
   args   = { prompt = "text", max_tokens = "int" }
   result = { text = "text" }
 
 [capability."net.http"]
-summary = "由提供者代送 HTTP（對應 BorrowLink HTTP profile）"
+summary = "由提供者代送 HTTP（對應 BorrowLink HTTP profile）。（P1 沒有提供者）"
 permission = "network"
   [capability."net.http".methods.request]
   args   = { method = "text", url = "text", headers = "text", body = "bytes" }
   result = { status = "int", headers = "text", body = "bytes" }
+
+# ---------------------------------------------------------------- 只有假節點才有
+
+[capability."sim.control"]
+summary = "模擬節點專用：從外部注入按鈕、觸控、感測值。真板子不宣告這個能力。"
+permission = "control"
+  [capability."sim.control".methods.inject]
+  summary = "cap 是要注入的能力 id。按鈕：value 是事件名（click 會依序送 down、up、click）；觸控：value 是 TouchEvent；感測：value 是數值。"
+  args   = { cap = "text", value = "any" }
+  result = { ok = "bool", error = "text?" }
+
+# ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
+
+# 節點連上後發布的第一則訊息（reserved topic manifest）。auth 是預先配好的 token。
+[types.Manifest]
+auth  = "text"
+name  = "text"                 # 節點實例名稱，同一個 Hub 內不可重複
+board = "text"
+caps  = "list<CapDecl>"
+
+[types.CapDecl]
+id      = "text"               # 節點內唯一
+kind    = "text"               # 能力種類，如 display.scene
+spec    = "map<any>"
+data    = "map<int>"           # 數據點名 → 節點分配的 topic（0x0100 起）
+methods = "list<text>"
+
+# app 或節點呼叫別人的方法。to 是目標節點的 node_id；Hub 轉送時把 id 換成自己的，來源由 Hub 填。
+[types.RpcRequest]
+id     = "int"
+to     = "int"
+cap    = "text"
+method = "text"
+args   = "map<any>"
+
+[types.RpcReply]
+id     = "int"
+ok     = "bool"
+result = "any?"
+error  = "text?"
+
+# Hub 發布在 directory topic；每次變動都送完整目錄。
+[types.Directory]
+rev   = "int"
+nodes = "list<DirNode>"
+
+[types.DirNode]
+node_id = "int"
+name    = "text"
+board   = "text"
+caps    = "list<CapDecl>"
