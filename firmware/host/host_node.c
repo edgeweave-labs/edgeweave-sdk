@@ -361,6 +361,9 @@ static void h_sleep(void *ctx, uint32_t seconds)
     const node_result *r = &N.result;
     char l[64];
 
+    if (!h->deep) {
+        return;                              /* awake 模式沒有「睡」：失敗就直接結束 */
+    }
     printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
            "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\"}\n",
            r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
