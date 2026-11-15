@@ -262,6 +262,43 @@ permission = "control"
   args   = { cap = "text", value = "any" }
   result = { ok = "bool", error = "text?" }
 
+# ---------------------------------------------------------------- Hub 自己提供
+
+[capability."hub.control"]
+summary = "Hub 自己提供的管理介面，不在能力池裡，app 不能 need。呼叫方式：RPC 的 to 是 Hub 的 node_id、cap 固定寫 hub。工作台和 CLI 用它看事件、管理 app。"
+permission = "control"
+  [capability."hub.control".methods.info]
+  summary = "Hub 現在的狀態。wall0 是 trace 開始的牆上時間（epoch 秒），事件的 t 加上它就是當時的時間；first／last 是 trace 還留著的事件序號範圍；now 是現在的 t。"
+  args   = {}
+  result = { wall0 = "float", now = "float", first = "int", last = "int", rev = "int", watch = "bool" }
+
+  [capability."hub.control".methods.trace_since]
+  summary = "序號大於 after 的 trace 事件（最多 limit 筆）。沒有新事件時最多等 wait 秒（長輪詢），有就立刻回。first 比 after+1 大代表中間有事件已經被丟掉。"
+  args   = { after = "int", limit = "int", wait = "float" }
+  result = { events = "list<any>", first = "int", last = "int" }
+
+  [capability."hub.control".methods.apps_list]
+  summary = "apps 目錄裡每個 app：名稱、說明、狀態（stopped／waiting／running／failed）、需要的能力各綁到誰、最近一次錯誤。"
+  args   = {}
+  result = { apps = "list<any>" }
+
+  [capability."hub.control".methods.app_start]
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."hub.control".methods.app_stop]
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."hub.control".methods.app_restart]
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."hub.control".methods.watch]
+  summary = "存檔就重跑：開了之後，執行中的 app 的 main.lua／app.toml 一有變動就自動重啟它。"
+  args   = { on = "bool" }
+  result = { ok = "bool", on = "bool" }
+
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
 # 認證握手（reserved topic auth，docs/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），

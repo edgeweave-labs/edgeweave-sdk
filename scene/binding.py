@@ -16,6 +16,8 @@ INT32_MAX, INT32_MIN = 2 ** 31 - 1, -2 ** 31
 HAS = {"x": 0x01, "y": 0x02, "w": 0x04, "h": 0x08, "stroke": 0x10}
 KIND_UNKNOWN = 255
 
+OUTLINE_OUTSIDE, OUTLINE_SCREEN, OUTLINE_SCREEN_EDGE, OUTLINE_GHOST, OUTLINE_OK, OUTLINE_BAD = range(6)
+
 ZH = {
     "ok": "通過",
     "bad_spec": "螢幕規格本身不合理",
@@ -59,6 +61,11 @@ class SpecStruct(ctypes.Structure):
                 ("max_elements", ctypes.c_uint32), ("max_mask_bytes", ctypes.c_uint32)]
 
 
+class BoxStruct(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32), ("w", ctypes.c_int32), ("h", ctypes.c_int32),
+                ("code", ctypes.c_int32), ("has_box", ctypes.c_uint8)]
+
+
 class StatusStruct(ctypes.Structure):
     _fields_ = [("code", ctypes.c_int32), ("element", ctypes.c_int32)]
 
@@ -95,6 +102,12 @@ class SceneLib:
         L.weave_render.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct),
                                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
         L.weave_render.restype = StatusStruct
+        L.weave_element_boxes.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct),
+                                          ctypes.POINTER(BoxStruct), ctypes.c_uint32]
+        L.weave_element_boxes.restype = ctypes.c_uint32
+        L.weave_render_outline.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct), ctypes.c_int32,
+                                           ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+        L.weave_render_outline.restype = StatusStruct
         L.weave_code_name.argtypes = [ctypes.c_int32]
         L.weave_code_name.restype = ctypes.c_char_p
         L.weave_tier_metrics.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32)]
@@ -181,6 +194,34 @@ class SceneLib:
         fb = (ctypes.c_uint8 * max(n, 1))()
         r = self._result(self.lib.weave_render(ctypes.byref(s), ctypes.byref(sc), fb, n))
         return r, (bytes(fb[:n]) if r.ok else None)
+
+    def element_boxes(self, spec, scene):
+        """每個元素的矩形與單獨驗證的結果（不經整份驗證的閘門，被拒絕的場景也能用）。
+        回傳 list of {index, kind, x, y, w, h, code, ok, has_box}。"""
+        keep = []
+        s, sc = self._spec(spec, keep), self._scene(scene, keep)
+        n = len(scene.get("elements", []))
+        arr = (BoxStruct * max(n, 1))()
+        self.lib.weave_element_boxes(ctypes.byref(s), ctypes.byref(sc), arr, n)
+        out = []
+        for i in range(n):
+            b = arr[i]
+            code = self.lib.weave_code_name(b.code).decode()
+            kind = scene["elements"][i].get("kind")
+            out.append({"index": i, "kind": kind if isinstance(kind, str) else None, "x": b.x, "y": b.y,
+                        "w": b.w, "h": b.h, "code": code, "ok": code == "ok", "has_box": bool(b.has_box)})
+        return out
+
+    def render_outline(self, spec, scene, margin=0):
+        """輪廓模式：回傳 (寬, 高, 像素)。像素值是 OUTLINE_*（不是 palette 索引）；寬高含留邊。"""
+        keep = []
+        s, sc = self._spec(spec, keep), self._scene(scene, keep)
+        w, h = spec["width"] + 2 * margin, spec["height"] + 2 * margin
+        fb = (ctypes.c_uint8 * max(w * h, 1))()
+        r = self._result(self.lib.weave_render_outline(ctypes.byref(s), ctypes.byref(sc), margin, fb, w * h))
+        if not r.ok:
+            raise ValueError("輪廓畫不出來：" + r.message)
+        return w, h, bytes(fb[:w * h])
 
     def tier_metrics(self, tier):
         w, h = ctypes.c_int32(), ctypes.c_int32()
