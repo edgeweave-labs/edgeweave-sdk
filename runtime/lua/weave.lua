@@ -192,6 +192,10 @@ function weave._on_message(msg)
   elseif op == "lost" then
     local cap = handles[msg.handle]
     if cap then cap.online = false end
+  elseif op == "found" then
+    -- 先前消失的能力回到能力池（例如會睡覺的節點醒來重新連上）；同一個 handle 繼續可用
+    local cap = handles[msg.handle]
+    if cap then cap.online = true end
   elseif op == "advance" then
     -- 只有 weave-rt --virtual-clock 才有：時鐘往前撥 seconds 秒，途中到期的睡眠依時間順序、
     -- 各自在它到期的那一刻醒來（一次撥很久也不會漏掉中間的週期）。

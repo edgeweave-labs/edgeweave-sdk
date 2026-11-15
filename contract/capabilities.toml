@@ -17,6 +17,9 @@
 #   - 新增 Manifest／RpcRequest 等 payload 型別：manifest、RPC 信封、目錄變動的 payload 型別。
 #   - 新增 sim.control：只有假節點宣告，讓測試與 CLI 注入按鈕、觸控、感測值。
 #   - ai.llm／net.http 維持草稿，P1 沒有提供者。
+# P3（電子紙節點韌體）加的：
+#   - node.sleep 加數據點 woke（節點醒來後發布，帶原因）與方法 hold（除錯／驗收時叫節點多醒一會兒）。
+#   - 新增保留 topic auth（0x0005）與 AuthHello／AuthChallenge／AuthResponse：區網節點的 HMAC 挑戰—回應認證（docs/auth.md）。
 # ai-quota 加的（P1 之後）：
 #   - display.scene.show 加選用的 next_wake_seconds；新增 node.sleep（通用的「下次什麼時候再來」）。
 #   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
@@ -28,6 +31,7 @@ manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
 rpc_request   = 0x0002
 rpc_reply     = 0x0003
 directory     = 0x0004         # Hub 發布：能力池有變動（LATEST，新訂閱者立刻拿到完整目錄）
+auth          = 0x0005         # 認證握手（只在 session 剛建立、宣告之前使用；通過之後不再接受）
 data_first    = 0x0100         # 0x0100 起由各節點的宣告分配給數據點
 
 [permissions]                  # 只有這四類，各自 自動／先問我
@@ -44,6 +48,7 @@ Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 ButtonEvent = ["down", "up", "click", "long"]
 TouchKind   = ["tap", "down", "move", "up"]
+WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
 
 # 具名色與它在 PNG／模擬器裡的 RGB。裝置只認名字；調色盤（palette）是這張表的子集。
 [colors]
@@ -192,10 +197,16 @@ permission = "network"
 [capability."node.sleep"]
 summary = """通用的「下次什麼時候再來」。任何能力的任何方法，只要 args 裡帶選用的 next_wake_seconds（正整數秒，上限 30 天），\
 方法成功後節點就記下它（display.scene.show 是第一個這樣用的）；沒有東西要送、只想告訴節點下次什麼時候再來時，呼叫 hint。\
-這只是提示：節點照它決定睡多久（可以更早醒，例如按鈕），不保證指令在睡眠期間送達。"""
+這只是提示：節點照它決定睡多久（可以更早醒，例如按鈕），不保證指令在睡眠期間送達。
+會深度睡眠的節點（spec.deep＝true）睡眠期間不在線，所以流程反過來由節點驅動：每次醒來、連上 Hub、發完能力宣告之後，\
+在數據點 woke 發布一則「醒了」（原因、先前有幾次醒來沒人理、連線失敗幾次）。訂閱它的 app 收到後，決定送新畫面（show 帶 next_wake_seconds）\
+或只回 hint（內容沒變）；節點收到其中一個、回覆之後就睡。等了一段時間（預設 20 秒）什麼都沒收到，節點照上次的間隔自己去睡，並把「沒人理我」記下來，下次醒來在 woke 回報。"""
 permission = "control"
   [capability."node.sleep".spec]
-  deep = "bool"          # true＝收到提示後真的會深度睡眠（睡眠期間不在線，之後走信箱）；false＝只記錄
+  deep = "bool"          # true＝收到提示後真的會深度睡眠（睡眠期間不在線，之後走 woke）；false＝只記錄
+
+  [capability."node.sleep".data.woke]
+  type = "Wake"
 
   [capability."node.sleep".methods.hint]
   args   = { next_wake_seconds = "int" }
@@ -205,6 +216,17 @@ permission = "control"
   summary = "讀回節點記下的提示。remaining_seconds 是「還要睡多久」（醒來時間已過則為 0）；沒有提示過時三個欄位都省略。"
   args   = {}
   result = { next_wake_seconds = "int?", hint_age_seconds = "int?", remaining_seconds = "int?" }
+
+  [capability."node.sleep".methods.hold]
+  summary = "請節點在這次醒著的時候多留 seconds 秒（1–600）再睡，給除錯與驗收用（例如讀回畫面）；節點忽略比它自己的上限更大的值。只對醒著的節點有意義。"
+  args   = { seconds = "int" }
+  result = { ok = "bool", error = "text?" }
+
+[types.Wake]
+reason   = "WakeReason"
+missed   = "int"          # 先前有幾次醒來、等到逾時都沒有人回 show／hint（回應後歸零）
+failures = "int"          # 這次連上之前，連續連線失敗了幾次
+offline  = "bool"         # 畫面上目前有沒有離線標記
 
 # ---------------------------------------------------------------- host 提供：AI 用量
 
@@ -242,7 +264,19 @@ permission = "control"
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
-# 節點連上後發布的第一則訊息（reserved topic manifest）。auth 是預先配好的 token。
+# 認證握手（reserved topic auth，docs/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
+# 節點驗證通過再送 AuthResponse，Hub 驗證通過才開始處理宣告。nonce 各 16 bytes，proof 是 HMAC-SHA256（32 bytes）。
+[types.AuthHello]
+nonce = "bytes"
+
+[types.AuthChallenge]
+nonce = "bytes"
+proof = "bytes"
+
+[types.AuthResponse]
+proof = "bytes"
+
+# 節點連上後發布的第一則訊息（reserved topic manifest；HMAC 模式則在認證之後）。auth 是預先配好的 token（HMAC 模式忽略，送空字串）。
 [types.Manifest]
 auth  = "text"
 name  = "text"                 # 節點實例名稱，同一個 Hub 內不可重複
