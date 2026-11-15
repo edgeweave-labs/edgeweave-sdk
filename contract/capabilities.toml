@@ -240,9 +240,11 @@ permission = "read"
   cache_seconds = "int"      # 提供者向 usage tool 詢問的最短間隔（秒）；比這更頻繁地呼叫 snapshot 也只會拿到快取
 
   [capability."usage.ai".methods.snapshot]
-  summary = "now 是提供者的現在（epoch 秒）、utc_offset_minutes 是它的時區，app 用來算「更新於 HH:MM」與重置倒數。"
+  summary = """now 是提供者的現在（epoch 秒）、utc_offset_minutes 是它的時區，app 用來算「更新於 HH:MM」與重置倒數。\
+loading＝true 表示還有來源的第一次讀取沒結束（提供者剛啟動、usage tool 還在跑）：items 不完整、不代表讀取失敗，app 不該畫成錯誤，稍等再問；\
+讀過但失敗是 loading＝false、對應項目 ok＝false。沒有這個欄位等於 false。"""
   args   = {}
-  result = { now = "int", utc_offset_minutes = "int", items = "list<UsageItem>" }
+  result = { now = "int", utc_offset_minutes = "int", items = "list<UsageItem>", loading = "bool?" }
 
 [types.UsageItem]
 label          = "text"      # 短標籤，只含 ASCII，例如 "CLAUDE 5H"
