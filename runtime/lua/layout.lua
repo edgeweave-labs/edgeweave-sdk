@@ -452,6 +452,120 @@ function L.icon_grid(spec, o)
   return { background = bg, elements = els }, shown
 end
 
+-- ================================================================ 九宮格
+--
+-- 每個帳號一格（固定位置）：左上圖示（16x16 遮罩；沒圖就打 ?）、右上百分比（下排 bar 的值；快重置加 !）、
+-- 下面兩條無框 bars（上＝最短視窗、下＝最長視窗；單一視窗只畫下排）。顏色走 level_colors（warn＝黃，黃字不用）。
+-- cells：{ { icon = {w,h,bits} 或 nil, up = {value, level} 或 nil, lo = {value, level} 或 nil,
+--           value_text =, value_level =（下排的級距，決定 % 顏色）, soon = }, ... }
+-- 沒資料的帳號：icon 照給（知道是哪家沒資料）、沒有 bars、value_text = "?"。
+-- 回傳 scene, shown。
+
+-- % 數字用小字（bar 才是讀數主體）：中字太寬，3 欄擠不下
+local function account_cell_width(cells, small)
+  local maxvalue = 0
+  for _, c in ipairs(cells) do
+    maxvalue = math.max(maxvalue, #(c.value_text or ""))
+  end
+  return 16 + 2 + maxvalue * small.w
+end
+
+local function account_grid_cols(spec, cells, small)
+  local need = account_cell_width(cells, small)
+  local avail_w = spec.width - 2 * bl_margin(spec)
+  local cols = 3
+  while cols > 1 and (avail_w // cols) < need + 2 do cols = cols - 1 end
+  return cols
+end
+
+local function account_cell_h(small)
+  local iconrow = math.max(16, small.h)
+  return iconrow + 2 + 8 + 2 + 8 + 2
+end
+
+-- 九宮格放得下幾格：欄數照 % 寬度算（3 欄優先放不下才縮）、列數照高度、再扣元素上限。
+function L.account_grid_capacity(spec, o)
+  o = o or {}
+  local cells = o.cells or {}
+  if #cells == 0 then return 0 end
+  local m = bl_margin(spec)
+  local mid, small = mid_small(spec)
+  local cols = account_grid_cols(spec, cells, small)
+  local ch = account_cell_h(small)
+  local top = has_header(spec) and (m + header_total(mid.h)) or m
+  local avail = spec.height - top - m
+  local rows_fit = ch > 0 and math.max(0, avail // ch) or 0
+  local elem_budget = math.max(0, math.floor((spec.max_elements - 3) / 4))
+  return math.max(1, math.min(#cells, rows_fit * cols, elem_budget))
+end
+
+function L.account_grid(spec, o)
+  local W, H = spec.width, spec.height
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local lc, bg, fg = level_colors(spec)
+  local mid, small = mid_small(spec)
+  local els = {}
+  local cells = o.cells or {}
+  local y = header(spec, o, els, m, gap, fg, mid, small, m)
+  local cols = account_grid_cols(spec, cells, small)
+  local cw = (W - 2 * m) // cols
+  local iconrow = math.max(16, small.h)
+  local ch = account_cell_h(small)
+  local shown = math.min(#cells, math.max(0, math.floor((spec.max_elements - #els) / 4)))
+  local avail = H - y - m
+  local maxrows = (ch > 0 and avail >= 0) and math.max(0, avail // ch) or 0
+  shown = math.min(shown, maxrows * cols)
+  local rows_shown = math.ceil(shown / cols)
+  local pitch = (rows_shown > 0) and math.max(ch, avail // rows_shown) or ch
+  -- 分隔線照最嚴重的狀態上色（和 icon_grid 一樣：紅＞黃＞前景色）
+  local worst, seen_warn = "ok", false
+  for i = 1, shown do
+    local c = cells[i]
+    for _, b in ipairs({ c.up, c.lo }) do
+      if b and b.level == "bad" then worst = "bad" break end
+    end
+    if worst == "bad" then break end
+    for _, b in ipairs({ c.up, c.lo }) do
+      if b and b.level == "warn" then seen_warn = true end
+    end
+    if c.value_level == "bad" then worst = "bad" break end
+    if c.value_level == "warn" then seen_warn = true end
+  end
+  if worst ~= "bad" and seen_warn then worst = "warn" end
+  if #els > 0 and els[#els].kind == "rect" then
+    els[#els].color = (worst == "bad" and lc.bad) or (worst == "warn" and lc.warn) or fg
+  end
+  for i = 1, shown do
+    local c = cells[i]
+    local cx = m + ((i - 1) % cols) * cw
+    local cy = y + ((i - 1) // cols) * pitch
+    if c.icon and mask_ok(spec, c.icon, cw - 4) then
+      els[#els + 1] = { kind = "mask", x = cx + 2, y = cy + 2, w = c.icon.w, h = c.icon.h,
+        color = fg, bits = c.icon.bits }
+    else
+      els[#els + 1] = { kind = "text", x = cx + 2, y = cy + 2, text = "?", tier = small.name, color = fg }
+    end
+    local vt = c.value_text or ""
+    local vcolor = (c.value_level == "bad") and lc.bad or fg
+    els[#els + 1] = { kind = "text", x = cx + cw - 2 - #vt * small.w, y = cy + 2, text = vt,
+      tier = small.name, color = vcolor }
+    local function fillbar(b, by)
+      if type(b) ~= "table" or type(b.value) ~= "number" then return end
+      local v = math.max(0, math.min(100, b.value))
+      local w = math.floor((cw - 4) * v / 100 + 0.5)
+      if v > 0 and w < 1 then w = 1 end
+      if w > 0 then
+        els[#els + 1] = { kind = "rect", x = cx + 2, y = by, w = w, h = 8,
+          color = lc[b.level or "ok"] or fg, filled = true }
+      end
+    end
+    fillbar(c.up, cy + iconrow + 4)
+    fillbar(c.lo, cy + iconrow + 14)
+  end
+  return { background = bg, elements = els }, shown
+end
+
 -- 訊息頁：標題列＋置中的一句大字（headline）和一行說明（detail）。用在「全部讀不到」這類整頁狀態。
 -- opts：title／title_mask／right／right_mask 同 bar_list；headline／headline_mask、detail／detail_mask；
 --       level（"bad" 之類，決定大字顏色，預設前景色）

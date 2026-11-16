@@ -260,6 +260,43 @@ used_percent   = "float?"    # 0–100；ok=false 時是上次成功的值
 resets_at      = "int?"      # 重置時間（epoch 秒）
 window_minutes = "int?"
 age_seconds    = "int?"      # used_percent 是多久以前讀到的
+account        = "text?"     # 帳號代稱（label 的前綴；九宮格按它分組；沒給時调用端用 label 代替）
+provider       = "text?"     # 供應商種類（codex／claude／antigravity／grok／muse／kimi；決定格子圖示）
+
+# ---------------------------------------------------------------- 韌體 OTA（B：雲端醒來檢查）
+
+# 節點韌體的無線更新：Hub 在節點醒來時比對版本，不同才經 BorrowLink session 分塊推送。
+# 節點寫入「非目前執行」的 OTA 槽、sha256 全檔驗證通過才切換開機分區；新版第一次成功連上 Hub
+# 並完成宣告後才標記有效，否則 bootloader 在下一次重開機自動回滾到上一版。factory 分區永不寫入。
+# 這不是 Molt（Molt 私有 repo 仍未取得）；分區與救援邊界照 partitions.csv：factory＋安全模式不動。
+[capability."sys.firmware"]
+summary = "韌體版本與 OTA 寫入。begin 先給版本、總大小與全檔 sha256（hex）；chunk 依 offset 順序送；finish 驗證總長與 sha256 後切換開機分區並重開機。任何一步失敗都 abort，舊版照常。"
+permission = "control"
+  [capability."sys.firmware".spec]
+
+  [capability."sys.firmware".data.progress]
+  type = "int"          # 已收到的百分比 0–100（每進展約 10% 發布一次，finish 成功為 100）
+
+  [capability."sys.firmware".methods.status]
+  summary = "目前執行的韌體版本、所在分區、是否有待驗證的新版。"
+  args   = {}
+  result = { version = "text", slot = "text", pending = "bool" }
+
+  [capability."sys.firmware".methods.begin]
+  args   = { version = "text", size = "int", sha256 = "text" }
+  result = { ok = "bool", error = "text?", received = "int?" }
+
+  [capability."sys.firmware".methods.chunk]
+  args   = { offset = "int", data = "bytes" }
+  result = { ok = "bool", error = "text?", received = "int?" }
+
+  [capability."sys.firmware".methods.finish]
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.firmware".methods.abort]
+  args   = {}
+  result = { ok = "bool" }
 
 # ---------------------------------------------------------------- 只有假節點才有
 
