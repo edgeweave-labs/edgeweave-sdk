@@ -422,6 +422,16 @@ function L.icon_grid(spec, o)
   local g = icon_grid_geometry(spec, rows, mid, small, m, gap)
   local shown = math.min(#rows, math.max(0, math.floor(g.avail / g.row_h)) * g.cols,
                          math.max(0, math.floor((spec.max_elements - #els - (g.cols - 1)) / 2)))
+  -- 分隔線編碼最嚴重的狀態（黑：都還好；黃：有快用完的；紅：有用光的）：一眼就知道要不要細看
+  local worst, seen_warn = "ok", false
+  for i = 1, shown do
+    if rows[i].exhausted or rows[i].level == "bad" then worst = "bad" break end
+    if rows[i].level == "warn" then seen_warn = true end
+  end
+  if worst ~= "bad" and seen_warn then worst = "warn" end
+  if #els > 0 and els[#els].kind == "rect" then
+    els[#els].color = (worst == "bad" and lc.bad) or (worst == "warn" and lc.warn) or fg
+  end
   local cw = (W - 2 * m) // g.cols
   for k = 1, g.cols - 1 do
     els[#els + 1] = { kind = "rect", x = m + k * cw, y = g.top, w = 1, h = g.avail, color = fg, filled = true }
