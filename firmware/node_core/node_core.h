@@ -23,8 +23,8 @@ extern "C" {
 
 /* 醒來的原因（和契約的 WakeReason 同順序：first_boot、timer、button、other） */
 enum { NODE_WAKE_FIRST_BOOT = 0, NODE_WAKE_TIMER = 1, NODE_WAKE_BUTTON = 2, NODE_WAKE_OTHER = 3 };
-/* 感測器種類 */
-enum { NODE_SENSOR_TEMP = 0, NODE_SENSOR_HUMIDITY = 1, NODE_SENSOR_BATTERY = 2 };
+/* 感測器種類（BATTERY_MV 是同一個電池能力的原始毫伏數給校準用） */
+enum { NODE_SENSOR_TEMP = 0, NODE_SENSOR_HUMIDITY = 1, NODE_SENSOR_BATTERY = 2, NODE_SENSOR_BATTERY_MV = 3 };
 
 /* ---- 板子描述（由 firmware/tools/gen_board.py 從 boards 目錄的 toml 產生；板子資料只有那一份） */
 typedef struct {

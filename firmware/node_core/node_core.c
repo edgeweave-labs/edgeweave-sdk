@@ -595,12 +595,12 @@ static int publish_button(node *n, int code)
 
 static int publish_sensors(node *n)
 {
-    static const struct { int which; const char *kind; } S[] = {
-        {NODE_SENSOR_TEMP, "sense.temperature"}, {NODE_SENSOR_HUMIDITY, "sense.humidity"},
-        {NODE_SENSOR_BATTERY, "sense.battery"}};
+    static const struct { int which; const char *kind; const char *data; } S[] = {
+        {NODE_SENSOR_TEMP, "sense.temperature", "value"}, {NODE_SENSOR_HUMIDITY, "sense.humidity", "value"},
+        {NODE_SENSOR_BATTERY, "sense.battery", "value"}, {NODE_SENSOR_BATTERY_MV, "sense.battery", "voltage"}};
     unsigned i;
 
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         double v;
         ncbor_w w;
 
@@ -610,7 +610,7 @@ static int publish_sensors(node *n)
         }
         ncbor_w_init(&w, n->out, sizeof(n->out));
         ncbor_w_f64(&w, v);
-        if (publish_data(n, S[i].kind, "value", n->out, w.len) != 0) {
+        if (publish_data(n, S[i].kind, S[i].data, n->out, w.len) != 0) {
             return -1;
         }
     }

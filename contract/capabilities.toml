@@ -152,6 +152,12 @@ permission = "read"
   [capability."sense.battery".data.value]
   type = "float"
   unit = "%"
+  # voltage 是校準用的原始毫伏數（分壓後的 ADC 讀值×分壓比，不經百分比曲線）。
+  # 百分比曲線（3300–4200 mV 直線）從沒拿真電池驗過，浮接腳會亂跳高值；
+  # 要校準先看 voltage 連續幾次醒來的值，不要只看百分比。
+  [capability."sense.battery".data.voltage]
+  type = "float"
+  unit = "mV"
 
 # ---------------------------------------------------------------- 輸出
 
@@ -247,7 +253,8 @@ loading＝true 表示還有來源的第一次讀取沒結束（提供者剛啟�
   result = { now = "int", utc_offset_minutes = "int", items = "list<UsageItem>", loading = "bool?" }
 
 [types.UsageItem]
-label          = "text"      # 短標籤，只含 ASCII，例如 "CLAUDE 5H"
+label          = "text"      # 短標籤只含 ASCII例如 "CLAUDE 5H"
+short          = "text"      # 格子顯示用的超短代號只含 ASCII例如 "CLWK"（代稱前兩字＋視窗；沒視窗取前四字；撞名加 2、3…）
 ok             = "bool"
 used_percent   = "float?"    # 0–100；ok=false 時是上次成功的值
 resets_at      = "int?"      # 重置時間（epoch 秒）

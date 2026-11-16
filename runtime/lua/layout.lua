@@ -363,6 +363,85 @@ function L.bar_list(spec, o)
   return { background = bg, elements = els }, shown
 end
 
+-- ================================================================ 圖示格
+--
+-- 每格一個代號（小字）＋一個數字（中字）：百分比或 X，沒有橫條。快重置（soon）的代號變紅加 !；
+-- 百分比 90 以上和 X 用紅字其他用前景色（黃字在白底看不清這裡不用黃字，和 bar_list 的橫條不同）。
+-- rows：{ { short = "CLWK" 之類的短代號, value_text = "97%" 或 "X", level = "ok"|"warn"|"bad", soon = 快重置就 true }, ... }
+-- 版面：欄數依內容寬度自動算（預設給短代號＋百分比會是 4 欄）；列數太多就截掉尾端。
+-- 回傳 scene, shown：shown 是實際畫出的格數（放不下的尾端列會被丟掉呼叫端應先用 icon_grid_capacity 取前幾列）。
+
+local function icon_grid_geometry(spec, rows, mid, small, m, gap)
+  local W, H = spec.width, spec.height
+  local avail_w = W - 2 * m
+  local need, anysoon = 0, false
+  for _, r in ipairs(rows) do
+    local tag = r.short or ""
+    if r.soon then tag = tag .. "!" end
+    need = math.max(need, #tag * small.w, #(r.value_text or "") * mid.w)
+    if r.soon then anysoon = true end
+  end
+  local cols = math.max(1, math.floor((avail_w + gap) / (need + gap + 2)))
+  if #rows > 0 then cols = math.min(cols, #rows) else cols = 1 end
+  -- 一列：上留白＋代號＋間距＋數字（下面一列的頂就是分隔，不另留白）
+  local row_h = 2 + small.h + 2 + mid.h
+  local top = has_header(spec) and (m + header_total(mid.h)) or m
+  local avail = H - top - m
+  return { cols = cols, row_h = row_h, top = top, avail = avail, need = need, anysoon = anysoon }
+end
+
+-- 這個螢幕的圖示格放得下幾格：欄數照內容寬度算列數照高度算再扣掉標題和分隔線的元素。
+-- opts.rows 沒給時回傳保守估計（和 bar_list_capacity 只給規格時一樣只看版面）。
+function L.icon_grid_capacity(spec, o)
+  o = o or {}
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local mid, small = mid_small(spec)
+  if o.rows == nil then
+    local st = { h = 2 + small.h + 2 + mid.h + 2 }
+    local top = has_header(spec) and (m + header_total(mid.h)) or m
+    local avail = spec.height - top - m
+    return math.max(1, math.min(avail // st.h * 4, (spec.max_elements - 3 - 3) // 2))
+  end
+  local g = icon_grid_geometry(spec, o.rows, mid, small, m, gap)
+  local per_row = g.cols
+  local shown_rows = math.max(0, math.min(math.ceil(#o.rows / g.cols), g.avail // g.row_h))
+  local elem_budget = math.max(0, math.floor((spec.max_elements - 3 - (g.cols - 1)) / 2))
+  return math.max(1, math.min(#o.rows, shown_rows * per_row, elem_budget))
+end
+
+function L.icon_grid(spec, o)
+  local W, H = spec.width, spec.height
+  local m = bl_margin(spec)
+  local gap = math.max(2, m)
+  local lc, bg, fg = level_colors(spec)
+  local mid, small = mid_small(spec)
+  local els = {}
+  local rows = o.rows or {}
+  local y = header(spec, o, els, m, gap, fg, mid, small, m)
+  local g = icon_grid_geometry(spec, rows, mid, small, m, gap)
+  local shown = math.min(#rows, math.max(0, math.floor(g.avail / g.row_h)) * g.cols,
+                         math.max(0, math.floor((spec.max_elements - #els - (g.cols - 1)) / 2)))
+  local cw = (W - 2 * m) // g.cols
+  for k = 1, g.cols - 1 do
+    els[#els + 1] = { kind = "rect", x = m + k * cw, y = g.top, w = 1, h = g.avail, color = fg, filled = true }
+  end
+  for i = 1, shown do
+    local r = rows[i]
+    local cx, cy = m + ((i - 1) % g.cols) * cw, g.top + ((i - 1) // g.cols) * g.row_h
+    local tag = r.short or ""
+    local tcolor = fg
+    if r.soon then tag, tcolor = tag .. "!", lc.bad end
+    local vt = r.value_text or ""
+    local vcolor = (r.level == "bad") and lc.bad or fg
+    els[#els + 1] = { kind = "text", x = cx + (cw - #tag * small.w) // 2, y = cy + 2,
+                      text = tag, tier = small.name, color = tcolor }
+    els[#els + 1] = { kind = "text", x = cx + (cw - #vt * mid.w) // 2, y = cy + 2 + small.h + 2,
+                      text = vt, tier = mid.name, color = vcolor }
+  end
+  return { background = bg, elements = els }, shown
+end
+
 -- 訊息頁：標題列＋置中的一句大字（headline）和一行說明（detail）。用在「全部讀不到」這類整頁狀態。
 -- opts：title／title_mask／right／right_mask 同 bar_list；headline／headline_mask、detail／detail_mask；
 --       level（"bad" 之類，決定大字顏色，預設前景色）

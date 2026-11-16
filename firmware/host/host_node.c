@@ -40,8 +40,8 @@ typedef struct {
     int deep;
     int verbose;
     int wake;
-    double temp, humidity, battery;
-    int have_temp, have_humidity, have_battery;
+    double temp, humidity, battery, battery_mv;
+    int have_temp, have_humidity, have_battery, have_battery_mv;
     char line[256];
     size_t line_len;
     int stdin_eof;
@@ -266,6 +266,7 @@ static int h_sensor(void *ctx, int which, double *v)
     if (which == NODE_SENSOR_TEMP && h->have_temp) { *v = h->temp; return 0; }
     if (which == NODE_SENSOR_HUMIDITY && h->have_humidity) { *v = h->humidity; return 0; }
     if (which == NODE_SENSOR_BATTERY && h->have_battery) { *v = h->battery; return 0; }
+    if (which == NODE_SENSOR_BATTERY_MV && h->have_battery_mv) { *v = h->battery_mv; return 0; }
     return -1;
 }
 
@@ -394,7 +395,7 @@ static void usage(const char *a0)
 {
     fprintf(stderr,
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
-            "          [--temp C] [--humidity P] [--battery P] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
+            "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--verbose]\n", a0);
 }
 
@@ -440,6 +441,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--temp") == 0) { G.temp = atof(v); G.have_temp = 1; ++i; }
         else if (strcmp(a, "--humidity") == 0) { G.humidity = atof(v); G.have_humidity = 1; ++i; }
         else if (strcmp(a, "--battery") == 0) { G.battery = atof(v); G.have_battery = 1; ++i; }
+        else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
