@@ -19,10 +19,12 @@ from sim.node import load_board  # noqa: E402
 FW_METHODS = {
     "display.scene": ["show", "snapshot"],
     "input.button": [],
+    "input.touch": [],
     "sense.temperature": [],
     "sense.humidity": [],
     "sense.battery": [],
     "node.sleep": ["hint", "status", "hold"],
+    "sys.firmware": ["status", "begin", "chunk", "finish", "abort"],
 }
 
 

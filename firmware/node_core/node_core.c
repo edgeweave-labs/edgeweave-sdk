@@ -594,6 +594,25 @@ static int publish_button(node *n, int code)
 }
 
 static int publish_sensors(node *n)
+static int publish_touch(node *n, int kind, int32_t x, int32_t y)
+{
+    static const char *const names[] = {"", "tap", "down", "move", "up"};
+    ncbor_w w;
+
+    if (kind < 1 || kind > 4 || x < 0 || y < 0) {
+        return 0;
+    }
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 3);
+    ncbor_w_text(&w, "kind");
+    ncbor_w_text(&w, names[kind]);
+    ncbor_w_text(&w, "x");
+    ncbor_w_uint(&w, (uint64_t)x);
+    ncbor_w_text(&w, "y");
+    ncbor_w_uint(&w, (uint64_t)y);
+    return publish_data(n, "input.touch", "event", n->out, w.len);
+}
+
 {
     static const struct { int which; const char *kind; const char *data; } S[] = {
         {NODE_SENSOR_TEMP, "sense.temperature", "value"}, {NODE_SENSOR_HUMIDITY, "sense.humidity", "value"},
@@ -1223,3 +1242,9 @@ sleep_now:
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
     return 0;
 }
+        if (n->plat.poll_touch != NULL) {
+            int kind = 0, x = 0, y = 0;
+            if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
+                (void)publish_touch(n, kind, x, y);
+            }
+        }

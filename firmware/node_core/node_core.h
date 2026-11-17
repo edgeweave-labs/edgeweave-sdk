@@ -66,6 +66,8 @@ typedef struct {
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
     /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
     void (*deep_sleep)(void *ctx, uint32_t seconds);
+    /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
+    int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */
     void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
 } node_platform;
 
@@ -105,7 +107,7 @@ typedef struct {
 #define NODE_POOL_BYTES 2048
 #define NODE_RPC_MAX 16384
 #define NODE_MY_MAX_RX 1024u
-#define NODE_FB_MAX 65536               /* 支援到 256×256 的面板 */
+#define NODE_FB_MAX 131072              /* 支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
 
 typedef struct node node;
 

@@ -45,6 +45,8 @@ typedef struct {
     char line[256];
     size_t line_len;
     int stdin_eof;
+    int pend_button;              /* 另一邊讀走的 press，先暫存在這裡 */
+    int pend_touch, pend_kind, pend_x, pend_y;
     int presents;
     int sleeping_cmd_quit;
 } host_ctx;
@@ -326,22 +328,101 @@ static int h_button(void *ctx)
 {
     host_ctx *h = (host_ctx *)ctx;
     char l[64];
+/* press／touch 共用 stdin：讀到對方的行就暫存起來，不要吃掉。 */
+static int parse_press(const char *s)
+{
+    if (strcmp(s, "down") == 0) { return 1; }
+    if (strcmp(s, "up") == 0) { return 2; }
+    if (strcmp(s, "click") == 0) { return 3; }
+    if (strcmp(s, "long") == 0) { return 4; }
+    return 0;
+}
+
+static int parse_touch(const char *s, int *kind, int *x, int *y)
+{
+    char k[8] = {0};
+    int xx = -1, yy = -1;
+
+    if (sscanf(s, "%7s %d %d", k, &xx, &yy) != 3 || xx < 0 || yy < 0) {
+        return 0;
+    }
+    if (strcmp(k, "tap") == 0) { *kind = 1; }
+    else if (strcmp(k, "down") == 0) { *kind = 2; }
+    else if (strcmp(k, "move") == 0) { *kind = 3; }
+    else if (strcmp(k, "up") == 0) { *kind = 4; }
+    else { return 0; }
+    *x = xx;
+    *y = yy;
+    return 1;
+}
+
     int r;
 
     if (h->deep) {
         return 0;
     }
-    r = read_line(h, l, sizeof(l), 0);
-    if (r == 1 && strcmp(l, "quit") == 0) {
-        h->sleeping_cmd_quit = 1;
-        raise(SIGTERM);
+    if (h->pend_button) {
+        int code = h->pend_button;
+        h->pend_button = 0;
+        return code;
+    }
+    for (;;) {
+        int code, kind, x, y;
+
+        r = read_line(h, l, sizeof(l), 0);
+        if (r != 1) {
+            return 0;
+        }
+        if (strcmp(l, "quit") == 0) {
+            h->sleeping_cmd_quit = 1;
+            raise(SIGTERM);
+            return 0;
+        }
+        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+            return code;
+        }
+        if (strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, &kind, &x, &y)) {
+            h->pend_touch = 1;
+            h->pend_kind = kind;
+            h->pend_x = x;
+            h->pend_y = y;
+            continue;
+        }
         return 0;
     }
-    if (r == 1 && strncmp(l, "press ", 6) == 0) {
-        if (strcmp(l + 6, "down") == 0) { return 1; }
-        if (strcmp(l + 6, "up") == 0) { return 2; }
-        if (strcmp(l + 6, "click") == 0) { return 3; }
-        if (strcmp(l + 6, "long") == 0) { return 4; }
+}
+
+static int h_touch(void *ctx, int *kind, int *x, int *y)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char l[64];
+    int r;
+
+    if (h->deep) {
+        return 0;
+    }
+    if (h->pend_touch) {
+        h->pend_touch = 0;
+        *kind = h->pend_kind;
+        *x = h->pend_x;
+        *y = h->pend_y;
+        return 1;
+    }
+    for (;;) {
+        int code;
+
+        r = read_line(h, l, sizeof(l), 0);
+        if (r != 1) {
+            return 0;
+        }
+        if (strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, kind, x, y)) {
+            return 1;
+        }
+        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+            h->pend_button = code;
+            continue;
+        }
+        return 0;
     }
     return 0;
 }
@@ -464,7 +545,7 @@ int main(int argc, char **argv)
     plat.net_connect = h_connect; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
     plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present;
     plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
-    plat.poll_button = h_button; plat.deep_sleep = h_sleep; plat.log = h_log;
+    plat.poll_button = h_button; plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;
     if (node_init(&N, &cfg, &plat, FB, sizeof(FB)) != 0) {
         fprintf(stderr, "node: init failed\n");
         return 4;
