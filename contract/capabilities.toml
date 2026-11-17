@@ -417,9 +417,9 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", app = "text?", node = "text?", sha256 = "text?", at = "float?", width = "int?", height = "int?", real_device = "bool?", node_kind = "text?", note = "text?", png_base64 = "text?" }
 
   [capability."hub.deploy".methods.status]
-  summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
+  summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment，外加還沒上線的小專案（available：repo 裡有、正式場沒跑，附最新可上線版本、沒有就是還沒 commit）。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
   args   = { app = "text?", readback = "bool?" }
-  result = { deployments = "list<any>", now = "float", state_dir = "text" }
+  result = { deployments = "list<any>", available = "list<any>", now = "float", state_dir = "text" }
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
