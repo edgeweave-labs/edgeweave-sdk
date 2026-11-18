@@ -23,6 +23,8 @@
 # ai-quota 加的（P1 之後）：
 #   - display.scene.show 加選用的 next_wake_seconds；新增 node.sleep（通用的「下次什麼時候再來」）。
 #   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
+# host.actions 加的（touch-bar 的鍵改向主機要動作清單）：
+#   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 SPEC-HOST-ACTIONS.md）。
 
 contract_version = 0
 
@@ -262,6 +264,38 @@ window_minutes = "int?"
 age_seconds    = "int?"      # used_percent 是多久以前讀到的
 account        = "text?"     # 帳號代稱（label 的前綴；九宮格按它分組；沒給時调用端用 label 代替）
 provider       = "text?"     # 供應商種類（codex／claude／antigravity／grok／muse／kimi；決定格子圖示）
+
+# ---------------------------------------------------------------- host 提供：主機動作目錄
+
+[capability."host.actions"]
+summary = """host 提供的「動作目錄」：列出這台主機可以替觸控鍵做的事、執行其中一個。\
+動作只能由主機的設定檔定義（固定的 argv，不經 shell）；呼叫端只能傳 id，不能傳參數或指令，所以借到這個能力也不能在主機上跑任意東西。\
+沒有設定檔時目錄是空的。命令的輸出不會被傳回（可能含私人資訊）：list 只帶設定檔指定的短狀態 sub，run 只回白話摘要。\
+list 不會被慢的狀態命令卡住：最多等一小段時間就先回快取（ok＝false 表示這次的 sub 讀不到，不是現在的值）。\
+同一個動作同時只會執行一次，執行中再呼叫 run 會回 ok＝false。"""
+permission = "control"
+  [capability."host.actions".spec]
+  refresh_seconds = "int"    # 建議 app 多久重問一次 list（秒）；也是狀態快取的預設壽命
+
+  [capability."host.actions".methods.list]
+  summary = "now 是主機的現在（epoch 秒）。actions 的順序就是設定檔的順序，app 照這個順序排鍵。"
+  args   = {}
+  result = { actions = "list<HostAction>", now = "int" }
+
+  [capability."host.actions".methods.run]
+  summary = """執行目錄裡的一個動作。ok＝false 時 message 是白話原因、error 是機器可讀的代碼（unknown_action、not_runnable、busy、timeout、exit_code、spawn_failed、bad_config）。\
+ok＝true 時 sub 是動作做完後重新讀到的狀態（讀不到或沒有狀態就省略）。"""
+  args   = { id = "text" }
+  result = { ok = "bool", message = "text", sub = "text?", error = "text?" }
+
+[types.HostAction]
+id       = "text"     # [a-z0-9-]{1,24}
+label    = "text"     # 鍵上的大字：ASCII 大寫 1–8 字
+zh       = "text?"    # 中文標題（app 有 raster.text 時用）
+sub      = "text?"    # 即時狀態：ASCII ≤8 字（例如 Q31、MUTED、35%）；讀不到就省略
+ok       = "bool"     # sub 這次讀得到嗎（沒有設定狀態來源的動作恆為 true）
+runnable = "bool"     # 有沒有可執行的命令（false＝純顯示鍵，呼叫 run 會回 not_runnable）
+confirm  = "bool?"    # 要不要長按或二次點擊才執行（v1 只是旗標，app 可以不理）
 
 # ---------------------------------------------------------------- 韌體 OTA（B：雲端醒來檢查）
 
