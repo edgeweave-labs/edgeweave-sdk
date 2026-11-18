@@ -75,6 +75,15 @@ def generate(board_ref):
     out.append("    %s" % cstr(sid))
     out.append("};")
     out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
+    scan = b.get("i2c_scan", [])
+    if scan:  # 開機 I2C 掃描清單（腳位只在 boards/*.toml 有一份，韌體不另寫）
+        for e in scan:
+            for k in ("name", "sda", "scl"):
+                if k not in e:
+                    raise SystemExit("板子 %s 的 [[i2c_scan]] 缺少 %s" % (b["id"], k))
+        out.append("#define EDGEWEAVE_I2C_SCAN_LIST { %s }" % ", ".join(
+            "{%s, %d, %d}" % (cstr(e["name"]), int(e["sda"]), int(e["scl"])) for e in scan))
+        out.append("#define EDGEWEAVE_I2C_SCAN_COUNT %d" % len(scan))
     return "\n".join(out) + "\n"
 
 
