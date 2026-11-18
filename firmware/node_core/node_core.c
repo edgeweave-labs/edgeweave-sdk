@@ -1040,9 +1040,19 @@ static int session_start(node *n)
     dc.session.delivery = BORROWLINK_DELIVERY_RELIABLE;
     dc.session.node_id = n->node_id;
     dc.session.max_rx_payload = NODE_MY_MAX_RX;
+    if (n->plat.transport_max_frame != NULL) {              /* BLE：MTU 小，兩邊都照小 frame 切 */
+        uint16_t cap = n->plat.transport_max_frame(n->plat.ctx);
+        if (cap != 0u && cap < dc.session.max_rx_payload) {
+            dc.session.max_rx_payload = cap < 15u ? 15u : cap;   /* tx 暫存至少要裝下 HELLO（15＋3） */
+        }
+    }
     dc.session.max_message_size = NODE_RPC_MAX + 4096u;     /* 比緩衝大：太大的請求由 overflow 旗標回錯誤，不是 RESET */
     dc.session.handshake_timeout_ms = 5000u;
     dc.tx_buf = n->tx; dc.tx_buf_size = sizeof(n->tx);
+    if (dc.session.max_rx_payload < NODE_MY_MAX_RX &&                        /* tx 跟著切小：tx_buf 照大的配，只用小的 */
+        (size_t)dc.session.max_rx_payload + 3u < dc.tx_buf_size) {
+        dc.tx_buf_size = (size_t)dc.session.max_rx_payload + 3u;
+    }
     dc.wire_buf = n->wire; dc.wire_buf_size = sizeof(n->wire);
     dc.rx_buf = n->rx; dc.rx_buf_size = sizeof(n->rx);
     memset(&ops, 0, sizeof(ops));
