@@ -1386,12 +1386,16 @@ static int node_cycle_once(node *n)
 
     /* ---- 等 app：show 或 hint 到了就答覆、睡；awake_forever 則一直服務到連線結束 */
     for (;;) {
-        uint32_t t = now(n);
+        uint32_t t;
         int pr, b;
 
         if (n->deliver_ready && handle_deliver(n) != 0) {
             break;
         }
+        /* 時間一定要在 handle_deliver 之後才讀：begin 會把 ota_last 設成「現在」，若 t 是更早讀的，
+         * (t - ota_last) 在無號數下會繞成超大值，馬上被當成 OTA 閒置逾時而丟掉（2026-11-17 真機 begin 後 2ms
+         * 就逾時；主機測試 test_ota_downloads_verifies_and_reboots 偶發失敗同一個原因）。 */
+        t = now(n);
         if (n->answered && n->answer_t == 0u) {
             n->answer_t = t != 0u ? t : 1u;
         }
@@ -1400,7 +1404,7 @@ static int node_cycle_once(node *n)
         }
         if (!n->cfg.awake_forever && !holding(n)) {
             if (n->ota_active) {
-                if ((t - n->ota_last) >= n->cfg.ota_idle_ms) {
+                if ((int32_t)(t - n->ota_last) >= (int32_t)n->cfg.ota_idle_ms) {   /* 有號差：容許 ota_last 比 t 新 */
                     /* 2026-11-17 真機抓到一次 begin 後 2ms 就進這裡（壞包首 chunk 回 ota_not_started）：
                      * 照程式邏輯不該發生（槽才剛開、沒重開機、沒新週期），先把當下數值印出來，
                      * 下次重現時直接看是 last 陳舊、t 跳變還是 idle_ms 不對。 */
@@ -1491,21 +1495,35 @@ sleep_now:
         logf_(n, "wired standby: usb present, not deep sleeping");
         /* SOF 暫時消失（最常見：host 把閒置序列埠 suspend）不要立刻深睡，否則桌上插著線
          * 也會掉線，還得按鍵才回得來。給 5 分鐘寬限：一直沒回來才睡（無電池時真拔線反正斷電）。 */
-        uint32_t absent_ms = 0;
+        uint32_t absent_since = 0;
+        int absent = 0;
         for (;;) {
             int r = n->plat.wired_wait(n->plat.ctx, 250);
             if (r == 1) {
+                if (absent) {
+                    logf_(n, "wired standby: usb is back after %lu ms", (unsigned long)(now(n) - absent_since));
+                }
                 n->wired_again = 1;
                 return 0;
             }
             if (r < 0 || !n->plat.wired_present(n->plat.ctx)) {
-                absent_ms += 250u;  /* wired_wait 一次約 250ms；概略累計即可 */
-                if (absent_ms >= 300u * 1000u) {
+                /* 寬限用實際經過的時間算，不是數 wired_wait 被呼叫幾次：平台的 wired_wait 一旦在 USB 消失時
+                 * 立刻回 -1（不等滿 timeout），計次的寬限會在幾毫秒內耗盡（2026-11-19 真機：關螢幕後板子深睡，
+                 * 5 分鐘寬限形同虛設）。 */
+                if (!absent) {
+                    absent = 1;
+                    absent_since = now(n);
+                    logf_(n, "wired standby: usb absent, waiting up to 300 s before deep sleep");
+                }
+                if ((uint32_t)(now(n) - absent_since) >= 300u * 1000u) {
                     break;
                 }
                 continue;
             }
-            absent_ms = 0;
+            if (absent) {
+                logf_(n, "wired standby: usb is back after %lu ms", (unsigned long)(now(n) - absent_since));
+                absent = 0;
+            }
         }
         logf_(n, "wired standby: usb gone, deep sleeping");
     }
