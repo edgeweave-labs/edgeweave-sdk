@@ -1480,6 +1480,9 @@ sleep_now:
     if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
         n->plat.wired_present(n->plat.ctx)) {
         logf_(n, "wired standby: usb present, not deep sleeping");
+        /* SOF 暫時消失（最常見：host 把閒置序列埠 suspend）不要立刻深睡，否則桌上插著線
+         * 也會掉線，還得按鍵才回得來。給 5 分鐘寬限：一直沒回來才睡（無電池時真拔線反正斷電）。 */
+        uint32_t absent_ms = 0;
         for (;;) {
             int r = n->plat.wired_wait(n->plat.ctx, 250);
             if (r == 1) {
@@ -1487,8 +1490,13 @@ sleep_now:
                 return 0;
             }
             if (r < 0 || !n->plat.wired_present(n->plat.ctx)) {
-                break;
+                absent_ms += 250u;  /* wired_wait 一次約 250ms；概略累計即可 */
+                if (absent_ms >= 300u * 1000u) {
+                    break;
+                }
+                continue;
             }
+            absent_ms = 0;
         }
         logf_(n, "wired standby: usb gone, deep sleeping");
     }
