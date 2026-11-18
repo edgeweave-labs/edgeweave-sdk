@@ -49,6 +49,10 @@ typedef struct {
     int pend_touch, pend_kind, pend_x, pend_y;
     int presents;
     int sleeping_cmd_quit;
+    int usb;                    /* --usb：假裝 USB host 接著（有線待命測試） */
+    int standby_announced;
+    int ota_switched, ota_validated;
+    uint32_t ota_expected;
 } host_ctx;
 
 static host_ctx G;
@@ -424,7 +428,91 @@ static int h_touch(void *ctx, int *kind, int *x, int *y)
         }
         return 0;
     }
+}
+
+/* ---- 有線待命與 OTA（測試用；真的寫入只寫 state-dir 裡的 ota.bin） */
+
+static uint8_t OTA_BUF[2u * 1024u * 1024u];
+static uint32_t ota_len;
+
+static int h_wired_present(void *ctx) { return ((host_ctx *)ctx)->usb; }
+
+static int h_wired_wait(void *ctx, int timeout_ms)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    uint32_t start = h_now(ctx);
+
+    if (!h->standby_announced) {
+        h->standby_announced = 1;
+        printf("{\"event\":\"standby\"}\n");
+        fflush(stdout);
+    }
+    for (;;) {
+        char l[64];
+        int r = read_line(h, l, sizeof(l), 0);
+        if (r == 1) {
+            if (strcmp(l, "usbwake") == 0) { h->standby_announced = 0; return 1; }
+            if (strcmp(l, "usbout") == 0) { h->usb = 0; h->standby_announced = 0; return -1; }
+            if (strcmp(l, "quit") == 0) { exit(0); }
+        }
+        if (r < 0) { return -1; }
+        if ((int)(h_now(ctx) - start) >= timeout_ms) { return 0; }
+        {
+            struct timespec ts = {0, 20000000L};
+            nanosleep(&ts, NULL);
+        }
+    }
+}
+
+static int h_ota_begin(void *ctx, uint32_t size)
+{
+    (void)ctx;
+    if (size > sizeof(OTA_BUF)) { return -1; }
+    ota_len = 0;
+    ((host_ctx *)ctx)->ota_expected = size;
     return 0;
+}
+
+static int h_ota_write(void *ctx, uint32_t offset, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    if (offset + len > sizeof(OTA_BUF)) { return -1; }
+    memcpy(OTA_BUF + offset, data, len);
+    if (offset + len > ota_len) { ota_len = offset + (uint32_t)len; }
+    return 0;
+}
+
+static int h_ota_finish(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char path[512];
+
+    if (h->state_dir != NULL && path_of(h, "ota.bin", path, sizeof(path)) == 0) {
+        FILE *f = fopen(path, "wb");
+        if (f == NULL) { return -1; }
+        fwrite(OTA_BUF, 1, ota_len, f);
+        fclose(f);
+    }
+    h->ota_switched = 1;
+    return 0;
+}
+
+static void h_ota_abort(void *ctx) { (void)ctx; ota_len = 0; }
+
+static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    snprintf(slot, cap, "%s", h->ota_switched ? "host-ota" : "host");
+    *pending = h->ota_switched && !h->ota_validated;
+}
+
+static void h_ota_mark_valid(void *ctx) { ((host_ctx *)ctx)->ota_validated = 1; }
+
+static void h_restart(void *ctx)
+{
+    (void)ctx;
+    printf("{\"event\":\"restart\"}\n");
+    fflush(stdout);
 }
 
 static int wake_from_name(const char *s)
@@ -477,7 +565,7 @@ static void usage(const char *a0)
     fprintf(stderr,
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
-            "          [--default-interval S] [--verbose]\n", a0);
+            "          [--default-interval S] [--usb] [--fw-version V] [--verbose]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -502,6 +590,8 @@ int main(int argc, char **argv)
 
         if (strcmp(a, "--deep") == 0) { G.deep = 1; }
         else if (strcmp(a, "--verbose") == 0) { G.verbose = 1; }
+        else if (strcmp(a, "--usb") == 0) { G.usb = 1; }
+        else if (strcmp(a, "--fw-version") == 0 && v != NULL) { cfg.fw_version = v; ++i; }
         else if (v == NULL) { usage(argv[0]); return 2; }
         else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }
         else if (strcmp(a, "--port") == 0) { G.port = atoi(v); ++i; }
@@ -546,6 +636,11 @@ int main(int argc, char **argv)
     plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present;
     plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
     plat.poll_button = h_button; plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;
+    plat.wired_present = h_wired_present; plat.wired_wait = h_wired_wait;
+    plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
+    plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
+    plat.restart = h_restart;
+    if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
     if (node_init(&N, &cfg, &plat, FB, sizeof(FB)) != 0) {
         fprintf(stderr, "node: init failed\n");
         return 4;
