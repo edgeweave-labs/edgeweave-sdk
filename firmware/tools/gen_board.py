@@ -24,7 +24,7 @@ FW_METHODS = {
     "sense.humidity": [],
     "sense.battery": [],
     "node.sleep": ["hint", "status", "hold"],
-    "sys.firmware": ["status", "begin", "chunk", "finish", "abort"],
+    "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart"],
 }
 
 

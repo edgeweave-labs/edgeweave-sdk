@@ -298,6 +298,11 @@ permission = "control"
   args   = {}
   result = { ok = "bool" }
 
+  [capability."sys.firmware".methods.restart]
+  summary = "重開機（跟 finish 同一條路：先回覆再重開；燒完韌體免按鍵就靠它）。"
+  args   = {}
+  result = { ok = "bool" }
+
 # ---------------------------------------------------------------- 只有假節點才有
 
 [capability."sim.control"]

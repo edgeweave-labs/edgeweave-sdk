@@ -1106,6 +1106,14 @@ static int rpc_fw_abort(node *n, const rpc_req *q)
     return reply_ota(n, q->id, 1, NULL, 0);
 }
 
+static int rpc_fw_restart(node *n, const rpc_req *q)
+{
+    /* 遠端重開機（燒完韌體不用再按鍵）：跟 OTA finish 同一條路——先回覆，
+     * 主迴圈看到旗子就存檔、關連線、restart（裝置上不返回）。 */
+    n->ota_restart = 1;
+    return reply_ota(n, q->id, 1, NULL, 0);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -1133,6 +1141,7 @@ static int dispatch_rpc(node *n)
             if (strcmp(q.method, "chunk") == 0) { return rpc_fw_chunk(n, &q); }
             if (strcmp(q.method, "finish") == 0) { return rpc_fw_finish(n, &q); }
             if (strcmp(q.method, "abort") == 0) { return rpc_fw_abort(n, &q); }
+            if (strcmp(q.method, "restart") == 0) { return rpc_fw_restart(n, &q); }
         }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {
