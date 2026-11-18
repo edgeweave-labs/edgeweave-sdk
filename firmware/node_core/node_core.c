@@ -42,6 +42,7 @@ void node_config_defaults(node_config *c)
     c->offline_after = 3u;
     c->min_sleep_s = 30u;
     c->max_hold_s = 600u;
+    c->ota_idle_ms = 180000u;
 }
 
 uint64_t node_id_for_name(const char *name)
@@ -926,6 +927,185 @@ static int rpc_snapshot(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, n->fb, px, NULL);
 }
 
+/* ------------------------------------------------------------ sys.firmware（OTA） */
+
+static int hexval_(char c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    return -1;
+}
+
+static int reply_ota(node *n, uint64_t id, int ok, const char *error, int have_received)
+{
+    ncbor_w w;
+
+    reply_head(&w, n, id, (ok && have_received) ? 2u : (ok ? 1u : 2u));
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, ok);
+    if (!ok) {
+        ncbor_w_text(&w, "error");
+        ncbor_w_text(&w, error != NULL ? error : "ota_error");
+    } else if (have_received) {
+        ncbor_w_text(&w, "received");
+        ncbor_w_uint(&w, n->ota_received);
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static void ota_drop(node *n)
+{
+    if (n->ota_active && n->plat.ota_abort != NULL) {
+        n->plat.ota_abort(n->plat.ctx);
+    }
+    n->ota_active = 0;
+}
+
+static int rpc_fw_status(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+    char slot[24] = "unknown";
+    int pending = 0;
+
+    if (n->plat.ota_info != NULL) {
+        n->plat.ota_info(n->plat.ctx, slot, sizeof(slot), &pending);
+    }
+    reply_head(&w, n, q->id, 3);
+    ncbor_w_text(&w, "version");
+    ncbor_w_text(&w, n->cfg.fw_version != NULL ? n->cfg.fw_version : "unknown");
+    ncbor_w_text(&w, "slot");
+    ncbor_w_text(&w, slot);
+    ncbor_w_text(&w, "pending");
+    ncbor_w_bool(&w, pending);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_fw_begin(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t size = 0;
+    const char *sha = NULL;
+    size_t sha_len = 0;
+    int k;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "size")) {
+            if (ncbor_r_int(&r, &size) != 0) { return reply_error(n, q->id, "bad_args: size"); }
+        } else if (ncbor_text_is(key, kl, "sha256")) {
+            if (ncbor_r_text(&r, &sha, &sha_len) != 0) { return reply_error(n, q->id, "bad_args: sha256"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (n->plat.ota_begin == NULL || n->plat.ota_write == NULL || n->plat.ota_finish == NULL) {
+        return reply_ota(n, q->id, 0, "ota_unsupported: this node has no OTA writer", 0);
+    }
+    if (size < 1 || size > 0x7fffffffLL || sha == NULL || sha_len != 64u) {
+        return reply_ota(n, q->id, 0, "bad_ota: size or sha256 is invalid", 0);
+    }
+    for (k = 0; k < 32; ++k) {
+        int hi = hexval_(sha[2 * k]), lo = hexval_(sha[2 * k + 1]);
+        if (hi < 0 || lo < 0) { return reply_ota(n, q->id, 0, "bad_ota: sha256 is not hex", 0); }
+        n->ota_expect[k] = (uint8_t)(hi * 16 + lo);
+    }
+    ota_drop(n);
+    if (n->plat.ota_begin(n->plat.ctx, (uint32_t)size) != 0) {
+        return reply_ota(n, q->id, 0, "ota_begin_failed: image does not fit the inactive slot", 0);
+    }
+    n->ota_size = (uint32_t)size;
+    n->ota_received = 0;
+    n->ota_progress = 0;
+    n->ota_last = now(n);
+    node_sha256_init(&n->ota_sha);
+    n->ota_active = 1;
+    logf_(n, "ota: begin %u bytes", (unsigned)n->ota_size);
+    return reply_ota(n, q->id, 1, NULL, 1);
+}
+
+static int rpc_fw_chunk(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t offset = -1;
+    const uint8_t *data = NULL;
+    size_t dlen = 0;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "offset")) {
+            if (ncbor_r_int(&r, &offset) != 0) { return reply_error(n, q->id, "bad_args: offset"); }
+        } else if (ncbor_text_is(key, kl, "data")) {
+            if (ncbor_r_bytes(&r, &data, &dlen) != 0) { return reply_error(n, q->id, "bad_args: data"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!n->ota_active) { return reply_ota(n, q->id, 0, "ota_not_started", 0); }
+    if (data == NULL || offset != (int64_t)n->ota_received || n->ota_received + dlen > n->ota_size) {
+        return reply_ota(n, q->id, 0, "bad_ota: chunk offset or length does not match progress", 1);
+    }
+    if (n->plat.ota_write(n->plat.ctx, n->ota_received, data, dlen) != 0) {
+        ota_drop(n);
+        return reply_ota(n, q->id, 0, "ota_write_failed", 0);
+    }
+    node_sha256_update(&n->ota_sha, data, dlen);
+    n->ota_received += (uint32_t)dlen;
+    n->ota_last = now(n);
+    {
+        uint32_t pct = n->ota_size != 0u ? (uint32_t)((uint64_t)n->ota_received * 100u / n->ota_size) : 100u;
+        if (pct >= n->ota_progress + 10u || pct == 100u) {
+            ncbor_w w;
+            n->ota_progress = pct;
+            ncbor_w_init(&w, n->out, sizeof(n->out));
+            ncbor_w_uint(&w, pct);
+            (void)publish_data(n, "sys.firmware", "progress", n->out, w.len);
+        }
+    }
+    return reply_ota(n, q->id, 1, NULL, 1);
+}
+
+static int rpc_fw_finish(node *n, const rpc_req *q)
+{
+    uint8_t digest[32];
+
+    if (!n->ota_active) { return reply_ota(n, q->id, 0, "ota_not_started", 0); }
+    if (n->ota_received != n->ota_size) {
+        ota_drop(n);
+        return reply_ota(n, q->id, 0, "bad_ota: received length does not match size", 0);
+    }
+    node_sha256_final(&n->ota_sha, digest);
+    if (!node_ct_equal(digest, n->ota_expect, 32u)) {
+        logf_(n, "ota: sha256 mismatch, keeping current firmware");
+        ota_drop(n);
+        return reply_ota(n, q->id, 0, "sha256_mismatch: image discarded, current firmware kept", 0);
+    }
+    if (n->plat.ota_finish(n->plat.ctx) != 0) {
+        ota_drop(n);
+        return reply_ota(n, q->id, 0, "ota_finish_failed: boot partition not switched", 0);
+    }
+    n->ota_active = 0;
+    n->ota_restart = 1;
+    logf_(n, "ota: verified, rebooting into new firmware");
+    return reply_ota(n, q->id, 1, NULL, 0);
+}
+
+static int rpc_fw_abort(node *n, const rpc_req *q)
+{
+    ota_drop(n);
+    return reply_ota(n, q->id, 1, NULL, 0);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -944,6 +1124,16 @@ static int dispatch_rpc(node *n)
             return reply_error(n, q.id, "bad_request: unreadable RPC");
         }
         return 0;
+    }
+    {
+        const node_cap_desc *fw_cap = cap_of_kind(n, "sys.firmware");
+        if (fw_cap != NULL && strcmp(q.cap, fw_cap->id) == 0) {
+            if (strcmp(q.method, "status") == 0) { return rpc_fw_status(n, &q); }
+            if (strcmp(q.method, "begin") == 0) { return rpc_fw_begin(n, &q); }
+            if (strcmp(q.method, "chunk") == 0) { return rpc_fw_chunk(n, &q); }
+            if (strcmp(q.method, "finish") == 0) { return rpc_fw_finish(n, &q); }
+            if (strcmp(q.method, "abort") == 0) { return rpc_fw_abort(n, &q); }
+        }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {
         if (strcmp(q.method, "show") == 0) { return rpc_show(n, &q); }
@@ -1129,7 +1319,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     return 0;
 }
 
-int node_run_cycle(node *n)
+static int node_cycle_once(node *n)
 {
     uint8_t rnd[8];
     int reason;
@@ -1137,6 +1327,7 @@ int node_run_cycle(node *n)
 
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->hold_until = 0u; n->hint_set = 0;
+    n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
     n->result.wake_reason = reason;
@@ -1169,6 +1360,9 @@ int node_run_cycle(node *n)
         goto sleep_now;
     }
     n->result.connected = 1;
+    if (n->plat.ota_mark_valid != NULL) {
+        n->plat.ota_mark_valid(n->plat.ctx);   /* 新版第一次連上並宣告成功：取消 bootloader 回滾 */
+    }
     if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
         finish_failed(n);
         goto sleep_now;
@@ -1192,11 +1386,27 @@ int node_run_cycle(node *n)
         if (n->answered && n->answer_t == 0u) {
             n->answer_t = t != 0u ? t : 1u;
         }
+        if (n->ota_restart) {
+            break;
+        }
         if (!n->cfg.awake_forever && !holding(n)) {
-            if (n->answered && (t - n->answer_t) >= n->cfg.linger_ms) {
+            if (n->ota_active) {
+                if ((t - n->ota_last) >= n->cfg.ota_idle_ms) {
+                    /* 2026-11-17 真機抓到一次 begin 後 2ms 就進這裡（壞包首 chunk 回 ota_not_started）：
+                     * 照程式邏輯不該發生（槽才剛開、沒重開機、沒新週期），先把當下數值印出來，
+                     * 下次重現時直接看是 last 陳舊、t 跳變還是 idle_ms 不對。 */
+                    logf_(n, "ota: idle timeout, keeping current firmware (t=%lu last=%lu idle_ms=%lu active=%d)",
+                           (unsigned long)t, (unsigned long)n->ota_last, (unsigned long)n->cfg.ota_idle_ms,
+                           n->ota_active ? 1 : 0);
+                    ota_drop(n);
+                    if (!n->answered) {
+                        n->answered = 1;
+                        n->answer_t = t != 0u ? t : 1u;
+                    }
+                }
+            } else if (n->answered && (t - n->answer_t) >= n->cfg.linger_ms) {
                 break;
-            }
-            if (!n->answered && (t - n->t_wake) >= n->cfg.wait_ms) {
+            } else if (!n->answered && (t - n->t_wake) >= n->cfg.wait_ms) {
                 break;
             }
         }
@@ -1217,6 +1427,16 @@ int node_run_cycle(node *n)
         }
     }
 
+    if (n->ota_restart) {
+        close_session(n);
+        state_save(n);
+        n->result.connected = 1;
+        n->result.sleep_seconds = 1u;
+        if (n->plat.restart != NULL) {
+            n->plat.restart(n->plat.ctx);       /* 裝置上不返回；Linux 版返回後照 sleep_now 走 */
+        }
+        goto sleep_now;
+    }
     if (n->cfg.awake_forever) {
         link_down(n);
         n->result.answered = n->answered;
@@ -1255,7 +1475,10 @@ sleep_now:
     n->result.missed = n->missed;
     n->result.failures = n->failures;
     n->result.offline = n->offline;
-    if (n->plat.wired_present != NULL && n->plat.wired_wait != NULL && n->plat.wired_present(n->plat.ctx)) {
+    /* 有線待命（A）：USB 接著就不要深睡——深睡時原生 USB 消失，host 無從喚醒。
+     * 改在這裡等序列魔術字／按鈕；USB 離開才照原本的間隔深睡。 */
+    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
+        n->plat.wired_present(n->plat.ctx)) {
         logf_(n, "wired standby: usb present, not deep sleeping");
         for (;;) {
             int r = n->plat.wired_wait(n->plat.ctx, 250);
@@ -1271,4 +1494,17 @@ sleep_now:
     }
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
     return 0;
+}
+
+int node_run_cycle(node *n)
+{
+    int rc = 0;
+
+    for (;;) {
+        rc = node_cycle_once(n);
+        if (rc != 0 || !n->wired_again) {
+            return rc;
+        }
+        n->wired_again = 0;                     /* 有線喚醒：在同一次開機裡再跑一輪完整循環 */
+    }
 }

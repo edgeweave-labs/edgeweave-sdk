@@ -15,6 +15,8 @@
 #include <bl_driver.h>
 #include <weave_scene.h>
 
+#include "node_sha256.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -64,17 +66,31 @@ typedef struct {
     int (*read_sensor)(void *ctx, int which, double *value);                          /* 0 成功 */
     int (*wake_reason)(void *ctx);                                                    /* NODE_WAKE_* */
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
-    /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
-    void (*deep_sleep)(void *ctx, uint32_t seconds);
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
     int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */
     /* 傳輸層一個 frame 的 payload 上限（BLE 這種小 MTU 用）：回 0 就用預設 NODE_MY_MAX_RX。
      * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）。回傳值不得小於 14（契約下限）。 */
     uint16_t (*transport_max_frame)(void *ctx);                                     /* 可為 NULL */
+    /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
+    void (*deep_sleep)(void *ctx, uint32_t seconds);
     void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
-    /* 有線待命（USB 接著時不深睡，改在 wired_wait 裡等喚醒；可為 NULL，沒有就不待命） */
+    /* 有線待命（A，可為 NULL）：USB 接著時不深睡，改在 wired_wait 裡等喚醒。
+     * wired_present：1＝USB host 在（供電與列舉都在）。wired_wait：等 timeout_ms，
+     *   1＝收到喚醒（序列魔術字或按鈕）、0＝逾時、-1＝USB 已離開。 */
     int (*wired_present)(void *ctx);
     int (*wired_wait)(void *ctx, int timeout_ms);
+    /* OTA（B，可為 NULL；全 NULL 表示這台不支援 OTA，begin 會被拒絕）：
+     * ota_begin/write 寫「非目前執行」的槽；ota_finish 切換開機分區（還不重開機）；
+     * ota_abort 放棄並清掉未完成寫入；ota_info 回目前分區名與是否有待驗證新版；
+     * ota_mark_valid 在新版第一次成功連上 Hub 並完成宣告後呼叫（取消 bootloader 回滾）；
+     * restart 在 finish 回覆送出後呼叫（裝置上不返回）。 */
+    int (*ota_begin)(void *ctx, uint32_t size);
+    int (*ota_write)(void *ctx, uint32_t offset, const uint8_t *data, size_t len);
+    int (*ota_finish)(void *ctx);
+    void (*ota_abort)(void *ctx);
+    void (*ota_info)(void *ctx, char *slot, size_t cap, int *pending);
+    void (*ota_mark_valid)(void *ctx);
+    void (*restart)(void *ctx);
 } node_platform;
 
 /* ---- 設定 */
@@ -93,6 +109,8 @@ typedef struct {
     uint32_t offline_after;           /* 連續失敗幾次才畫離線標記（預設 3） */
     uint32_t min_sleep_s;             /* 睡眠下限（扣掉醒著的時間之後；預設 30） */
     uint32_t max_hold_s;              /* hold 的上限（預設 600） */
+    const char *fw_version;           /* 目前韌體版本（sys.firmware.status 回報；NULL＝"unknown"） */
+    uint32_t ota_idle_ms;             /* OTA 進行中多久沒收到下一塊就放棄（預設 180000） */
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -134,7 +152,6 @@ struct node {
     uint8_t in[512];
     size_t in_len, in_off;
     int opened, finished;
-    int wired_again;                /* 有線喚醒後置 1；app_main 看到就清零再跑一輪 */
     uint8_t end_type, end_reason;
     uint64_t hub_id;
     uint64_t node_id;
@@ -172,6 +189,12 @@ struct node {
     /* 持久的狀態（store "state"） */
     uint32_t failures, missed, last_interval;
     int offline;
+
+    /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
+    int ota_active, ota_restart, wired_again;
+    uint32_t ota_size, ota_received, ota_last, ota_progress;
+    node_sha256 ota_sha;
+    uint8_t ota_expect[32];
 };
 
 /* fb 要給 width*height 位元組（不大於 NODE_FB_MAX）。 */
