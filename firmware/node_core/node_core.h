@@ -72,6 +72,9 @@ typedef struct {
      * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）。回傳值不得小於 14（契約下限）。 */
     uint16_t (*transport_max_frame)(void *ctx);                                     /* 可為 NULL */
     void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
+    /* 有線待命（USB 接著時不深睡，改在 wired_wait 裡等喚醒；可為 NULL，沒有就不待命） */
+    int (*wired_present)(void *ctx);
+    int (*wired_wait)(void *ctx, int timeout_ms);
 } node_platform;
 
 /* ---- 設定 */
@@ -131,6 +134,7 @@ struct node {
     uint8_t in[512];
     size_t in_len, in_off;
     int opened, finished;
+    int wired_again;                /* 有線喚醒後置 1；app_main 看到就清零再跑一輪 */
     uint8_t end_type, end_reason;
     uint64_t hub_id;
     uint64_t node_id;

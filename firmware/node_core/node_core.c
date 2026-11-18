@@ -593,7 +593,6 @@ static int publish_button(node *n, int code)
     return publish_data(n, "input.button", "event", n->out, w.len);
 }
 
-static int publish_sensors(node *n)
 static int publish_touch(node *n, int kind, int32_t x, int32_t y)
 {
     static const char *const names[] = {"", "tap", "down", "move", "up"};
@@ -613,6 +612,7 @@ static int publish_touch(node *n, int kind, int32_t x, int32_t y)
     return publish_data(n, "input.touch", "event", n->out, w.len);
 }
 
+static int publish_sensors(node *n)
 {
     static const struct { int which; const char *kind; const char *data; } S[] = {
         {NODE_SENSOR_TEMP, "sense.temperature", "value"}, {NODE_SENSOR_HUMIDITY, "sense.humidity", "value"},
@@ -1203,6 +1203,12 @@ int node_run_cycle(node *n)
         if (n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
             (void)publish_button(n, b);
         }
+        if (n->plat.poll_touch != NULL) {
+            int kind = 0, x = 0, y = 0;
+            if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
+                (void)publish_touch(n, kind, x, y);
+            }
+        }
         pr = pump(n, 50);
         (void)bl_driver_tick(&n->drv, now(n));
         if (pr == -1 || n->finished) {
@@ -1249,12 +1255,20 @@ sleep_now:
     n->result.missed = n->missed;
     n->result.failures = n->failures;
     n->result.offline = n->offline;
+    if (n->plat.wired_present != NULL && n->plat.wired_wait != NULL && n->plat.wired_present(n->plat.ctx)) {
+        logf_(n, "wired standby: usb present, not deep sleeping");
+        for (;;) {
+            int r = n->plat.wired_wait(n->plat.ctx, 250);
+            if (r == 1) {
+                n->wired_again = 1;
+                return 0;
+            }
+            if (r < 0 || !n->plat.wired_present(n->plat.ctx)) {
+                break;
+            }
+        }
+        logf_(n, "wired standby: usb gone, deep sleeping");
+    }
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
     return 0;
 }
-        if (n->plat.poll_touch != NULL) {
-            int kind = 0, x = 0, y = 0;
-            if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
-                (void)publish_touch(n, kind, x, y);
-            }
-        }

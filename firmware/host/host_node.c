@@ -324,10 +324,6 @@ static int read_line(host_ctx *h, char *out, size_t cap, int blocking)
     }
 }
 
-static int h_button(void *ctx)
-{
-    host_ctx *h = (host_ctx *)ctx;
-    char l[64];
 /* press／touch 共用 stdin：讀到對方的行就暫存起來，不要吃掉。 */
 static int parse_press(const char *s)
 {
@@ -356,6 +352,10 @@ static int parse_touch(const char *s, int *kind, int *x, int *y)
     return 1;
 }
 
+static int h_button(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    char l[64];
     int r;
 
     if (h->deep) {
