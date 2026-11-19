@@ -193,7 +193,7 @@ local scene, shown = weave.layout.bar_list(spec, {
 `weave.layout.theme(spec)` 回傳 `{ dark, bg, fg, dim, accent }`：app 自己配色時用它，不要自己判斷螢幕種類。
 螢幕宣告 `spec.emissive = true`（LCD／OLED 自己發光，白底刺眼）且 palette 有黑有白時是深色（黑底、白字、灰色當次要色），
 否則（電子紙、沒宣告 emissive 的舊節點）是白底黑字、次要色等於前景色。`bg` 是場景 `background`、`fg` 主要文字與框線、`dim` 次要文字與框線，
-反白（選取）用 `fg` 當底、`bg` 當字。
+選取（反白）用 `dim` 當底、`bg` 當字（淺色主題是黑底白字；深色主題是灰底黑字，發光螢幕上不要出現一大塊白）。
 
 `weave.layout.title_size(spec)` 回傳 `{ px =, max_width = }`，是向 `raster.text:render` 要遮罩時該用的大小。
 

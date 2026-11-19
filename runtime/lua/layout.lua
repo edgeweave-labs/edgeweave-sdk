@@ -30,7 +30,8 @@ end
 -- spec.emissive 是 true（LCD／OLED 自己發光，白底刺眼）而且 palette 有黑有白 → 深色：黑底、白字、灰色當次要色；
 -- 否則（電子紙等反射式、沒寫 emissive 的舊節點、palette 湊不出深色）→ 和 colors() 一樣的白底黑字，次要色就是前景色。
 -- 回傳 { dark, bg, fg, dim, accent }：bg 底色；fg 主要文字與主要框線；dim 次要文字／框線（時鐘、狀態列、未選取的框）；
--- accent 強調色（藍，沒有就紅，再沒有就 fg）。反白（選取）用 fg 當底、bg 當字。
+-- accent 強調色（藍，沒有就紅，再沒有就 fg）。選取（反白）用 dim 當底、bg 當字：淺色主題 dim 就是 fg（黑底白字），
+-- 深色主題是灰底黑字——發光螢幕上不要出現一大塊白。
 function L.theme(spec)
   local bg, fg, accent = colors(spec)
   local dark = spec.emissive == true and has(spec, "black") and has(spec, "white")
