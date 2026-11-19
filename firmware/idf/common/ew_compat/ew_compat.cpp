@@ -20,10 +20,12 @@ void ota_abort(void *) { g_push.abort(); }
 void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
 void restart(void *) { esp_restart(); }
 
-void ota_info(void *, char *slot, size_t cap, int *pending) {
+void ota_info(void *, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected) {
   const ota::PushUpdate::Status s = ota::PushUpdate::status();
-  snprintf(slot, cap, "%s", s.slot.c_str());
+  snprintf(slot, slot_cap, "%s", s.slot.c_str());
+  snprintf(image, image_cap, "%s", s.image.empty() ? "unknown" : s.image.c_str());
   *pending = s.pending ? 1 : 0;
+  *rejected = s.rejected ? 1 : 0;
 }
 
 // node_core 的讀取結果型別和 Molt 的逐欄位同形，這裡只是把指標對過去。

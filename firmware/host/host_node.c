@@ -525,11 +525,13 @@ static int h_ota_finish(void *ctx)
 
 static void h_ota_abort(void *ctx) { (void)ctx; ota_len = 0; ota_open = 0; }
 
-static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending)
+static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending, char *image, size_t image_cap, int *rejected)
 {
     host_ctx *h = (host_ctx *)ctx;
     snprintf(slot, cap, "%s", h->ota_switched ? "host-ota" : "host");
+    snprintf(image, image_cap, "host-image");
     *pending = h->ota_switched && !h->ota_validated;
+    *rejected = 0;
 }
 
 static void h_ota_mark_valid(void *ctx) { ((host_ctx *)ctx)->ota_validated = 1; }

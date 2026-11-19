@@ -97,14 +97,15 @@ typedef struct {
     int (*wired_wait)(void *ctx, int timeout_ms);
     /* OTA（B，可為 NULL；全 NULL 表示這台不支援 OTA，begin 會被拒絕）：
      * ota_begin/write 寫「非目前執行」的槽；ota_finish 切換開機分區（還不重開機）；
-     * ota_abort 放棄並清掉未完成寫入；ota_info 回目前分區名與是否有待驗證新版；
+     * ota_abort 放棄並清掉未完成寫入；ota_info 回目前分區名、是否有待驗證新版、執行中映像自己的版本字串（建置時蓋的，通常是 git hash）、
+     * 以及是否有更新被 bootloader 拒絕過（回滾的痕跡）；
      * ota_mark_valid 在新版第一次成功連上 Hub 並完成宣告後呼叫（取消 bootloader 回滾）；
      * restart 在 finish 回覆送出後呼叫（裝置上不返回）。 */
     int (*ota_begin)(void *ctx, uint32_t size);
     int (*ota_write)(void *ctx, uint32_t offset, const uint8_t *data, size_t len);
     int (*ota_finish)(void *ctx);
     void (*ota_abort)(void *ctx);
-    void (*ota_info)(void *ctx, char *slot, size_t cap, int *pending);
+    void (*ota_info)(void *ctx, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected);
     void (*ota_mark_valid)(void *ctx);
     void (*restart)(void *ctx);
     /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：

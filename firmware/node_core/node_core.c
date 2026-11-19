@@ -964,22 +964,38 @@ static void ota_drop(node *n)
     n->ota_active = 0;
 }
 
+/* 目前韌體的身分（status 與開機 log 共用）：fw_version 是 cfg.fw_version（發行版號，OTA 比的就是它），
+ * slot 是正在執行的分區，image 是映像自己蓋的版本字串（通常是 git hash，和 fw_version 不同源），
+ * pending 是還沒被確認的新版（下次重開機前沒確認就回滾），rejected 是有槽被 bootloader 判定過壞（回滾過的痕跡）。 */
+static void fw_identity(const node *n, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected)
+{
+    snprintf(slot, slot_cap, "unknown");
+    snprintf(image, image_cap, "unknown");
+    *pending = 0;
+    *rejected = 0;
+    if (n->plat.ota_info != NULL) {
+        n->plat.ota_info(n->plat.ctx, slot, slot_cap, pending, image, image_cap, rejected);
+    }
+}
+
 static int rpc_fw_status(node *n, const rpc_req *q)
 {
     ncbor_w w;
-    char slot[24] = "unknown";
-    int pending = 0;
+    char slot[24], image[40];
+    int pending, rejected;
 
-    if (n->plat.ota_info != NULL) {
-        n->plat.ota_info(n->plat.ctx, slot, sizeof(slot), &pending);
-    }
-    reply_head(&w, n, q->id, 3);
+    fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+    reply_head(&w, n, q->id, 5);
     ncbor_w_text(&w, "version");
     ncbor_w_text(&w, n->cfg.fw_version != NULL ? n->cfg.fw_version : "unknown");
     ncbor_w_text(&w, "slot");
     ncbor_w_text(&w, slot);
     ncbor_w_text(&w, "pending");
     ncbor_w_bool(&w, pending);
+    ncbor_w_text(&w, "image");
+    ncbor_w_text(&w, image);
+    ncbor_w_text(&w, "rejected");
+    ncbor_w_bool(&w, rejected);
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
@@ -1401,6 +1417,14 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     for (i = 0; i < cfg->board->ncaps; ++i) {
         n->topic_base[i] = (uint16_t)topic;
         topic += cfg->board->caps[i].ndata;
+    }
+    {   /* 開機時印一行：從遠端 log 一眼看出 OTA 有沒有生效、有沒有被回滾 */
+        char slot[24], image[40];
+        int pending, rejected;
+
+        fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+        logf_(n, "firmware: fw_version=%s slot=%s image=%s pending_verify=%d previous_update_rejected=%d",
+              cfg->fw_version != NULL ? cfg->fw_version : "unknown", slot, image, pending, rejected);
     }
     return 0;
 }

@@ -316,9 +316,11 @@ permission = "control"
   type = "int"          # 已收到的百分比 0–100（每進展約 10% 發布一次，finish 成功為 100）
 
   [capability."sys.firmware".methods.status]
-  summary = "目前執行的韌體版本、所在分區、是否有待驗證的新版。"
+  summary = """目前執行的韌體：version 是發行版號（cfg.fw_version，OTA 比的就是它）、slot 是正在執行的分區（factory／ota_0／ota_1）、
+pending 是還沒被確認的新版（確認前重開機就回滾）、image 是映像自己蓋的版本字串（建置時的 git hash，和 version 不同源，
+用來分辨「我以為燒進去的」和「實際在跑的」）、rejected 是有槽被 bootloader 判定過壞（回滾過的痕跡，直到那一槽被重寫才清）。"""
   args   = {}
-  result = { version = "text", slot = "text", pending = "bool" }
+  result = { version = "text", slot = "text", pending = "bool", image = "text", rejected = "bool" }
 
   [capability."sys.firmware".methods.begin]
   args   = { version = "text", size = "int", sha256 = "text" }
