@@ -1,0 +1,66 @@
+// 兼容層：node_core 的 platform hook → Molt API，一個 hook 對一個呼叫。沒有 OTA 或 log 的邏輯在這裡：
+// 判頭、抹槽、寫入、驗證、切換、回滾、環形緩衝、序號、溢位全在 Molt。
+#include "ew_compat.h"
+
+#include <cstddef>
+#include <cstdio>
+
+#include "esp_system.h"
+#include "molt/ota_push.hpp"
+#include "molt/remote_log.hpp"
+
+namespace {
+
+ota::PushUpdate g_push;
+
+int ota_begin(void *, uint32_t size) { return g_push.begin(size) == ESP_OK ? 0 : -1; }
+int ota_write(void *, uint32_t, const uint8_t *data, size_t len) { return g_push.write(data, len) == ESP_OK ? 0 : -1; }
+int ota_finish(void *) { return g_push.finish() == ESP_OK ? 0 : -1; }
+void ota_abort(void *) { g_push.abort(); }
+void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
+void restart(void *) { esp_restart(); }
+
+void ota_info(void *, char *slot, size_t cap, int *pending) {
+  const ota::PushUpdate::Status s = ota::PushUpdate::status();
+  snprintf(slot, cap, "%s", s.slot.c_str());
+  *pending = s.pending ? 1 : 0;
+}
+
+// node_core 的讀取結果型別和 Molt 的逐欄位同形，這裡只是把指標對過去。
+static_assert(sizeof(node_logline) == sizeof(molt_logline) && offsetof(node_logline, seq) == offsetof(molt_logline, seq) &&
+                  offsetof(node_logline, off) == offsetof(molt_logline, off) &&
+                  offsetof(node_logline, len) == offsetof(molt_logline, len),
+              "node_logline must match molt_logline");
+static_assert(sizeof(node_logread) == sizeof(molt_logread) && offsetof(node_logread, count) == offsetof(molt_logread, count) &&
+                  offsetof(node_logread, epoch) == offsetof(molt_logread, epoch) &&
+                  offsetof(node_logread, next) == offsetof(molt_logread, next) &&
+                  offsetof(node_logread, dropped) == offsetof(molt_logread, dropped) &&
+                  offsetof(node_logread, more) == offsetof(molt_logread, more) &&
+                  offsetof(node_logread, reset) == offsetof(molt_logread, reset),
+              "node_logread must match molt_logread");
+
+int log_tail(void *, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines, char *text, size_t text_cap,
+             node_logline *lines, uint32_t lines_cap, node_logread *res) {
+  return remote_log::read(has_after != 0, after, epoch, max_lines, text, text_cap, reinterpret_cast<molt_logline *>(lines),
+                          lines_cap, reinterpret_cast<molt_logread *>(res))
+             ? 0
+             : -1;
+}
+
+}  // namespace
+
+void ew_compat_init(size_t log_ring_bytes) {
+  remote_log::install(log_ring_bytes);
+  ota::PushUpdate::report_boot();
+}
+
+void ew_compat_attach(node_platform *plat) {
+  plat->ota_begin = ota_begin;
+  plat->ota_write = ota_write;
+  plat->ota_finish = ota_finish;
+  plat->ota_abort = ota_abort;
+  plat->ota_info = ota_info;
+  plat->ota_mark_valid = ota_mark_valid;
+  plat->restart = restart;
+  plat->log_tail = log_tail;
+}
