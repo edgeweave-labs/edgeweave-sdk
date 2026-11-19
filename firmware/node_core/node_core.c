@@ -1282,6 +1282,10 @@ static void present(node *n, int with_marker)
 
 static void link_down(node *n)
 {
+    /* 連線沒了就沒有人會再送下一塊：半份 OTA 要在這裡放掉（abort＝關掉平台端開著的寫入）。
+     * 2026-11-19 真機：OTA 中途連線被 RESET，ota_active 在下一輪開頭被直接歸零，卻沒有呼叫 ota_abort，
+     * 平台（Molt 的 PushUpdate）那邊還開著上一份，之後每次 begin 都被判「忙碌」拒絕，只有重開機才清得掉。 */
+    ota_drop(n);
     n->plat.net_close(n->plat.ctx);
     n->opened = 0;
 }
@@ -1409,6 +1413,7 @@ static int node_cycle_once(node *n)
 
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->hold_until = 0u; n->hint_set = 0;
+    ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
     n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
@@ -1496,10 +1501,14 @@ static int node_cycle_once(node *n)
                 break;
             }
         }
-        if (n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
+        /* 按鈕與觸控是「盡力而為」的事件：OTA 收韌體時不輪詢它們。每個事件要送出一則訊息（BLE 上是兩個 frame、
+         * 各占一次 indication 的來回），觸控抖動時主迴圈被自己的送出佇列拖慢，每圈只收得下一個 frame，
+         * Hub 一塊 8 個 frame 外加 app 的 show 就塞爆節點的接收佇列、掉 frame、seq 斷號、節點 RESET（2026-11-19 真機：
+         * 兩次都死在第 4 塊）。OTA 結束後再輪詢，事件不會丟（平台那邊保留）。 */
+        if (!n->ota_active && n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
             (void)publish_button(n, b);
         }
-        if (n->plat.poll_touch != NULL) {
+        if (!n->ota_active && n->plat.poll_touch != NULL) {
             int kind = 0, x = 0, y = 0;
             if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
                 (void)publish_touch(n, kind, x, y);

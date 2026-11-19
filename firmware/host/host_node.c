@@ -458,6 +458,7 @@ static int h_touch(void *ctx, int *kind, int *x, int *y)
 
 static uint8_t OTA_BUF[2u * 1024u * 1024u];
 static uint32_t ota_len;
+static int ota_open;           /* 和 Molt 的 PushUpdate 一樣：開著一份時再 begin 會被拒絕（忙碌），要先 abort 或 finish */
 
 static int h_wired_present(void *ctx) { return ((host_ctx *)ctx)->usb; }
 
@@ -490,8 +491,8 @@ static int h_wired_wait(void *ctx, int timeout_ms)
 
 static int h_ota_begin(void *ctx, uint32_t size)
 {
-    (void)ctx;
-    if (size > sizeof(OTA_BUF)) { return -1; }
+    if (size > sizeof(OTA_BUF) || ota_open) { return -1; }
+    ota_open = 1;
     ota_len = 0;
     ((host_ctx *)ctx)->ota_expected = size;
     return 0;
@@ -511,6 +512,7 @@ static int h_ota_finish(void *ctx)
     host_ctx *h = (host_ctx *)ctx;
     char path[512];
 
+    ota_open = 0;                  /* Molt 的 PushUpdate::finish 不管結果都放掉那一份 */
     if (h->state_dir != NULL && path_of(h, "ota.bin", path, sizeof(path)) == 0) {
         FILE *f = fopen(path, "wb");
         if (f == NULL) { return -1; }
@@ -521,7 +523,7 @@ static int h_ota_finish(void *ctx)
     return 0;
 }
 
-static void h_ota_abort(void *ctx) { (void)ctx; ota_len = 0; }
+static void h_ota_abort(void *ctx) { (void)ctx; ota_len = 0; ota_open = 0; }
 
 static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending)
 {
