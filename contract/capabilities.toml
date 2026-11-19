@@ -25,6 +25,9 @@
 #   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
 # host.actions 加的（touch-bar 的鍵改向主機要動作清單）：
 #   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 SPEC-HOST-ACTIONS.md）。
+# display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
+#   - 選用欄位，沒寫就是「不發光」，舊板子與舊節點的宣告照舊通過，所以 contract_version 不變。
+#   - 它只是事實宣告，不規定配色；要不要換深色主題由 app 自己選（weave.layout.theme）。
 
 contract_version = 0
 
@@ -77,6 +80,7 @@ permission = "control"
   max_mask_bytes = "int"
   refresh      = "Refresh"
   sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
+  emissive     = "bool?"        # true＝螢幕自己發光（LCD／OLED，白底很刺眼）；省略或 false＝反射式（電子紙）。只是事實宣告，配色由 app 選
 
   [capability."display.scene".methods.show]
   summary = "next_wake_seconds（選用）：呼叫方預計這麼多秒之後才會再找這個節點；會睡覺的節點可以睡這麼久（見 node.sleep）。只有場景被接受時才記下。"
