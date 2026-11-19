@@ -48,6 +48,22 @@ typedef struct {
     const char *screen_cap_id;
 } node_board;
 
+/* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */
+typedef struct {
+    uint32_t seq;
+    uint16_t off;                     /* 在 text 區的位置 */
+    uint16_t len;                     /* 不含結尾 NUL */
+} node_logline;
+
+typedef struct {
+    uint32_t count;                   /* 這次給了幾行 */
+    uint32_t epoch;
+    uint32_t next;
+    uint32_t dropped;
+    int more;
+    int reset;
+} node_logread;
+
 /* ---- 平台函式表 */
 typedef struct {
     void *ctx;
@@ -91,6 +107,12 @@ typedef struct {
     void (*ota_info)(void *ctx, char *slot, size_t cap, int *pending);
     void (*ota_mark_valid)(void *ctx);
     void (*restart)(void *ctx);
+    /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
+     * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
+     * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。
+     * 參數與結果的語意見契約 sys.log.tail；成功回 0。text 區放各行文字（以 NUL 結尾），lines[i] 指出序號與位置。 */
+    int (*log_tail)(void *ctx, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines,
+                    char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res);
 } node_platform;
 
 /* ---- 設定 */
@@ -131,6 +153,8 @@ typedef struct {
 #define NODE_POOL_BYTES 2048
 #define NODE_RPC_MAX 16384
 #define NODE_MY_MAX_RX 1024u
+#define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和 sim/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
+#define NODE_LOG_TEXT_BYTES 2400u        /* 一次回覆的文字量上限（BLE 上每 ~500 bytes 一個 indication，別放太大） */
 #define NODE_FB_MAX 131072              /* 支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
 
 typedef struct node node;
@@ -195,6 +219,10 @@ struct node {
     uint32_t ota_size, ota_received, ota_last, ota_progress;
     node_sha256 ota_sha;
     uint8_t ota_expect[32];
+
+    /* sys.log.tail 的工作區（不放 stack：ESP-IDF 的 main task 堆疊不大） */
+    char log_text[NODE_LOG_TEXT_BYTES];
+    node_logline log_lines[NODE_LOG_TAIL_MAX];
 };
 
 /* fb 要給 width*height 位元組（不大於 NODE_FB_MAX）。 */

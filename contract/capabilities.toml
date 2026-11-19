@@ -341,6 +341,27 @@ permission = "control"
   args   = {}
   result = { ok = "bool" }
 
+# ---------------------------------------------------------------- 遠端 log
+
+# 裝置把 ESP_LOG 輸出同時寫進一塊 RAM 環形緩衝（序列埠照舊），Hub 經這個能力把它讀走：不用 USB 線、不碰序列埠。
+# 緩衝只在 RAM：節點深睡就沒了（醒著才讀得到；有線待命時一直醒著，隨時可讀），重開機後序號從 1 重來。
+# 行：依換行切，每個完整的行有一個從 1 起、只增不減的序號；色碼與控制字元已清掉、非 ASCII 位元組換成 '?'、單行最多 200 字元。
+[capability."sys.log"]
+summary = "裝置端 log 的 RAM 環形緩衝：tail 取最後 N 行，或序號 after 之後的新行；回報被擠掉的行數。唯讀。"
+permission = "read"
+  [capability."sys.log".methods.tail]
+  summary = """after＜0：取最後 lines 行；after≥0：取序號大於 after 的行（從最舊的開始，最多 lines 行）。
+next 是這次最後一行的序號（沒有任何新行時是目前最新序號），下次把它當 after 就不會漏也不會重複。
+dropped＝想讀的行已被環形緩衝擠掉的行數（讀太慢）；more＝還有更新的行這次沒放得下；
+reset＝節點重開機過了（after 比目前最新序號還大，或帶來的 epoch 不是這塊緩衝的）：這次改從最舊的一行給，序號從頭來。
+epoch 是這塊緩衝的身分（每次開機不同、不為 0）：第一次問帶 0，之後把回覆裡的 epoch 帶回來，節點就能分辨重開機。lines 上限 40，單次回覆約 2.4 KB。"""
+  args   = { after = "int", epoch = "int", lines = "int" }
+  result = { lines = "list<LogLine>", epoch = "int", next = "int", dropped = "int", more = "bool", reset = "bool" }
+
+[types.LogLine]
+seq  = "int"     # 這一行的序號（從 1 起，只增不減，重開機歸零）
+text = "text"    # 不含換行；ASCII、最多 200 字元
+
 # ---------------------------------------------------------------- 只有假節點才有
 
 [capability."sim.control"]

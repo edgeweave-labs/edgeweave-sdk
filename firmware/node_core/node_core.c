@@ -941,13 +941,15 @@ static int reply_ota(node *n, uint64_t id, int ok, const char *error, int have_r
 {
     ncbor_w w;
 
-    reply_head(&w, n, id, (ok && have_received) ? 2u : (ok ? 1u : 2u));
+    /* have_received：連同「節點真正收到哪」一起回（失敗時也回，Hub 靠它從那裡接著送，不用整個重來） */
+    reply_head(&w, n, id, 1u + (ok ? 0u : 1u) + (have_received ? 1u : 0u));
     ncbor_w_text(&w, "ok");
     ncbor_w_bool(&w, ok);
     if (!ok) {
         ncbor_w_text(&w, "error");
         ncbor_w_text(&w, error != NULL ? error : "ota_error");
-    } else if (have_received) {
+    }
+    if (have_received) {
         ncbor_w_text(&w, "received");
         ncbor_w_uint(&w, n->ota_received);
     }
@@ -1114,6 +1116,71 @@ static int rpc_fw_restart(node *n, const rpc_req *q)
     return reply_ota(n, q->id, 1, NULL, 0);
 }
 
+/* ------------------------------------------------------------ sys.log（遠端 log） */
+
+static int rpc_log_tail(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t after = -1, epoch = 0, lines = (int64_t)NODE_LOG_TAIL_MAX;
+    node_logread res;
+    ncbor_w w;
+    uint32_t k;
+
+    if (n->plat.log_tail == NULL) {
+        return reply_error(n, q->id, "no_log_buffer: this node has no log ring buffer");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "after")) {
+            if (ncbor_r_int(&r, &after) != 0) { return reply_error(n, q->id, "bad_args: after"); }
+        } else if (ncbor_text_is(key, kl, "epoch")) {
+            if (ncbor_r_int(&r, &epoch) != 0) { return reply_error(n, q->id, "bad_args: epoch"); }
+        } else if (ncbor_text_is(key, kl, "lines")) {
+            if (ncbor_r_int(&r, &lines) != 0) { return reply_error(n, q->id, "bad_args: lines"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (lines < 1) { lines = 1; }
+    if (lines > (int64_t)NODE_LOG_TAIL_MAX) { lines = (int64_t)NODE_LOG_TAIL_MAX; }
+    if (after > 0xfffffffeLL) { after = 0xfffffffeLL; }
+    if (epoch < 0 || epoch > 0xffffffffLL) { epoch = 0; }
+    memset(&res, 0, sizeof(res));
+    if (n->plat.log_tail(n->plat.ctx, after >= 0, after >= 0 ? (uint32_t)after : 0u, (uint32_t)epoch, (uint32_t)lines,
+                         n->log_text, sizeof(n->log_text), n->log_lines, NODE_LOG_TAIL_MAX, &res) != 0) {
+        return reply_error(n, q->id, "no_log_buffer: the log buffer is not running");
+    }
+    reply_head(&w, n, q->id, 6);
+    ncbor_w_text(&w, "lines");
+    ncbor_w_array(&w, res.count);
+    for (k = 0; k < res.count; ++k) {
+        ncbor_w_map(&w, 2);
+        ncbor_w_text(&w, "seq");
+        ncbor_w_uint(&w, n->log_lines[k].seq);
+        ncbor_w_text(&w, "text");
+        ncbor_w_textn(&w, n->log_text + n->log_lines[k].off, n->log_lines[k].len);
+    }
+    ncbor_w_text(&w, "epoch");
+    ncbor_w_uint(&w, res.epoch);
+    ncbor_w_text(&w, "next");
+    ncbor_w_uint(&w, res.next);
+    ncbor_w_text(&w, "dropped");
+    ncbor_w_uint(&w, res.dropped);
+    ncbor_w_text(&w, "more");
+    ncbor_w_bool(&w, res.more);
+    ncbor_w_text(&w, "reset");
+    ncbor_w_bool(&w, res.reset);
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -1142,6 +1209,12 @@ static int dispatch_rpc(node *n)
             if (strcmp(q.method, "finish") == 0) { return rpc_fw_finish(n, &q); }
             if (strcmp(q.method, "abort") == 0) { return rpc_fw_abort(n, &q); }
             if (strcmp(q.method, "restart") == 0) { return rpc_fw_restart(n, &q); }
+        }
+    }
+    {
+        const node_cap_desc *log_cap = cap_of_kind(n, "sys.log");
+        if (log_cap != NULL && strcmp(q.cap, log_cap->id) == 0 && strcmp(q.method, "tail") == 0) {
+            return rpc_log_tail(n, &q);
         }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {

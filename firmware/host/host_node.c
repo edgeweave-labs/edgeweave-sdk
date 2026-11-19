@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "node_core.h"
+#include <molt/logring.h>
 
 #include BOARD_HEADER
 
@@ -57,6 +58,8 @@ typedef struct {
 
 static host_ctx G;
 static node N;
+static molt_logring LOGRING;
+static uint8_t LOGBUF[8192];
 static uint8_t FB[EDGEWEAVE_FB_BYTES];
 
 /* ---- 網路 */
@@ -280,9 +283,30 @@ static int h_wake(void *ctx) { return ((host_ctx *)ctx)->wake; }
 
 static void h_log(void *ctx, const char *line)
 {
+    molt_logring_write(&LOGRING, line, strlen(line));       /* sys.log：和裝置一樣，log 同時進環形緩衝 */
+    molt_logring_write(&LOGRING, "\n", 1u);
     if (((host_ctx *)ctx)->verbose) {
         fprintf(stderr, "node: %s\n", line);
     }
+}
+
+/* sys.log.tail：環形緩衝是 Molt 的（molt/logring.h）；這裡只是把 node_core 的讀取結果型別對上去。 */
+static int h_log_tail(void *ctx, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines,
+                      char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res)
+{
+    molt_logline ml[NODE_LOG_TAIL_MAX];
+    molt_logread mr;
+    uint32_t i;
+
+    (void)ctx;
+    if (lines_cap > NODE_LOG_TAIL_MAX) { lines_cap = NODE_LOG_TAIL_MAX; }
+    molt_logring_read(&LOGRING, has_after, after, epoch, max_lines, text, text_cap, ml, lines_cap, &mr);
+    for (i = 0; i < mr.count; ++i) {
+        lines[i].seq = ml[i].seq; lines[i].off = ml[i].off; lines[i].len = ml[i].len;
+    }
+    res->count = mr.count; res->epoch = mr.epoch; res->next = mr.next; res->dropped = mr.dropped;
+    res->more = mr.more; res->reset = mr.reset;
+    return 0;
 }
 
 /* ---- stdin 的控制行 */
@@ -640,6 +664,10 @@ int main(int argc, char **argv)
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
+    if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
+        return 4;
+    }
+    plat.log_tail = h_log_tail;
     if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
     if (node_init(&N, &cfg, &plat, FB, sizeof(FB)) != 0) {
         fprintf(stderr, "node: init failed\n");
