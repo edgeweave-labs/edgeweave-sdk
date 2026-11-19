@@ -134,6 +134,9 @@ typedef struct {
     uint32_t max_hold_s;              /* hold 的上限（預設 600） */
     const char *fw_version;           /* 目前韌體版本（sys.firmware.status 回報；NULL＝"unknown"） */
     uint32_t ota_idle_ms;             /* OTA 進行中多久沒收到下一塊就放棄（預設 180000） */
+    uint32_t standby_checkin_s;       /* 有線待命時最久多久自己再跑一輪 check-in（預設 300；0＝不跑）。
+                                       * 和深睡共用「下次醒來」的時間（result.sleep_seconds：hint／上次間隔／失敗退避），
+                                       * 只是待命時被它封頂，免得 Hub 公告的 OTA 和新畫面等到有人碰才送進來。不低於 min_sleep_s */
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -217,6 +220,7 @@ struct node {
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, wired_again;
+    int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
     uint32_t ota_size, ota_received, ota_last, ota_progress;
     node_sha256 ota_sha;
     uint8_t ota_expect[32];

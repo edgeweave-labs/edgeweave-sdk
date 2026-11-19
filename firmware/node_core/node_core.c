@@ -43,6 +43,7 @@ void node_config_defaults(node_config *c)
     c->min_sleep_s = 30u;
     c->max_hold_s = 600u;
     c->ota_idle_ms = 180000u;
+    c->standby_checkin_s = 300u;
 }
 
 uint64_t node_id_for_name(const char *name)
@@ -1281,6 +1282,23 @@ static uint32_t backoff_seconds(const node *n)
     return s < n->cfg.backoff_max_s ? s : n->cfg.backoff_max_s;
 }
 
+/* 有線待命時多久之後自己再跑一輪（秒；0＝不跑）。
+ * 和深睡用同一個「下次醒來」：這一輪算出來的 result.sleep_seconds（app 的 hint、沒人理就是上次的間隔、
+ * 連線失敗就是 backoff_seconds 的指數退避），待命時再被 standby_checkin_s 封頂；下限是 min_sleep_s，
+ * 所以不管設定多小、失敗幾次都不會變成緊密迴圈。 */
+static uint32_t standby_due_s(const node *n)
+{
+    uint32_t due = n->result.sleep_seconds;
+
+    if (n->cfg.standby_checkin_s == 0u) {
+        return 0u;
+    }
+    if (due == 0u || due > n->cfg.standby_checkin_s) {
+        due = n->cfg.standby_checkin_s;
+    }
+    return due < n->cfg.min_sleep_s ? n->cfg.min_sleep_s : due;
+}
+
 static void present(node *n, int with_marker)
 {
     const node_board *b = n->cfg.board;
@@ -1441,6 +1459,10 @@ static int node_cycle_once(node *n)
     n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
+    if (n->checkin_pending) {
+        reason = NODE_WAKE_TIMER;                /* 有線待命時間到了自己醒來的：和深睡的定時醒來是同一件事 */
+        n->checkin_pending = 0;
+    }
     n->result.wake_reason = reason;
     state_load(n);
     fb_restore(n);
@@ -1603,6 +1625,8 @@ sleep_now:
          * 也會掉線，還得按鍵才回得來。給 5 分鐘寬限：一直沒回來才睡（無電池時真拔線反正斷電）。 */
         uint32_t absent_since = 0;
         int absent = 0;
+        const uint32_t standby_start = now(n);
+        const uint32_t due_s = standby_due_s(n);
         for (;;) {
             int r = n->plat.wired_wait(n->plat.ctx, 250);
             if (r == 1) {
@@ -1610,6 +1634,13 @@ sleep_now:
                     logf_(n, "wired standby: usb is back after %lu ms", (unsigned long)(now(n) - absent_since));
                 }
                 n->wired_again = 1;
+                return 0;
+            }
+            if (due_s != 0u && (uint64_t)(uint32_t)(now(n) - standby_start) >= (uint64_t)due_s * 1000u) {
+                /* 定時 check-in：連上 Hub、宣告，讓 Hub 有機會推 OTA 和新畫面，做完回到待命（失敗的話下一次等得更久） */
+                logf_(n, "wired standby: check-in due after %lu s", (unsigned long)due_s);
+                n->wired_again = 1;
+                n->checkin_pending = 1;
                 return 0;
             }
             if (r < 0 || !n->plat.wired_present(n->plat.ctx)) {

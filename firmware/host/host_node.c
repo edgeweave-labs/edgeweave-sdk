@@ -52,6 +52,7 @@ typedef struct {
     int sleeping_cmd_quit;
     int usb;                    /* --usb：假裝 USB host 接著（有線待命測試） */
     int standby_announced;
+    unsigned connects;          /* h_connect 被呼叫幾次＝跑過幾輪（有線待命的定時 check-in 測試數這個） */
     int ota_switched, ota_validated;
     uint32_t ota_expected;
 } host_ctx;
@@ -68,6 +69,9 @@ static int h_connect(void *ctx)
 {
     host_ctx *h = (host_ctx *)ctx;
     struct addrinfo hints, *res = NULL, *it;
+
+    ++h->connects;
+    h->standby_announced = 0;                /* 每輪結束進待命都要再報一次 */
     char service[16];
     int fd = -1;
 
@@ -469,7 +473,10 @@ static int h_wired_wait(void *ctx, int timeout_ms)
 
     if (!h->standby_announced) {
         h->standby_announced = 1;
-        printf("{\"event\":\"standby\"}\n");
+        static const char *const W[] = {"first_boot", "timer", "button", "other"};
+
+        printf("{\"event\":\"standby\",\"connects\":%u,\"wake\":\"%s\",\"standby_checkin_s\":%u}\n", h->connects,
+               W[N.result.wake_reason & 3], (unsigned)N.cfg.standby_checkin_s);
         fflush(stdout);
     }
     for (;;) {
@@ -593,7 +600,8 @@ static void usage(const char *a0)
     fprintf(stderr,
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
-            "          [--default-interval S] [--usb] [--fw-version V] [--verbose]\n", a0);
+            "          [--default-interval S] [--min-sleep S]\n"
+            "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -644,6 +652,10 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--min-sleep") == 0) { cfg.min_sleep_s = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--backoff-base") == 0) { cfg.backoff_base_s = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--backoff-max") == 0) { cfg.backoff_max_s = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--standby-checkin") == 0) { cfg.standby_checkin_s = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--default-interval") == 0) { cfg.default_interval_s = (uint32_t)atoi(v); ++i; }
         else { usage(argv[0]); return 2; }
     }
