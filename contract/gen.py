@@ -165,6 +165,14 @@ weave.settings.interval_minutes                -- app.toml 的設定
 回呼和主程式都是協程：呼叫方法（`:show()` 之類）會暫停到收到回覆，這段時間別的回呼照常執行。
 沙箱：沒有 io、os、debug、package；除了基本函式（pairs、type、pcall…），只有 weave、string、table、math、coroutine。
 
+### 拆成多個檔案（require）
+
+`require "weave"` 是內建的 SDK。其他名稱用點分隔，對應 app 目錄裡的 `.lua` 檔：`require "ui.keys"` 讀 `<app 目錄>/ui/keys.lua`。
+- 模組和 `main.lua` 在同一個沙箱（同樣沒有 io、os、debug，同一份全域表）；每個 app 只載入一次（結果快取，再 require 拿到同一個值；模組沒有回傳值就是 `true`）。
+- 名稱只能是英數字、底線、減號，以點分隔目錄。`..`、絕對路徑、斜線、空的段落都是錯誤；符號連結解析後不在 app 目錄裡面也是錯誤。只能讀 `.lua` 文字檔（不收 bytecode）。
+- 互相 require 成圈是錯誤。模組載入的當下不能等待（`weave.sleep`、呼叫能力方法都會暫停協程）：把要等的事寫成函式，載入後由 `main.lua` 呼叫。
+- 上線（`hub.deploy`）、存檔就重跑、vibe 版本、上線前的模擬檢查都把整個 app 目錄（不含 `shots/`、`design/`、`fixtures/`、`.vibe/`）一起處理，所以子目錄裡的模組跟著走。
+
 ## weave.layout
 
 ```lua

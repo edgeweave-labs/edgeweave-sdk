@@ -4,16 +4,20 @@
  * 每行是 CBOR map 的十六進位字串。Hub→app：init、data、reply、lost、quit；
  * app→Hub：call、subscribe、log、error。
  * 沙箱：不開 io、os、package、debug、utf8；移除 dofile／loadfile／load／collectgarbage，print 改成 weave.log；
+ * require 是沙箱自己的版本：weave 之外，點分名稱對應 app 目錄裡的 <a/b>.lua（見 sandbox_require）；
  * 每一輪事件處理有 CPU 時間上限、整個 state 有記憶體上限。
  */
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700          /* realpath */
 #include <lauxlib.h>
 #include <lua.h>
 #include <lualib.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,6 +37,8 @@ static int g_quit = 0;
 static double g_turn_start = 0.0;
 static double g_budget = DEFAULT_CPU_BUDGET_S;
 static const char *g_app_path = NULL;
+static char g_app_root[PATH_MAX];  /* app 目錄的真實路徑（main.lua 所在）；require 只讀這底下的檔案 */
+#define MAX_MODULE_BYTES (4L * 1024L * 1024L)
 static int g_virtual = 0;          /* --virtual-clock：時間只在 Hub 送 advance 時前進（測試用，不等真的時間） */
 static double g_vnow = 0.0;
 
@@ -140,31 +146,49 @@ static int p_quit(lua_State *L)
     return 0;
 }
 
-/* P.app()：把 main.lua 編譯成函式（只收文字，不收 bytecode） */
-static int p_app(lua_State *L)
+/* 讀整個檔案到 malloc 的緩衝；失敗回 NULL 並把原因放進 *why。上限 MAX_MODULE_BYTES。 */
+static char *read_whole_file(const char *path, size_t *len, const char **why)
 {
-    FILE *f = fopen(g_app_path, "rb");
+    FILE *f = fopen(path, "rb");
     long n;
     char *buf;
-    int rc;
     if (f == NULL) {
-        lua_pushnil(L);
-        lua_pushfstring(L, "讀不到 %s", g_app_path);
-        return 2;
+        *why = "讀不到";
+        return NULL;
     }
     fseek(f, 0, SEEK_END);
     n = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (n < 0 || n > MAX_MODULE_BYTES) {
+        fclose(f);
+        *why = "檔案太大";
+        return NULL;
+    }
     buf = (char *)malloc((size_t)n + 1);
     if (buf == NULL || fread(buf, 1, (size_t)n, f) != (size_t)n) {
         fclose(f);
         free(buf);
-        lua_pushnil(L);
-        lua_pushstring(L, "讀取失敗");
-        return 2;
+        *why = "讀取失敗";
+        return NULL;
     }
     fclose(f);
-    rc = luaL_loadbufferx(L, buf, (size_t)n, "=main.lua", "t");
+    *len = (size_t)n;
+    return buf;
+}
+
+/* P.app()：把 main.lua 編譯成函式（只收文字，不收 bytecode） */
+static int p_app(lua_State *L)
+{
+    size_t n = 0;
+    const char *why = NULL;
+    char *buf = read_whole_file(g_app_path, &n, &why);
+    int rc;
+    if (buf == NULL) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "%s %s", why, g_app_path);
+        return 2;
+    }
+    rc = luaL_loadbufferx(L, buf, n, "=main.lua", "t");
     free(buf);
     if (rc != LUA_OK) {
         lua_pushnil(L);
@@ -174,14 +198,102 @@ static int p_app(lua_State *L)
     return 1;
 }
 
+/* 模組名稱只收「用點分隔的英數字、底線、減號」：點對應目錄分隔，所以空段（.. 或頭尾的點）、斜線、冒號都不合法 */
+static int module_name_ok(const char *name)
+{
+    const char *p;
+    int seg = 0;
+    if (*name == '\0') {
+        return 0;
+    }
+    for (p = name; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '.') {
+            if (seg == 0) {
+                return 0;
+            }
+            seg = 0;
+        } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            ++seg;
+        } else {
+            return 0;
+        }
+    }
+    return seg > 0;
+}
+
+/* require：weave 回內建模組；其餘依 app 目錄找 <a/b>.lua（名稱 a.b），每個 app（每個行程）只載入一次並快取。
+ * 模組用和 main.lua 同一個沙箱環境（同一份全域表）。解析後的真實路徑（連符號連結一起算）一定要在 app 目錄裡面。
+ * 模組載入時不能等待（weave.sleep、呼叫能力方法會暫停協程）：請把這類事放進函式，載入後再由 main.lua 呼叫。 */
 static int sandbox_require(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
+    char rel[PATH_MAX], path[PATH_MAX], real[PATH_MAX], chunk[PATH_MAX + 2];
+    size_t root_len = strlen(g_app_root), i, n = 0;
+    const char *why = NULL;
+    char *buf;
+    struct stat st;
+    int rc;
+
     if (strcmp(name, "weave") == 0) {
         lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
         return 1;
     }
-    return luaL_error(L, "沙箱裡只有 weave 可以 require（要 %s？）", name);
+    if (!module_name_ok(name) || strlen(name) + 5 >= sizeof rel) {
+        return luaL_error(L, "不合法的模組名稱 %s（只能用英數字、底線、減號，以點分隔目錄）", name);
+    }
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.modules");
+    lua_getfield(L, -1, name);
+    if (!lua_isnil(L, -1)) {
+        if (lua_islightuserdata(L, -1)) {
+            return luaL_error(L, "模組 %s 循環 require", name);
+        }
+        return 1;
+    }
+    lua_pop(L, 1);
+
+    for (i = 0; name[i] != '\0'; ++i) {
+        rel[i] = name[i] == '.' ? '/' : name[i];
+    }
+    memcpy(rel + i, ".lua", 5);
+    if (root_len + 1 + strlen(rel) >= sizeof path) {
+        return luaL_error(L, "模組路徑太長：%s", name);
+    }
+    snprintf(path, sizeof path, "%s/%s", g_app_root, rel);
+    if (realpath(path, real) == NULL) {
+        return luaL_error(L, "找不到模組 %s（%s）", name, rel);
+    }
+    if (strncmp(real, g_app_root, root_len) != 0 || real[root_len] != '/') {
+        return luaL_error(L, "模組 %s 在 app 目錄之外，不能載入", name);
+    }
+    if (stat(real, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return luaL_error(L, "模組 %s 不是一般檔案", name);
+    }
+    buf = read_whole_file(real, &n, &why);
+    if (buf == NULL) {
+        return luaL_error(L, "模組 %s %s", name, why);
+    }
+    snprintf(chunk, sizeof chunk, "=%s", rel);
+    rc = luaL_loadbufferx(L, buf, n, chunk, "t");
+    free(buf);
+    if (rc != LUA_OK) {
+        return lua_error(L);
+    }
+    lua_pushlightuserdata(L, (void *)&g_app_root);      /* 載入中的標記，偵測循環 require */
+    lua_setfield(L, -3, name);
+    lua_pushstring(L, name);
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pushnil(L);                                  /* 失敗就清掉載入中標記，之後還能重試 */
+        lua_setfield(L, -3, name);
+        return lua_error(L);
+    }
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushboolean(L, 1);
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -3, name);
+    return 1;
 }
 
 static void open_sandbox_libs(lua_State *L)
@@ -335,6 +447,26 @@ int main(int argc, char **argv)
     }
     g_app_path = argv[1];
     {
+        char dir[PATH_MAX], *slash;
+        if (strlen(argv[1]) >= sizeof dir) {
+            fprintf(stderr, "main.lua 路徑太長\n");
+            return 2;
+        }
+        strcpy(dir, argv[1]);
+        slash = strrchr(dir, '/');
+        if (slash == NULL) {
+            strcpy(dir, ".");
+        } else if (slash == dir) {
+            dir[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+        if (realpath(dir, g_app_root) == NULL) {
+            fprintf(stderr, "找不到 app 目錄 %s\n", dir);
+            return 2;
+        }
+    }
+    {
         int i;
         for (i = 2; i < argc; ++i) {
             if (strcmp(argv[i], "--budget") == 0 && i + 1 < argc) {
@@ -349,6 +481,8 @@ int main(int argc, char **argv)
         return 3;
     }
     open_sandbox_libs(L);
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, "weave.modules");
 
     lua_createtable(L, 0, 6);
     lua_pushcfunction(L, p_set_now);
