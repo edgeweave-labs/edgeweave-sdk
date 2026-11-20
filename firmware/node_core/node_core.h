@@ -81,6 +81,9 @@ typedef struct {
     int (*store_put)(void *ctx, const char *key, const void *buf, size_t len);
     int (*read_sensor)(void *ctx, int which, double *value);                          /* 0 成功 */
     int (*wake_reason)(void *ctx);                                                    /* NODE_WAKE_* */
+    /* 這次開機的診斷資訊（可為 NULL＝不回報；woke 就不帶 reset／boot）。*reset 填契約 ResetReason 裡的名字
+     * （字串常數，不知道就填 NULL）；*boot 填第幾次開機（裝置上保存 log 的記憶體斷電後歸 1，之後每開機加 1；0＝不知道）。 */
+    void (*boot_info)(void *ctx, const char **reset, uint32_t *boot);
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
     int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */

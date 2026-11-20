@@ -41,6 +41,8 @@ typedef struct {
     int deep;
     int verbose;
     int wake;
+    const char *reset;          /* --reset NAME：woke 帶的 reset（契約 ResetReason）；沒給就不帶 */
+    uint32_t boot;              /* --boot N：woke 帶的 boot；0＝不帶 */
     double temp, humidity, battery, battery_mv;
     int have_temp, have_humidity, have_battery, have_battery_mv;
     char line[256];
@@ -284,6 +286,14 @@ static int h_sensor(void *ctx, int which, double *v)
 }
 
 static int h_wake(void *ctx) { return ((host_ctx *)ctx)->wake; }
+
+static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    *reset = h->reset;
+    *boot = h->boot;
+}
 
 static void h_log(void *ctx, const char *line)
 {
@@ -599,7 +609,7 @@ static void usage(const char *a0)
 {
     fprintf(stderr,
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
-            "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--wait-ms MS] [--linger-ms MS]\n"
+            "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n", a0);
 }
@@ -650,6 +660,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery") == 0) { G.battery = atof(v); G.have_battery = 1; ++i; }
         else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
+        else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
+        else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--min-sleep") == 0) { cfg.min_sleep_s = (uint32_t)atoi(v); ++i; }
@@ -680,6 +692,7 @@ int main(int argc, char **argv)
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
+    if (G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
     }

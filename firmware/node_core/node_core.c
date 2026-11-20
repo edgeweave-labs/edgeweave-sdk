@@ -568,9 +568,14 @@ static int publish_data(node *n, const char *kind, const char *data, const uint8
 static int publish_woke(node *n, int reason)
 {
     ncbor_w w;
+    const char *reset = NULL;
+    uint32_t boot = 0u;
 
+    if (n->plat.boot_info != NULL) {
+        n->plat.boot_info(n->plat.ctx, &reset, &boot);
+    }
     ncbor_w_init(&w, n->out, sizeof(n->out));
-    ncbor_w_map(&w, 4);
+    ncbor_w_map(&w, 4 + (reset != NULL ? 1 : 0) + (boot != 0u ? 1 : 0));
     ncbor_w_text(&w, "reason");
     ncbor_w_text(&w, WAKE_NAMES[reason >= 0 && reason < 4 ? reason : 3]);
     ncbor_w_text(&w, "missed");
@@ -579,6 +584,14 @@ static int publish_woke(node *n, int reason)
     ncbor_w_uint(&w, n->failures);
     ncbor_w_text(&w, "offline");
     ncbor_w_bool(&w, n->offline);
+    if (reset != NULL) {
+        ncbor_w_text(&w, "reset");
+        ncbor_w_text(&w, reset);
+    }
+    if (boot != 0u) {
+        ncbor_w_text(&w, "boot");
+        ncbor_w_uint(&w, boot);
+    }
     return publish_data(n, "node.sleep", "woke", n->out, w.len);
 }
 

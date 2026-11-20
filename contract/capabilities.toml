@@ -25,6 +25,8 @@
 #   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
 # host.actions 加的（touch-bar 的鍵改向主機要動作清單）：
 #   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 SPEC-HOST-ACTIONS.md）。
+# node.sleep 的 woke 加選用的 reset／boot（診斷：節點為什麼開機、第幾次開機；Hub 的 weave device timeline 讀它）：
+#   - 選用欄位，舊韌體不帶照舊通過，所以 contract_version 不變。
 # display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
 #   - 選用欄位，沒寫就是「不發光」，舊板子與舊節點的宣告照舊通過，所以 contract_version 不變。
 #   - 它只是事實宣告，不規定配色；要不要換深色主題由 app 自己選（weave.layout.theme）。
@@ -54,6 +56,10 @@ Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁�
 ButtonEvent = ["down", "up", "click", "long"]
 TouchKind   = ["tap", "down", "move", "up"]
 WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
+# 晶片這次開機的原因（ESP 的 reset reason；名字由 Molt 的 reset_reason::name() 決定，tests/test_firmware_layers.py 核對兩邊一致）。
+# power_on＝斷電後重新上電；deep_sleep＝從深睡醒來；panic／int_wdt／task_wdt／other_wdt＝當機或看門狗重啟；brownout＝電壓掉太低。
+ResetReason = ["power_on", "external", "software", "panic", "int_wdt", "task_wdt", "other_wdt", "deep_sleep", "brownout",
+               "sdio", "usb", "jtag", "efuse", "pwr_glitch", "cpu_lockup", "unknown"]
 
 # 具名色與它在 PNG／模擬器裡的 RGB。裝置只認名字；調色盤（palette）是這張表的子集。
 [colors]
@@ -211,7 +217,7 @@ summary = """通用的「下次什麼時候再來」。任何能力的任何方�
 方法成功後節點就記下它（display.scene.show 是第一個這樣用的）；沒有東西要送、只想告訴節點下次什麼時候再來時，呼叫 hint。\
 這只是提示：節點照它決定睡多久（可以更早醒，例如按鈕），不保證指令在睡眠期間送達。
 會深度睡眠的節點（spec.deep＝true）睡眠期間不在線，所以流程反過來由節點驅動：每次醒來、連上 Hub、發完能力宣告之後，\
-在數據點 woke 發布一則「醒了」（原因、先前有幾次醒來沒人理、連線失敗幾次）。訂閱它的 app 收到後，決定送新畫面（show 帶 next_wake_seconds）\
+在數據點 woke 發布一則「醒了」（原因、先前有幾次醒來沒人理、連線失敗幾次，以及這次開機的原因與第幾次開機）。訂閱它的 app 收到後，決定送新畫面（show 帶 next_wake_seconds）\
 或只回 hint（內容沒變）；節點收到其中一個、回覆之後就睡。等了一段時間（預設 20 秒）什麼都沒收到，節點照上次的間隔自己去睡，並把「沒人理我」記下來，下次醒來在 woke 回報。"""
 permission = "control"
   [capability."node.sleep".spec]
@@ -239,6 +245,8 @@ reason   = "WakeReason"
 missed   = "int"          # 先前有幾次醒來、等到逾時都沒有人回 show／hint（回應後歸零）
 failures = "int"          # 這次連上之前，連續連線失敗了幾次
 offline  = "bool"         # 畫面上目前有沒有離線標記
+reset    = "ResetReason?" # 這次「開機」的原因；每一輪都帶（同一次開機裡的待命 check-in 都是同一個值）。省略＝這台韌體不回報（舊版）或不知道
+boot     = "int?"         # 第幾次開機：裝置上有保存 log 的記憶體斷電後歸 1，之後每開機一次加 1；兩輪之間跳號＝中間重開機過。省略＝不回報
 
 # ---------------------------------------------------------------- host 提供：AI 用量
 
@@ -345,23 +353,25 @@ pending 是還沒被確認的新版（確認前重開機就回滾）、image 是
 
 # ---------------------------------------------------------------- 遠端 log
 
-# 裝置把 ESP_LOG 輸出同時寫進一塊 RAM 環形緩衝（序列埠照舊），Hub 經這個能力把它讀走：不用 USB 線、不碰序列埠。
-# 緩衝只在 RAM：節點深睡就沒了（醒著才讀得到；有線待命時一直醒著，隨時可讀），重開機後序號從 1 重來。
+# 裝置把 ESP_LOG 輸出同時寫進一塊環形緩衝（序列埠照舊），Hub 經這個能力把它讀走：不用 USB 線、不碰序列埠。
+# 緩衝放在重開機和深睡都不會清的記憶體（ESP32 的 RTC 記憶體）：重開機、當機、看門狗重啟、深睡醒來之後還讀得到上一次開機的尾巴，
+# 每次開機的第一行是分隔行 `=== boot #N reset=<原因> kept=<保留的行數> ===`；斷電才會丟（那一行會是 boot #1、kept=0）。
+# 序號跨開機繼續累加（保留下來的行保留原序號），epoch 每次開機換新；節點要醒著才讀得到（有線待命時一直醒著，隨時可讀）。
 # 行：依換行切，每個完整的行有一個從 1 起、只增不減的序號；色碼與控制字元已清掉、非 ASCII 位元組換成 '?'、單行最多 200 字元。
 [capability."sys.log"]
-summary = "裝置端 log 的 RAM 環形緩衝：tail 取最後 N 行，或序號 after 之後的新行；回報被擠掉的行數。唯讀。"
+summary = "裝置端 log 的環形緩衝（重開機後保留上一次開機的尾巴，斷電才丟）：tail 取最後 N 行，或序號 after 之後的新行；回報被擠掉的行數。唯讀。"
 permission = "read"
   [capability."sys.log".methods.tail]
   summary = """after＜0：取最後 lines 行；after≥0：取序號大於 after 的行（從最舊的開始，最多 lines 行）。
 next 是這次最後一行的序號（沒有任何新行時是目前最新序號），下次把它當 after 就不會漏也不會重複。
 dropped＝想讀的行已被環形緩衝擠掉的行數（讀太慢）；more＝還有更新的行這次沒放得下；
-reset＝節點重開機過了（after 比目前最新序號還大，或帶來的 epoch 不是這塊緩衝的）：這次改從最舊的一行給，序號從頭來。
+reset＝節點重開機過了（after 比目前最新序號還大，或帶來的 epoch 不是這塊緩衝的）：這次改從最舊的一行給（可能包含上一次開機留下的行）。
 epoch 是這塊緩衝的身分（每次開機不同、不為 0）：第一次問帶 0，之後把回覆裡的 epoch 帶回來，節點就能分辨重開機。lines 上限 40，單次回覆約 2.4 KB。"""
   args   = { after = "int", epoch = "int", lines = "int" }
   result = { lines = "list<LogLine>", epoch = "int", next = "int", dropped = "int", more = "bool", reset = "bool" }
 
 [types.LogLine]
-seq  = "int"     # 這一行的序號（從 1 起，只增不減，重開機歸零）
+seq  = "int"     # 這一行的序號（從 1 起，只增不減；重開機後繼續累加，只有斷電、緩衝被判定壞掉時才從 1 重來）
 text = "text"    # 不含換行；ASCII、最多 200 字元
 
 # ---------------------------------------------------------------- 只有假節點才有
