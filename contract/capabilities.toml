@@ -34,6 +34,10 @@
 #   - [colors] 多 13 個系統色（key、nav、sub 與 run／ok／warn／err／danger 各一組 _bg／_fg）；Element 加選用的 radius（rect 的圓角半徑）。
 #   - 都是選用／新增的名字，舊 scene 與其他板子的 palette 照舊通過，所以 contract_version 不變。
 #   - 新增 display.backlight（背光調光，set／get）：新的能力種類，不改既有的；沒宣告它的節點照舊，所以 contract_version 不變。
+# 主機資料（touch bar v2 的 HOST 功能）：
+#   - 新增 host.status（host 提供：CPU、記憶體、功耗、溫度、Hub 已上線多久）；
+#     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
+#   - host.actions 的動作目錄不改契約：重啟 Hub 只是設定檔裡多一個 confirm＝true 的動作（config/host-actions.local.toml 的 hub-restart）。
 
 contract_version = 0
 
@@ -346,6 +350,18 @@ sub      = "text?"    # 即時狀態：ASCII ≤8 字（例如 Q31、MUTED、35%
 ok       = "bool"     # sub 這次讀得到嗎（沒有設定狀態來源的動作恆為 true）
 runnable = "bool"     # 有沒有可執行的命令（false＝純顯示鍵，呼叫 run 會回 not_runnable）
 confirm  = "bool?"    # 要不要長按或二次點擊才執行（v1 只是旗標，app 可以不理）
+
+# ---------------------------------------------------------------- host 提供：主機狀態
+
+[capability."host.status"]
+summary = """host 主機現在的狀態，只讀。cpu_pct 是 CPU 整體使用率（0–100，兩次取樣之間的平均）；mem_used_gb／mem_total_gb 是記憶體已用／總量（GiB，已用＝總量減可用）；\
+power_w 是處理器（含內顯）的功耗（瓦，不是牆上總功耗）；temp_c 是 CPU 與內顯中比較熱的那一個（°C）；hub_up_s 是 Hub 服務已經連續執行多少秒。\
+讀不到的欄位省略（沒有該感測器、服務沒在執行），不用 0 代替。"""
+permission = "read"
+  [capability."host.status".methods.read]
+  summary = "讀一次主機狀態。很便宜，可以每幾秒問一次；不會呼叫會卡很久的命令。"
+  args   = {}
+  result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?" }
 
 # ---------------------------------------------------------------- 韌體 OTA（B：雲端醒來檢查）
 
