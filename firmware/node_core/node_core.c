@@ -11,6 +11,7 @@
 #include "node_sha256.h"
 
 #define MAX_NEXT_WAKE_S (30u * 86400u)
+#define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（sim/node.py 同一組數字） */
 #define STATE_LEN 12u
 #define HEX "0123456789abcdef"
 
@@ -1211,6 +1212,76 @@ static int rpc_log_tail(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ display.backlight（調光） */
+
+/* 能力 spec（CBOR map）裡的 min_level；讀不到回 -1 */
+static int backlight_min_level(const node_cap_desc *cap)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+
+    ncbor_r_init(&r, cap->spec, cap->spec_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return -1; }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        int64_t v;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return -1; }
+        if (ncbor_text_is(k, kl, "min_level")) {
+            return ncbor_r_int(&r, &v) == 0 && v >= 1 && v <= MAX_BACKLIGHT_LEVEL ? (int)v : -1;
+        }
+        if (ncbor_r_skip(&r) != 0) { return -1; }
+    }
+    return -1;
+}
+
+static int rpc_backlight_set(node *n, const rpc_req *q, const node_cap_desc *cap)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = 0;
+    int lo = backlight_min_level(cap);
+    char err[96];
+
+    if (n->plat.backlight_set == NULL || lo < 0) {
+        return reply_error(n, q->id, "no_backlight: this node cannot dim the backlight");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "level")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: level"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (v < lo || v > MAX_BACKLIGHT_LEVEL) {
+        snprintf(err, sizeof(err), "bad_level: level must be an integer from %d to %d (got %lld)", lo, MAX_BACKLIGHT_LEVEL, (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    if (n->plat.backlight_set(n->plat.ctx, (int)v) != 0) {
+        return reply_ok_flag(n, q->id, 0, "backlight_failed: the board could not change the backlight");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_backlight_get(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+    int level = n->plat.backlight_get != NULL ? n->plat.backlight_get(n->plat.ctx) : -1;
+
+    if (level < 0) {
+        return reply_error(n, q->id, "no_backlight: this node cannot read the backlight");
+    }
+    reply_head(&w, n, q->id, 1);
+    ncbor_w_text(&w, "level");
+    ncbor_w_uint(&w, (uint64_t)level);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -1245,6 +1316,13 @@ static int dispatch_rpc(node *n)
         const node_cap_desc *log_cap = cap_of_kind(n, "sys.log");
         if (log_cap != NULL && strcmp(q.cap, log_cap->id) == 0 && strcmp(q.method, "tail") == 0) {
             return rpc_log_tail(n, &q);
+        }
+    }
+    {
+        const node_cap_desc *bl_cap = cap_of_kind(n, "display.backlight");
+        if (bl_cap != NULL && strcmp(q.cap, bl_cap->id) == 0) {
+            if (strcmp(q.method, "set") == 0) { return rpc_backlight_set(n, &q, bl_cap); }
+            if (strcmp(q.method, "get") == 0) { return rpc_backlight_get(n, &q); }
         }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {

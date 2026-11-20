@@ -33,6 +33,7 @@
 # touch bar v2 加的（系統色、圓角）：
 #   - [colors] 多 13 個系統色（key、nav、sub 與 run／ok／warn／err／danger 各一組 _bg／_fg）；Element 加選用的 radius（rect 的圓角半徑）。
 #   - 都是選用／新增的名字，舊 scene 與其他板子的 palette 照舊通過，所以 contract_version 不變。
+#   - 新增 display.backlight（背光調光，set／get）：新的能力種類，不改既有的；沒宣告它的節點照舊，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -142,6 +143,23 @@ stroke = "int?"                # 線寬，驗證邊界時要算進去
 bits   = "bytes?"
 
 # ---------------------------------------------------------------- 輸入
+
+[capability."display.backlight"]
+summary = "背光調光。level 是 5 到 100 的整數（100 最亮）；超出範圍是錯誤，不夾限。0 不接受：關螢幕走睡眠（node.sleep），不是把亮度設成 0。"
+permission = "control"
+
+  [capability."display.backlight".spec]
+  min_level = "int"          # 這塊螢幕調得到的最低亮度（3.49 是 5：再低背光就幾乎看不見）；level 上限固定 100
+
+  [capability."display.backlight".methods.set]
+  summary = "設定亮度。level 小於 spec.min_level 或大於 100 回 ok=false（error 以 bad_level 開頭），現值不變。節點深睡醒來後沿用最後設定的亮度；冷開機是 100。"
+  args   = { level = "int" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."display.backlight".methods.get]
+  summary = "讀回目前亮度。"
+  args   = {}
+  result = { level = "int" }
 
 [capability."input.button"]
 summary = "實體按鈕"

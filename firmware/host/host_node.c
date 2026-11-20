@@ -57,6 +57,7 @@ typedef struct {
     unsigned connects;          /* h_connect 被呼叫幾次＝跑過幾輪（有線待命的定時 check-in 測試數這個） */
     int ota_switched, ota_validated;
     uint32_t ota_expected;
+    int backlight;              /* display.backlight 的現值；0＝還沒設過（冷開機是 100，深睡醒來沿用同一行程裡的值，像裝置上的 RTC 變數） */
 } host_ctx;
 
 static host_ctx G;
@@ -286,6 +287,15 @@ static int h_sensor(void *ctx, int which, double *v)
 }
 
 static int h_wake(void *ctx) { return ((host_ctx *)ctx)->wake; }
+
+static int h_backlight_set(void *ctx, int level) { ((host_ctx *)ctx)->backlight = level; return 0; }
+
+static int h_backlight_get(void *ctx)
+{
+    int level = ((host_ctx *)ctx)->backlight;
+
+    return level != 0 ? level : 100;
+}
 
 static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
 {
@@ -692,6 +702,7 @@ int main(int argc, char **argv)
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
+    plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
     if (G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
