@@ -143,7 +143,7 @@ static void state_save(node *n)
 
 static unsigned bpp_of(const node_board *b)
 {
-    return b->scene.palette_count <= 2u ? 1u : (b->scene.palette_count <= 4u ? 2u : 4u);
+    return b->scene.palette_count <= 2u ? 1u : (b->scene.palette_count <= 4u ? 2u : (b->scene.palette_count <= 16u ? 4u : 8u));
 }
 
 static size_t packed_size(const node_board *b)
@@ -152,7 +152,7 @@ static size_t packed_size(const node_board *b)
     return (px * bpp_of(b) + 7u) / 8u;
 }
 
-/* 面板內容在 RAM 裡不會跨過深睡：每次 show 之後把畫面（依調色盤大小壓成 1／2／4 bpp）存起來，醒來時還原。 */
+/* 面板內容在 RAM 裡不會跨過深睡：每次 show 之後把畫面（依調色盤大小壓成 1／2／4／8 bpp）存起來，醒來時還原。 */
 static void fb_save(node *n)
 {
     const node_board *b = n->cfg.board;

@@ -23,6 +23,9 @@ extern "C" {
 #define WEAVE_HAS_W      0x04u
 #define WEAVE_HAS_H      0x08u
 #define WEAVE_HAS_STROKE 0x10u
+#define WEAVE_HAS_RADIUS 0x20u
+
+#define WEAVE_MAX_RADIUS 8          /* rect 圓角半徑上限（另外不能大於 min(w,h)/2） */
 
 #define WEAVE_MAX_STROKE 16
 #define WEAVE_MAX_POINT_INTS 1024   /* 折線最多 512 個點 */
@@ -33,6 +36,7 @@ typedef struct {
     uint8_t filled;                /* rect */
     int32_t x, y, w, h;
     int32_t stroke;                /* polyline */
+    int32_t radius;                /* rect：圓角半徑 0–WEAVE_MAX_RADIUS，有 WEAVE_HAS_RADIUS 才算數 */
     const char *color;             /* 色名，必須在 spec.palette 內 */
     const char *text;              /* text：UTF-8，不需 NUL 結尾 */
     uint32_t text_len;
@@ -79,6 +83,7 @@ typedef enum {
     WEAVE_E_MASK_TOO_LARGE,
     WEAVE_E_MASK_SIZE_MISMATCH,
     WEAVE_E_FB_TOO_SMALL,
+    WEAVE_E_BAD_RADIUS,            /* rect 的圓角半徑：負數、超過上限，或大於 min(w,h)/2 */
     WEAVE_E_COUNT
 } weave_code;
 

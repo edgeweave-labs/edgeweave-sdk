@@ -68,7 +68,7 @@ const char *weave_code_name(int32_t code)
         "ok", "bad_spec", "too_many_elements", "bad_background", "unknown_kind", "missing_field",
         "unknown_color", "unknown_tier", "bad_utf8", "glyph_missing", "non_positive_size",
         "out_of_bounds", "too_few_points", "too_many_points", "bad_stroke", "mask_too_large",
-        "mask_size_mismatch", "fb_too_small",
+        "mask_size_mismatch", "fb_too_small", "bad_radius",
     };
     if (code < 0 || code >= WEAVE_E_COUNT) {
         return "unknown";
@@ -221,6 +221,10 @@ static weave_status validate_element(const weave_spec *spec, const weave_element
         if (!in_bounds(spec, e->x, e->y, e->w, e->h)) {
             return status(WEAVE_E_OUT_OF_BOUNDS, idx);
         }
+        if ((e->has & WEAVE_HAS_RADIUS) != 0u &&
+            (e->radius < 0 || e->radius > WEAVE_MAX_RADIUS || (int64_t)e->radius * 2 > (e->w < e->h ? e->w : e->h))) {
+            return status(WEAVE_E_BAD_RADIUS, idx);
+        }
         return status(WEAVE_OK, idx);
 
     case WEAVE_ELEM_POLYLINE: { /* 畫筆是 stroke×stroke 的方塊，點是它的左上角 */
@@ -324,6 +328,55 @@ static void fill_rect(canvas *c, int64_t x, int64_t y, int64_t w, int64_t h, uin
     }
 }
 
+/* 圓角矩形的「這格在不在形狀裡」：(i, j) 是矩形內的相對座標。四個角各是一個整數四分之一圓，
+ * 圓心離兩邊各 r、半徑 r-½（用 2 倍座標算，全是整數）；不反鋸齒，只用調色盤色。r=0 就是直角矩形。 */
+static int in_rounded(int64_t i, int64_t j, int64_t w, int64_t h, int64_t r)
+{
+    int64_t ex, ey, lim;
+
+    if (r <= 0) {
+        return 1;
+    }
+    ex = i < r ? 2 * i + 1 - 2 * r : (i >= w - r ? 2 * i + 1 - 2 * (w - r) : 0);
+    ey = j < r ? 2 * j + 1 - 2 * r : (j >= h - r ? 2 * j + 1 - 2 * (h - r) : 0);
+    if (ex == 0 || ey == 0) {
+        return 1;                    /* 不在角落的區塊 */
+    }
+    lim = 2 * r - 1;
+    return ex * ex + ey * ey <= lim * lim;
+}
+
+/* rect：filled＝整塊；否則 1 px 外框（圓角時＝外形減掉內縮 1 px、半徑少 1 的外形，厚度恆為 1）。 */
+static void draw_rect(canvas *c, const weave_element *e, uint8_t v)
+{
+    int64_t r = (e->has & WEAVE_HAS_RADIUS) != 0u ? e->radius : 0;
+    int64_t i, j;
+
+    if (r == 0) {                    /* 沒有圓角：維持原本的畫法，舊場景逐像素不變 */
+        if (e->filled) {
+            fill_rect(c, e->x, e->y, e->w, e->h, v);
+        } else {
+            fill_rect(c, e->x, e->y, e->w, 1, v);
+            fill_rect(c, e->x, (int64_t)e->y + e->h - 1, e->w, 1, v);
+            fill_rect(c, e->x, e->y, 1, e->h, v);
+            fill_rect(c, (int64_t)e->x + e->w - 1, e->y, 1, e->h, v);
+        }
+        return;
+    }
+    for (j = 0; j < e->h; ++j) {
+        for (i = 0; i < e->w; ++i) {
+            if (!in_rounded(i, j, e->w, e->h, r)) {
+                continue;
+            }
+            if (!e->filled && i >= 1 && i <= (int64_t)e->w - 2 && j >= 1 && j <= (int64_t)e->h - 2 &&
+                in_rounded(i - 1, j - 1, (int64_t)e->w - 2, (int64_t)e->h - 2, r - 1)) {
+                continue;            /* 內縮的形狀裡面：外框不塗 */
+            }
+            put(c, (int64_t)e->x + i, (int64_t)e->y + j, v);
+        }
+    }
+}
+
 static void draw_text(canvas *c, const weave_element *e, uint8_t v)
 {
     const tier_def *t = find_tier(e->tier);
@@ -423,14 +476,7 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
             draw_text(&c, e, v);
             break;
         case WEAVE_ELEM_RECT:
-            if (e->filled) {
-                fill_rect(&c, e->x, e->y, e->w, e->h, v);
-            } else {
-                fill_rect(&c, e->x, e->y, e->w, 1, v);
-                fill_rect(&c, e->x, (int64_t)e->y + e->h - 1, e->w, 1, v);
-                fill_rect(&c, e->x, e->y, 1, e->h, v);
-                fill_rect(&c, (int64_t)e->x + e->w - 1, e->y, 1, e->h, v);
-            }
+            draw_rect(&c, e, v);
             break;
         case WEAVE_ELEM_POLYLINE:
             for (p = 0; p + 3u < e->point_ints; p += 2u) {
@@ -595,7 +641,7 @@ weave_status weave_render_outline(const weave_spec *spec, const weave_scene *sce
             break;
         case WEAVE_ELEM_RECT:
             if (e->filled) {
-                fill_rect(&c, e->x, e->y, e->w, e->h, WEAVE_OUTLINE_GHOST);
+                draw_rect(&c, e, WEAVE_OUTLINE_GHOST);
             }
             break;
         case WEAVE_ELEM_POLYLINE:

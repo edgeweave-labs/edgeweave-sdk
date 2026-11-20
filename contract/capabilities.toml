@@ -30,6 +30,9 @@
 # display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
 #   - 選用欄位，沒寫就是「不發光」，舊板子與舊節點的宣告照舊通過，所以 contract_version 不變。
 #   - 它只是事實宣告，不規定配色；要不要換深色主題由 app 自己選（weave.layout.theme）。
+# touch bar v2 加的（系統色、圓角）：
+#   - [colors] 多 13 個系統色（key、nav、sub 與 run／ok／warn／err／danger 各一組 _bg／_fg）；Element 加選用的 radius（rect 的圓角半徑）。
+#   - 都是選用／新增的名字，舊 scene 與其他板子的 palette 照舊通過，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -70,6 +73,21 @@ yellow = "#f0d000"
 green  = "#00a000"
 blue   = "#0050e0"
 gray   = "#808080"
+# 系統色（touch bar v2 起）：給深色面板（emissive）用的語意色，成對的 _bg 是底、_fg 是字／線。
+# 螢幕的 palette 要自己列出才能用；沒列的螢幕照舊「顏色不在調色盤內」。
+key       = "#2a2a2c"          # 鍵面
+nav       = "#3a3a3c"          # 導覽鍵（比鍵面亮一階）
+sub       = "#9a9a9a"          # 次要文字
+run_bg    = "#0b2350"          # 執行中
+run_fg    = "#7fb0ff"
+ok_bg     = "#0b3312"          # 成功
+ok_fg     = "#5ee07a"
+warn_bg   = "#3a3000"          # 警告
+warn_fg   = "#ffe14d"
+err_bg    = "#3d0808"          # 錯誤
+err_fg    = "#ff6b6b"
+danger_bg = "#2a0606"          # 危險動作
+danger_fg = "#ff4d4d"
 
 # ---------------------------------------------------------------- 螢幕
 
@@ -104,7 +122,8 @@ elements   = "list<Element>"
 
 # 各 kind 用到的欄位：
 #   text     x y color text tier        （w、h 由字級度量表決定，不必填；填了會被忽略）
-#   rect     x y w h color filled?      （filled 預設 false＝1 px 外框）
+#   rect     x y w h color filled? radius?   （filled 預設 false＝1 px 外框；radius 是圓角半徑 0–8，整數四分之一圓、不反鋸齒，
+#                                              filled 與否都適用，不能大於 min(w,h)/2；省略或 0＝直角，舊場景照舊）
 #   polyline points stroke color        （點座標是畫筆的左上角，畫筆是 stroke×stroke 方塊）
 #   mask     x y w h color bits         （1 bpp，1＝塗 color，0＝保留底色；bits 長度必須恰為 ceil(w/8)*h）
 [types.Element]
@@ -117,6 +136,7 @@ color  = "Color"
 text   = "text?"               # 只能含該字級度量表涵蓋的字符（ASCII 0x20–0x7E）
 tier   = "Tier?"
 filled = "bool?"
+radius = "int?"                # 只對 rect 有效：圓角半徑 0–8，超過 8 或大於 min(w,h)/2 整份拒絕（bad_radius）
 points = "list<int>?"          # x0,y0,x1,y1,...
 stroke = "int?"                # 線寬，驗證邊界時要算進去
 bits   = "bytes?"

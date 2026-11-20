@@ -164,6 +164,32 @@ class CheckerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ck.fields(res, {"error": "x"})
 
+    def test_system_colors_are_named_in_the_contract(self):
+        """touch bar v2 的 13 個系統色；名字與色碼是和 app、板子約定好的值，改一個就要連動。"""
+        want = {"key": "#2a2a2c", "nav": "#3a3a3c", "sub": "#9a9a9a",
+                "run_bg": "#0b2350", "run_fg": "#7fb0ff", "ok_bg": "#0b3312", "ok_fg": "#5ee07a",
+                "warn_bg": "#3a3000", "warn_fg": "#ffe14d", "err_bg": "#3d0808", "err_fg": "#ff6b6b",
+                "danger_bg": "#2a0606", "danger_fg": "#ff4d4d"}
+        colors = load()["colors"]
+        for name, hexv in want.items():
+            self.assertEqual(colors.get(name), hexv, name)
+        old = {"white": "#ffffff", "black": "#000000", "red": "#d00000", "yellow": "#f0d000",
+               "green": "#00a000", "blue": "#0050e0", "gray": "#808080"}
+        for name, hexv in old.items():                          # 舊的七色不動
+            self.assertEqual(colors.get(name), hexv, name)
+        self.assertEqual(len(colors), len(want) + len(old))
+        sc = {"background": "key", "elements": [
+            {"kind": "rect", "x": 0, "y": 0, "w": 9, "h": 9, "color": "run_bg", "filled": True}]}
+        self.assertEqual(self.ck.check("Scene", sc), sc)       # 色名是 Color 列舉的成員，場景過得了契約檢查
+
+    def test_element_radius_is_an_optional_int(self):
+        base = {"kind": "rect", "x": 0, "y": 0, "w": 9, "h": 9, "color": "black"}
+        self.assertEqual(self.ck.check("Element", base), base)                     # 舊 scene 不帶 radius 照過
+        self.assertEqual(self.ck.check("Element", dict(base, radius=4))["radius"], 4)
+        for bad in ("4", True, 1.5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.ck.check("Element", dict(base, radius=bad))
+
 
 if __name__ == "__main__":
     unittest.main()

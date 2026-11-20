@@ -68,14 +68,15 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
             e->text = v;
             e->text_len = (uint32_t)vl;
         } else if (ncbor_text_is(k, kl, "x") || ncbor_text_is(k, kl, "y") || ncbor_text_is(k, kl, "w") ||
-                   ncbor_text_is(k, kl, "h") || ncbor_text_is(k, kl, "stroke")) {
+                   ncbor_text_is(k, kl, "h") || ncbor_text_is(k, kl, "stroke") || ncbor_text_is(k, kl, "radius")) {
             int64_t iv;
             if (ncbor_r_int(r, &iv) != 0) { return bad(err, errcap, "scene: bad integer field"); }
             if (ncbor_text_is(k, kl, "x")) { e->x = sat32(iv); e->has |= WEAVE_HAS_X; }
             else if (ncbor_text_is(k, kl, "y")) { e->y = sat32(iv); e->has |= WEAVE_HAS_Y; }
             else if (ncbor_text_is(k, kl, "w")) { e->w = sat32(iv); e->has |= WEAVE_HAS_W; }
             else if (ncbor_text_is(k, kl, "h")) { e->h = sat32(iv); e->has |= WEAVE_HAS_H; }
-            else { e->stroke = sat32(iv); e->has |= WEAVE_HAS_STROKE; }
+            else if (ncbor_text_is(k, kl, "stroke")) { e->stroke = sat32(iv); e->has |= WEAVE_HAS_STROKE; }
+            else { e->radius = sat32(iv); e->has |= WEAVE_HAS_RADIUS; }
         } else if (ncbor_text_is(k, kl, "filled")) {
             int b;
             if (ncbor_r_bool(r, &b) != 0) { return bad(err, errcap, "scene: bad filled"); }

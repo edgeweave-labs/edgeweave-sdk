@@ -14,6 +14,7 @@ LIB_PATH = ROOT / "build" / "libweave_scene.so"
 INT32_MAX, INT32_MIN = 2 ** 31 - 1, -2 ** 31
 
 HAS = {"x": 0x01, "y": 0x02, "w": 0x04, "h": 0x08, "stroke": 0x10}
+HAS_RADIUS = 0x20
 KIND_UNKNOWN = 255
 
 OUTLINE_OUTSIDE, OUTLINE_SCREEN, OUTLINE_SCREEN_EDGE, OUTLINE_GHOST, OUTLINE_OK, OUTLINE_BAD = range(6)
@@ -37,13 +38,14 @@ ZH = {
     "mask_too_large": "遮罩超過 max_mask_bytes",
     "mask_size_mismatch": "遮罩 bits 的長度和 w×h 對不上",
     "fb_too_small": "framebuffer 太小",
+    "bad_radius": "圓角半徑不合法（要 0–8，而且不能大於短邊的一半）",
 }
 
 
 class Element(ctypes.Structure):
     _fields_ = [("kind", ctypes.c_uint8), ("has", ctypes.c_uint8), ("filled", ctypes.c_uint8),
                 ("x", ctypes.c_int32), ("y", ctypes.c_int32), ("w", ctypes.c_int32), ("h", ctypes.c_int32),
-                ("stroke", ctypes.c_int32),
+                ("stroke", ctypes.c_int32), ("radius", ctypes.c_int32),
                 ("color", ctypes.c_char_p), ("text", ctypes.c_char_p), ("text_len", ctypes.c_uint32),
                 ("tier", ctypes.c_char_p), ("points", ctypes.POINTER(ctypes.c_int32)),
                 ("point_ints", ctypes.c_uint32), ("bits", ctypes.POINTER(ctypes.c_uint8)),
@@ -143,6 +145,10 @@ class SceneLib:
                 if isinstance(e.get(name), int) and not isinstance(e.get(name), bool):
                     has |= bit
                     setattr(ce, name, _sat(e[name]))
+            if e.get("radius") is not None:       # 寫了就算數：型別不對（字串、浮點、布林）當成不合法的半徑，不當成沒寫
+                r = e["radius"]
+                has |= HAS_RADIUS
+                ce.radius = _sat(r) if isinstance(r, int) and not isinstance(r, bool) else -1
             ce.has = has
             ce.filled = 1 if e.get("filled") is True else 0
             if isinstance(e.get("color"), str):

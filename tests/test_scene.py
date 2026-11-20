@@ -272,5 +272,120 @@ class SceneTests(unittest.TestCase):
         self.assertTrue(all(v == 9 for v in fb))
 
 
+def px(fb, w, x, y):
+    return fb[y * w + x]
+
+
+def ref_rounded(w, h, r, filled):
+    """獨立於 C 的參考實作（和契約註解同一個定義）：圓心離邊 r、半徑 r-½ 的整數四分之一圓。回傳「該塗色」的 (x, y) 集合。"""
+    def inside(i, j, ww, hh, rr):
+        if rr == 0:
+            return True
+        ex = 2 * i + 1 - 2 * rr if i < rr else (2 * i + 1 - 2 * (ww - rr) if i >= ww - rr else 0)
+        ey = 2 * j + 1 - 2 * rr if j < rr else (2 * j + 1 - 2 * (hh - rr) if j >= hh - rr else 0)
+        return ex * ex + ey * ey <= (2 * rr - 1) ** 2 if ex and ey else True
+    out = set()
+    for j in range(h):
+        for i in range(w):
+            if not inside(i, j, w, h, r):
+                continue
+            if not filled and 1 <= i <= w - 2 and 1 <= j <= h - 2 and inside(i - 1, j - 1, w - 2, h - 2, max(r - 1, 0)):
+                continue
+            out.add((i, j))
+    return out
+
+
+class RectRadiusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.L = lib()
+
+    def render(self, *els, spec=SPEC4):
+        r, fb = self.L.render(spec, scene(*els))
+        self.assertTrue(r.ok, r.message)
+        return fb
+
+    def test_rect_radius_corners_are_background(self):
+        fb = self.render(dict(rect(10, 20, 32, 20, "black", True), radius=4))
+        W = SPEC4["width"]
+        for (x, y) in ((0, 0), (31, 0), (0, 19), (31, 19)):
+            self.assertEqual(px(fb, W, 10 + x, 20 + y), 0, (x, y))      # 四角是背景（white＝索引 0）
+        self.assertEqual(px(fb, W, 10 + 4, 20 + 4), 1)                  # 圓弧之後就是填色
+        self.assertEqual(px(fb, W, 10 + 16, 20 + 10), 1)                # 中心
+        self.assertEqual(px(fb, W, 10 + 4, 20), 1)                      # 頂邊從 x=r 開始是滿的
+        self.assertEqual(px(fb, W, 10, 20 + 4), 1)                      # 左邊從 y=r 開始是滿的
+
+    def test_radius_pixels_match_the_reference_for_every_size_and_radius(self):
+        W = SPEC4["width"]
+        for filled in (True, False):
+            for w, h in ((32, 20), (20, 20), (9, 17), (16, 16), (3, 3), (2, 8)):
+                for r in range(0, min(8, min(w, h) // 2) + 1):
+                    fb = self.render(dict(rect(5, 7, w, h, "black", filled), radius=r))
+                    got = {(x - 5, y - 7) for y in range(200) for x in range(200) if px(fb, W, x, y) == 1}
+                    self.assertEqual(got, ref_rounded(w, h, r, filled), (filled, w, h, r))
+
+    def test_radius_applies_to_outline_too(self):
+        fb = self.render(dict(rect(0, 0, 32, 20, "black", False), radius=4))
+        W = SPEC4["width"]
+        self.assertEqual(px(fb, W, 0, 0), 0)                            # 角被削掉
+        self.assertEqual(px(fb, W, 16, 0), 1)                           # 外框還在
+        self.assertEqual(px(fb, W, 16, 10), 0)                          # 空心
+        self.assertEqual(px(fb, W, 0, 10), 1)
+
+    def test_every_positive_radius_changes_the_corner_pixel(self):
+        W = SPEC4["width"]
+        for r in range(1, 9):
+            fb = self.render(dict(rect(0, 0, 20, 20, "black", True), radius=r))
+            self.assertEqual(px(fb, W, 0, 0), 0, r)
+
+    def test_without_radius_or_zero_the_rect_is_unchanged(self):
+        plain = self.render(rect(3, 3, 12, 9, "black", True), rect(30, 3, 12, 9, "red", False))
+        self.assertEqual(plain, self.render(dict(rect(3, 3, 12, 9, "black", True), radius=0),
+                                            dict(rect(30, 3, 12, 9, "red", False), radius=0)))
+        W = SPEC4["width"]
+        self.assertEqual(px(plain, W, 3, 3), 1)                         # 直角
+
+    def test_radius_too_large_rejected(self):
+        spec = SPEC4
+        sc = scene(rect(0, 0, 10, 10), dict(rect(0, 0, 20, 30), radius=11))
+        r = self.L.validate(spec, sc)
+        self.assertEqual((r.code, r.element), ("bad_radius", 1))        # 指出元素序號
+        rr, fb = self.L.render(spec, sc)
+        self.assertEqual(rr.code, "bad_radius")
+        self.assertIsNone(fb)
+
+    def test_radius_limits(self):
+        L = self.L
+        ok = lambda e: L.validate(SPEC4, scene(e)).code                 # noqa: E731
+        self.assertEqual(ok(dict(rect(0, 0, 20, 20), radius=8)), "ok")
+        self.assertEqual(ok(dict(rect(0, 0, 20, 20), radius=9)), "bad_radius")        # 超過上限 8
+        self.assertEqual(ok(dict(rect(0, 0, 20, 20), radius=-1)), "bad_radius")
+        self.assertEqual(ok(dict(rect(0, 0, 10, 40), radius=5)), "ok")                # = min(w,h)/2
+        self.assertEqual(ok(dict(rect(0, 0, 10, 40), radius=6)), "bad_radius")        # 超過一半
+        self.assertEqual(ok(dict(rect(0, 0, 11, 40), radius=5)), "ok")                # 整數除法
+        self.assertEqual(ok(dict(rect(0, 0, 11, 40), radius=6)), "bad_radius")
+        self.assertEqual(ok(dict(rect(0, 0, 1, 1), radius=0)), "ok")
+        self.assertEqual(ok(dict(rect(0, 0, 1, 1), radius=1)), "bad_radius")
+        for junk in ("4", 2.5, True, None):                                           # 型別不對＝拒絕，不當成沒寫
+            e = dict(rect(0, 0, 20, 20), radius=junk)
+            self.assertEqual(ok(e), "ok" if junk is None else "bad_radius", repr(junk))
+        self.assertEqual(ok(dict(rect(0, 0, 20, 20), radius=2 ** 40)), "bad_radius")  # 超出 int32 也是拒絕
+
+    def test_radius_is_ignored_on_other_kinds(self):
+        L = self.L
+        self.assertEqual(L.validate(SPEC4, scene(dict(text(0, 0, "A"), radius=99))).code, "ok")
+        self.assertEqual(L.validate(SPEC4, scene(dict(poly([1, 1, 5, 5]), radius=99))).code, "ok")
+
+    def test_radius_error_has_a_chinese_message(self):
+        r = self.L.validate(SPEC4, scene(dict(rect(0, 0, 20, 30), radius=11)))
+        self.assertIn("元素 #0", r.message)
+        self.assertIn("圓角", r.message)
+
+    def test_outline_mode_flags_the_bad_radius_element(self):
+        boxes = self.L.element_boxes(SPEC4, scene(rect(0, 0, 5, 5), dict(rect(0, 0, 20, 30), radius=11)))
+        self.assertEqual([b["code"] for b in boxes], ["ok", "bad_radius"])
+        self.L.render_outline(SPEC4, scene(dict(rect(2, 2, 20, 30, "black", True), radius=11)), 2)     # 畫得出輪廓、不當掉
+
+
 if __name__ == "__main__":
     unittest.main()
