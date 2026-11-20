@@ -1,14 +1,16 @@
 #pragma once
 // 兼容層（edgeweave 的 node_core ↔ Molt）：只做轉接，不寫邏輯。見 DESIGN.md「韌體分層」。
-//   ew_compat_init   ：app_main 最前面呼叫一次：開 Molt 的遠端 log 緩衝（掛 ESP_LOG）、報告 OTA 分區狀態。
-//   ew_compat_attach ：把 node_platform 的 ota_*／restart／log_tail 接到 Molt。板子層不碰 OTA。
+//   ew_compat_init   ：app_main 最前面呼叫一次：開 Molt 的遠端 log 緩衝（掛 ESP_LOG；放 RTC 記憶體，重開機和深睡不會清）、報告 OTA 分區狀態。
+//   ew_compat_attach ：把 node_platform 的 ota_*／restart／log_tail／boot_info 接到 Molt。板子層不碰 OTA。
 #include <cstddef>
 
 extern "C" {
 #include "node_core.h"
 }
 
-constexpr size_t kEwLogRingBytes = 8192;  // 遠端 log 緩衝大小（內部 RAM）；板子要改就傳別的值給 ew_compat_init
+// 遠端 log 緩衝大小。放在 RTC 慢速記憶體（ESP32-S3 共 8 KB），要和同一塊記憶體裡別的東西（lcd349 的 UsbNote 20 bytes）共用：
+// 4 KB 大約能留 40–60 行。改大要先確認 RTC 還放得下（連結失敗或 build 的 map 檔看得到用量）。
+constexpr size_t kEwLogRingBytes = 4096;
 
-void ew_compat_init(size_t log_ring_bytes = kEwLogRingBytes);
+void ew_compat_init();
 void ew_compat_attach(node_platform *plat);

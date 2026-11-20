@@ -5,13 +5,18 @@
 #include <cstddef>
 #include <cstdio>
 
+#include "esp_attr.h"
 #include "esp_system.h"
 #include "molt/ota_push.hpp"
 #include "molt/remote_log.hpp"
+#include "molt/reset_reason.hpp"
 
 namespace {
 
 ota::PushUpdate g_push;
+// 遠端 log 緩衝放 RTC 記憶體（RTC_NOINIT：重開機、當機、看門狗、深睡都不清；斷電才會丟），所以重開之後 weave device log
+// 還讀得到上一次開機的最後幾行。是否採用這塊記憶體（魔術字＋檢查碼）、開機分隔行都是 Molt 的事。
+RTC_NOINIT_ATTR remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
 
 int ota_begin(void *, uint32_t size) { return g_push.begin(size) == ESP_OK ? 0 : -1; }
 int ota_write(void *, uint32_t, const uint8_t *data, size_t len) { return g_push.write(data, len) == ESP_OK ? 0 : -1; }
@@ -19,6 +24,10 @@ int ota_finish(void *) { return g_push.finish() == ESP_OK ? 0 : -1; }
 void ota_abort(void *) { g_push.abort(); }
 void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
 void restart(void *) { esp_restart(); }
+void boot_info(void *, const char **reset, uint32_t *boot) {
+  *reset = reset_reason::name();
+  *boot = remote_log::boot_count();
+}
 
 void ota_info(void *, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected) {
   const ota::PushUpdate::Status s = ota::PushUpdate::status();
@@ -51,8 +60,8 @@ int log_tail(void *, int has_after, uint32_t after, uint32_t epoch, uint32_t max
 
 }  // namespace
 
-void ew_compat_init(size_t log_ring_bytes) {
-  remote_log::install(log_ring_bytes);
+void ew_compat_init() {
+  remote_log::install_persistent(g_log_store);
   ota::PushUpdate::report_boot();
 }
 
@@ -64,5 +73,6 @@ void ew_compat_attach(node_platform *plat) {
   plat->ota_info = ota_info;
   plat->ota_mark_valid = ota_mark_valid;
   plat->restart = restart;
+  plat->boot_info = boot_info;
   plat->log_tail = log_tail;
 }
