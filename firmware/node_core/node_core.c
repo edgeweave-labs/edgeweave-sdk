@@ -1298,6 +1298,17 @@ static int rpc_backlight_off(node *n, const rpc_req *q)
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
+static int rpc_backlight_wake(node *n, const rpc_req *q)
+{
+    if (n->plat.screen_wake == NULL) {
+        return reply_error(n, q->id, "no_backlight: this node cannot switch the screen on");
+    }
+    if (n->plat.screen_wake(n->plat.ctx) != 0) {
+        return reply_ok_flag(n, q->id, 0, "screen_failed: the board could not switch the screen on");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
 static int rpc_backlight_idle(node *n, const rpc_req *q)
 {
     ncbor_r r;
@@ -1386,6 +1397,7 @@ static int dispatch_rpc(node *n)
             if (strcmp(q.method, "set") == 0) { return rpc_backlight_set(n, &q, bl_cap); }
             if (strcmp(q.method, "get") == 0) { return rpc_backlight_get(n, &q); }
             if (strcmp(q.method, "off") == 0) { return rpc_backlight_off(n, &q); }
+            if (strcmp(q.method, "wake") == 0) { return rpc_backlight_wake(n, &q); }
             if (strcmp(q.method, "idle") == 0) { return rpc_backlight_idle(n, &q); }
         }
     }

@@ -124,6 +124,9 @@ typedef struct {
     int (*screen_off)(void *ctx);
     int (*screen_idle)(void *ctx, int seconds);
     int (*screen_poll)(void *ctx, int *on, int *why);
+    /* screen_wake（可為 NULL；宣告了 display.backlight 卻沒給，wake 回 no_backlight）：app 要螢幕亮（緊急通知），回 0 成功。
+     *   關著就點亮並留一則 why＝WEAVE_SCREENWHY_APP 的 state；已經亮著就什麼都不做（不發布、閒置計時不重數），也回 0。 */
+    int (*screen_wake)(void *ctx);
     /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。

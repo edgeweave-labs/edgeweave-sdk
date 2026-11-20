@@ -18,7 +18,7 @@ from sim.node import load_board  # noqa: E402
 # 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法
 FW_METHODS = {
     "display.scene": ["show", "snapshot"],
-    "display.backlight": ["set", "get", "off", "idle"],
+    "display.backlight": ["set", "get", "off", "idle", "wake"],
     "input.button": [],
     "input.touch": [],
     "sense.temperature": [],

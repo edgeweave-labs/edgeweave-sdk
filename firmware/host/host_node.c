@@ -313,6 +313,17 @@ static void screen_set(host_ctx *h, int on, int why)
 
 static int h_screen_off(void *ctx) { screen_set((host_ctx *)ctx, 0, WEAVE_SCREENWHY_OFF); return 0; }
 
+static int h_screen_wake(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    if (!h->screen_on) {
+        h->scr_active_ms = h_now(ctx);                /* 亮起算一次活動：閒置從現在重數 */
+        screen_set(h, 1, WEAVE_SCREENWHY_APP);
+    }
+    return 0;
+}
+
 static int h_screen_idle(void *ctx, int seconds) { ((host_ctx *)ctx)->scr_idle_s = seconds; return 0; }
 
 static int h_screen_poll(void *ctx, int *on, int *why)
@@ -764,7 +775,7 @@ int main(int argc, char **argv)
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
     plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
-    plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll;
+    plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll; plat.screen_wake = h_screen_wake;
     if (G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;

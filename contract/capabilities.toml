@@ -40,6 +40,9 @@
 #   - 新增 host.status（host 提供：CPU、記憶體、功耗、溫度、Hub 已上線多久）；
 #     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
 #   - host.actions 的動作目錄不改契約：重啟 Hub 只是設定檔裡多一個 confirm＝true 的動作（config/host-actions.local.toml 的 hub-restart）。
+# 三級通知（touch bar v2 的鈴鐺、橫幅、通知中心）：
+#   - display.backlight 加 wake 方法（app 要螢幕亮：緊急通知關屏時點亮）和 ScreenWhy 的 app：只是這個能力種類多了東西，沒宣告 display.backlight 的節點照舊，所以 contract_version 不變。
+#     方法不叫 on：app 端的能力物件已經有 :on(數據點, 函式)，同名的方法會被略過。
 
 contract_version = 0
 
@@ -66,8 +69,9 @@ Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁�
 ButtonEvent = ["down", "up", "click", "long"]
 TouchKind   = ["tap", "down", "move", "up"]
 WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
-# 螢幕為什麼亮或滅（display.backlight 的 state）：touch／button＝被碰（亮）；idle＝閒置到時（滅）；off＝app 叫它關（滅）；boot＝開機點亮（亮）。
-ScreenWhy   = ["touch", "button", "idle", "off", "boot"]
+# 螢幕為什麼亮或滅（display.backlight 的 state）：touch／button＝被碰（亮）；idle＝閒置到時（滅）；off＝app 叫它關（滅）；boot＝開機點亮（亮）；app＝app 叫它亮（亮）。
+# app＝app 叫它亮（display.backlight.wake；緊急通知）：不是人回來，app 不要因此回 HOME。
+ScreenWhy   = ["touch", "button", "idle", "off", "boot", "app"]
 # 晶片這次開機的原因（ESP 的 reset reason；名字由 Molt 的 reset_reason::name() 決定，tests/test_firmware_layers.py 核對兩邊一致）。
 # power_on＝斷電後重新上電；deep_sleep＝從深睡醒來；panic／int_wdt／task_wdt／other_wdt＝當機或看門狗重啟；brownout＝電壓掉太低。
 ResetReason = ["power_on", "external", "software", "panic", "int_wdt", "task_wdt", "other_wdt", "deep_sleep", "brownout",
@@ -171,6 +175,11 @@ permission = "control"
 
   [capability."display.backlight".methods.off]
   summary = "馬上關螢幕（背光電源關、面板 DISPOFF；畫面內容留著，app 照常 show）。亮度（level）不變。關著的時候下一次接觸只用來叫醒：整段接觸（down、move、up、tap）都不報給 app，螢幕亮起並發布 state（why＝touch）；關屏期間 show 照樣收、不會把螢幕點亮。已經是關著就什麼都不做、回 ok。"
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."display.backlight".methods.wake]
+  summary = "馬上把螢幕點亮（app 有緊急的事要讓人看到：關屏時的緊急通知）。亮度（level）不變；螢幕亮起並發布 state（why＝app）。已經亮著就什麼都不做、回 ok（不發布，閒置計時也不重數）。亮起之後的閒置計時照常從現在數起。"
   args   = {}
   result = { ok = "bool", error = "text?" }
 
