@@ -116,6 +116,14 @@ typedef struct {
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */
     int (*backlight_set)(void *ctx, int level);
     int (*backlight_get)(void *ctx);
+    /* display.backlight 的螢幕亮滅（可為 NULL＝這台不管亮滅；宣告了 display.backlight 卻沒給，off／idle 回 no_backlight）：
+     * screen_off：馬上關螢幕，回 0 成功（已經關著也回 0）。關著之後「下一次接觸只叫醒」（吃掉那次接觸、開螢幕）是平台的事。
+     * screen_idle：閒置 seconds 秒沒有接觸就自己關（0＝不自動關；範圍 node_core 已檢查 0 到 86400），回 0 成功；沒設過是 60 秒。
+     * screen_poll：有一則亮滅的變化還沒報過就回 1、填 on（0／1）與 why（WEAVE_SCREENWHY_*）並清掉它，否則回 0。
+     *   node_core 在連線中每一圈問一次並發布 state；沒有連線時發生的變化留在平台，連上後的第一圈補發最新的一則。 */
+    int (*screen_off)(void *ctx);
+    int (*screen_idle)(void *ctx, int seconds);
+    int (*screen_poll)(void *ctx, int *on, int *why);
     /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。

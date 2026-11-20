@@ -11,6 +11,7 @@
 #include "node_sha256.h"
 
 #define MAX_NEXT_WAKE_S (30u * 86400u)
+#define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（sim/node.py 同一個數字） */
 #define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（sim/node.py 同一組數字） */
 #define STATE_LEN 12u
 #define HEX "0123456789abcdef"
@@ -626,6 +627,24 @@ static int publish_touch(node *n, int kind, int32_t x, int32_t y)
     ncbor_w_text(&w, "y");
     ncbor_w_uint(&w, (uint64_t)y);
     return publish_data(n, "input.touch", "event", n->out, w.len);
+}
+
+/* display.backlight 的 state 數據點：螢幕亮或滅的那一刻 */
+static int publish_screen_state(node *n, int on, int why)
+{
+    static const char *const names[] = WEAVE_SCREENWHY_NAMES;
+    ncbor_w w;
+
+    if (why < 0 || why >= WEAVE_SCREENWHY__COUNT) {
+        return 0;
+    }
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "on");
+    ncbor_w_bool(&w, on != 0);
+    ncbor_w_text(&w, "why");
+    ncbor_w_text(&w, names[why]);
+    return publish_data(n, "display.backlight", "state", n->out, w.len);
 }
 
 static int publish_sensors(node *n)
@@ -1268,6 +1287,49 @@ static int rpc_backlight_set(node *n, const rpc_req *q, const node_cap_desc *cap
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
+static int rpc_backlight_off(node *n, const rpc_req *q)
+{
+    if (n->plat.screen_off == NULL) {
+        return reply_error(n, q->id, "no_backlight: this node cannot switch the screen off");
+    }
+    if (n->plat.screen_off(n->plat.ctx) != 0) {
+        return reply_ok_flag(n, q->id, 0, "screen_failed: the board could not switch the screen off");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_backlight_idle(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = -1;
+    char err[96];
+
+    if (n->plat.screen_idle == NULL) {
+        return reply_error(n, q->id, "no_backlight: this node has no idle screen-off timer");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "seconds")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: seconds"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (v < 0 || v > MAX_SCREEN_IDLE_S) {
+        snprintf(err, sizeof(err), "bad_seconds: seconds must be an integer from 0 to %d (got %lld)", MAX_SCREEN_IDLE_S, (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    if (n->plat.screen_idle(n->plat.ctx, (int)v) != 0) {
+        return reply_ok_flag(n, q->id, 0, "screen_failed: the board could not set the idle timer");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
 static int rpc_backlight_get(node *n, const rpc_req *q)
 {
     ncbor_w w;
@@ -1323,6 +1385,8 @@ static int dispatch_rpc(node *n)
         if (bl_cap != NULL && strcmp(q.cap, bl_cap->id) == 0) {
             if (strcmp(q.method, "set") == 0) { return rpc_backlight_set(n, &q, bl_cap); }
             if (strcmp(q.method, "get") == 0) { return rpc_backlight_get(n, &q); }
+            if (strcmp(q.method, "off") == 0) { return rpc_backlight_off(n, &q); }
+            if (strcmp(q.method, "idle") == 0) { return rpc_backlight_idle(n, &q); }
         }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {
@@ -1649,6 +1713,12 @@ static int node_cycle_once(node *n)
             int kind = 0, x = 0, y = 0;
             if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
                 (void)publish_touch(n, kind, x, y);
+            }
+        }
+        if (n->plat.screen_poll != NULL) {
+            int on = 0, why = 0;
+            if (n->plat.screen_poll(n->plat.ctx, &on, &why) != 0) {
+                (void)publish_screen_state(n, on, why);
             }
         }
         pr = pump(n, 50);

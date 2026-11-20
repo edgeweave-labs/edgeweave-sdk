@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "node_core.h"
+#include <weave_contract.h>
 #include <molt/logring.h>
 
 #include BOARD_HEADER
@@ -58,6 +59,10 @@ typedef struct {
     int ota_switched, ota_validated;
     uint32_t ota_expected;
     int backlight;              /* display.backlight 的現值；0＝還沒設過（冷開機是 100，深睡醒來沿用同一行程裡的值，像裝置上的 RTC 變數） */
+    /* display.backlight 的螢幕亮滅（模擬真機：關著時第一次接觸只叫醒、整段不報給 app；閒置計時；亮滅的 state 待發布） */
+    int screen_on, scr_idle_s, scr_swallow, scr_swallow_tap;
+    uint32_t scr_active_ms;
+    int scr_pending, scr_pend_on, scr_pend_why;
 } host_ctx;
 
 static host_ctx G;
@@ -297,6 +302,30 @@ static int h_backlight_get(void *ctx)
     return level != 0 ? level : 100;
 }
 
+static void screen_set(host_ctx *h, int on, int why)
+{
+    if (h->screen_on == on) { return; }
+    h->screen_on = on;
+    h->scr_pending = 1;                    /* 沒連線時發生的變化留著，連上後補發最新的一則 */
+    h->scr_pend_on = on;
+    h->scr_pend_why = why;
+}
+
+static int h_screen_off(void *ctx) { screen_set((host_ctx *)ctx, 0, WEAVE_SCREENWHY_OFF); return 0; }
+
+static int h_screen_idle(void *ctx, int seconds) { ((host_ctx *)ctx)->scr_idle_s = seconds; return 0; }
+
+static int h_screen_poll(void *ctx, int *on, int *why)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    if (!h->scr_pending) { return 0; }
+    h->scr_pending = 0;
+    *on = h->scr_pend_on;
+    *why = h->scr_pend_why;
+    return 1;
+}
+
 static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
 {
     host_ctx *h = (host_ctx *)ctx;
@@ -444,7 +473,7 @@ static int h_button(void *ctx)
     }
 }
 
-static int h_touch(void *ctx, int *kind, int *x, int *y)
+static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
 {
     host_ctx *h = (host_ctx *)ctx;
     char l[64];
@@ -476,6 +505,32 @@ static int h_touch(void *ctx, int *kind, int *x, int *y)
         }
         return 0;
     }
+}
+
+/* 觸控：閒置計時到了就關螢幕；螢幕關著時，下一次接觸（down 或單獨的 tap）只用來叫醒——整段（move、up、之後的 tap）都不報給 app
+ * （和真機韌體的 touch_swallow_contact 同一個規則）。 */
+static int h_touch(void *ctx, int *kind, int *x, int *y)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    uint32_t now = h_now(ctx);
+
+    if (h->screen_on && h->scr_idle_s != 0 && (uint32_t)(now - h->scr_active_ms) >= (uint32_t)h->scr_idle_s * 1000u) {
+        screen_set(h, 0, WEAVE_SCREENWHY_IDLE);
+    }
+    if (!h_touch_raw(ctx, kind, x, y)) { return 0; }
+    h->scr_active_ms = now;
+    if (h->scr_swallow) {
+        if (*kind == 4) { h->scr_swallow = 0; h->scr_swallow_tap = 1; }     /* 被吃掉的接觸的 up；真機上之後還會有它的 tap */
+        return 0;
+    }
+    if (h->scr_swallow_tap && *kind == 1) { h->scr_swallow_tap = 0; return 0; }
+    h->scr_swallow_tap = 0;
+    if (!h->screen_on && (*kind == 2 || *kind == 1)) {
+        screen_set(h, 1, WEAVE_SCREENWHY_TOUCH);
+        h->scr_swallow = *kind == 2;
+        return 0;
+    }
+    return 1;
 }
 
 /* ---- 有線待命與 OTA（測試用；真的寫入只寫 state-dir 裡的 ota.bin） */
@@ -636,6 +691,12 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     memset(&G, 0, sizeof(G));
     G.fd = -1;
+    G.screen_on = 1;                       /* 開機點亮（待發布 boot）；閒置 60 秒關 */
+    G.scr_idle_s = 60;
+    G.scr_pending = 1;
+    G.scr_pend_on = 1;
+    G.scr_pend_why = WEAVE_SCREENWHY_BOOT;
+    G.scr_active_ms = h_now(&G);
     G.host = "127.0.0.1";
     node_config_defaults(&cfg);
     cfg.board = &EDGEWEAVE_BOARD;
@@ -703,6 +764,7 @@ int main(int argc, char **argv)
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
     plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
+    plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll;
     if (G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
