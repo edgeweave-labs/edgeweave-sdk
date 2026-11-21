@@ -46,6 +46,7 @@ void node_config_defaults(node_config *c)
     c->max_hold_s = 600u;
     c->ota_idle_ms = 180000u;
     c->standby_checkin_s = 300u;
+    c->battery_idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
 }
 
 uint64_t node_id_for_name(const char *name)
@@ -174,6 +175,22 @@ static void fb_save(node *n)
     (void)n->plat.store_put(n->plat.ctx, "fb", tmp, sz);
 }
 
+/* 沒有存過畫面（或存的讀不回來）時，framebuffer 的空白色：自己發光的螢幕（LCD）開機清成黑，所以空白是 black；
+ * 反射式（電子紙）是紙的白，palette[0]。快照讀回的就是這份，要和面板上實際的一致。 */
+static uint8_t blank_index(const node_board *b)
+{
+    unsigned i;
+
+    if (b->emissive) {
+        for (i = 0; i < b->scene.palette_count; ++i) {
+            if (strcmp(b->scene.palette[i], "black") == 0) {
+                return (uint8_t)i;
+            }
+        }
+    }
+    return 0u;
+}
+
 static void fb_restore(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -182,7 +199,7 @@ static void fb_restore(node *n)
     size_t sz = packed_size(b);
     uint8_t *tmp = n->cur_payload;
 
-    memset(n->fb, 0, px);
+    memset(n->fb, blank_index(b), px);
     if (sz > sizeof(n->cur_payload) || n->plat.store_get(n->plat.ctx, "fb", tmp, sz) != (int)sz) {
         return;
     }
@@ -192,8 +209,11 @@ static void fb_restore(node *n)
     }
 }
 
-/* 離線標記：右上角一個 10×10 的實心方塊（有 red 用 red，否則用第二個顏色）。只畫在要交給面板的那一份，不存。 */
-static void draw_offline_marker(node *n, uint8_t *fb)
+/* 離線標記：右上角一個 10×10 的實心方塊（有 red 用 red，否則用第二個顏色）。只畫在要交給面板的這一次，不留：
+ * 畫之前把底下的像素存進 under（呼叫端交給面板之後用 undraw_offline_marker 還回去）。
+ * 以前是畫完再從存檔還原整張；沒有存檔的板子（LCD）還原出來是空白，離線時整個畫面被洗成白的（2026-11-21 真機）。 */
+#define MARKER_SIZE 10
+static void draw_offline_marker(node *n, uint8_t *fb, uint8_t *under)
 {
     const node_board *b = n->cfg.board;
     unsigned i, idx = 1;
@@ -204,10 +224,25 @@ static void draw_offline_marker(node *n, uint8_t *fb)
             idx = i;
         }
     }
-    for (y = 2; y < 12 && y < h; ++y) {
+    for (y = 2; y < 2 + MARKER_SIZE; ++y) {
         for (x = w - 12; x < w - 2; ++x) {
-            if (x >= 0) {
+            if (x >= 0 && y < h) {
+                under[(y - 2) * MARKER_SIZE + (x - (w - 12))] = fb[(size_t)y * (size_t)w + (size_t)x];
                 fb[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)idx;
+            }
+        }
+    }
+}
+
+static void undraw_offline_marker(node *n, uint8_t *fb, const uint8_t *under)
+{
+    const node_board *b = n->cfg.board;
+    int x, y, w = b->scene.width, h = b->scene.height;
+
+    for (y = 2; y < 2 + MARKER_SIZE; ++y) {
+        for (x = w - 12; x < w - 2; ++x) {
+            if (x >= 0 && y < h) {
+                fb[(size_t)y * (size_t)w + (size_t)x] = under[(y - 2) * MARKER_SIZE + (x - (w - 12))];
             }
         }
     }
@@ -1471,10 +1506,12 @@ static void present(node *n, int with_marker)
     const node_board *b = n->cfg.board;
 
     if (with_marker) {
-        /* 標記只畫在交給面板的這一次；存下來的畫面是乾淨的，刷新完再從它還原 */
-        draw_offline_marker(n, n->fb);
+        /* 標記只畫在交給面板的這一次；底下的像素先存起來，刷新完還回去，framebuffer 還是乾淨的 */
+        uint8_t under[MARKER_SIZE * MARKER_SIZE];
+
+        draw_offline_marker(n, n->fb, under);
         (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
-        fb_restore(n);
+        undraw_offline_marker(n, n->fb, under);
     } else {
         (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
     }
@@ -1559,6 +1596,23 @@ static int holding(node *n)
     return n->hold_until != 0u && (int32_t)(n->hold_until - now(n)) > 0;
 }
 
+/* 螢幕亮著就不收尾這一輪（cfg.battery_mode，owner 裁示 R10）：連線與 app 一直開著（觸控、畫面、RPC 照常流動），不深睡；
+ * 螢幕一滅（閒置到時或 off）才收尾，之後照常睡。和供電來源無關：USB 的 SOF 會因主機自動 suspend 而時有時無，
+ * 「有沒有 USB」不能決定螢幕亮著時睡不睡（2026-11-21 真機：插著 USB 也每輪重連、畫面不動）。
+ * 電池與 USB 的差別只剩閒置永不（0）在電池上封頂（node_idle_effective_s）。 */
+static int screen_hold_active(const node *n)
+{
+    return n->cfg.battery_mode && n->cfg.deep && !n->cfg.awake_forever && n->plat.screen_is_on != NULL &&
+           n->plat.screen_is_on(n->plat.ctx);
+}
+
+/* 收尾的等待（答覆之後的 linger、沒人理的 wait）從這個時間起算：螢幕剛滅的那一刻比答覆或醒來的時間新就以它為準，
+ * 讓 app 在螢幕滅了之後還有一段時間回最後的 hint／畫面。 */
+static uint32_t round_ref(const node *n, uint32_t base)
+{
+    return (n->hold_t != 0u && (int32_t)(n->hold_t - base) > 0) ? n->hold_t : base;
+}
+
 static int link_finished(const node *n) { return n->finished; }
 
 /* 把還在途中的 ACK 收完，關掉我們這個方向並等 Hub 也關（最多各 1 秒），然後放掉 TCP。 */
@@ -1623,7 +1677,7 @@ static int node_cycle_once(node *n)
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->hold_until = 0u; n->hint_set = 0;
     ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
-    n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0;
+    n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0; n->hold_t = 0u;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
     if (n->checkin_pending) {
@@ -1632,7 +1686,10 @@ static int node_cycle_once(node *n)
     }
     n->result.wake_reason = reason;
     state_load(n);
-    fb_restore(n);
+    if (!n->fb_live) {
+        fb_restore(n);                       /* 新開機：從存檔還原（沒存檔就是空白色）；同一次開機的下一輪沿用 RAM 裡的，它就是面板上的畫面 */
+        n->fb_live = 1;
+    }
     if (n->plat.random(n->plat.ctx, rnd, sizeof(rnd)) != 0) {
         return -1;
     }
@@ -1678,10 +1735,16 @@ static int node_cycle_once(node *n)
     /* ---- 等 app：show 或 hint 到了就答覆、睡；awake_forever 則一直服務到連線結束 */
     for (;;) {
         uint32_t t;
+        int hold;
         int pr, b;
 
         if (n->deliver_ready && handle_deliver(n) != 0) {
             break;
+        }
+        hold = screen_hold_active(n);
+        if (hold && n->fb_dirty) {
+            present(n, 0);                       /* 連線一直開著：app 的畫面立刻上屏，不等收尾（收尾之後螢幕早就滅了） */
+            n->fb_dirty = 0;
         }
         /* 時間一定要在 handle_deliver 之後才讀：begin 會把 ota_last 設成「現在」，若 t 是更早讀的，
          * (t - ota_last) 在無號數下會繞成超大值，馬上被當成 OTA 閒置逾時而丟掉（2026-11-17 真機 begin 後 2ms
@@ -1708,9 +1771,11 @@ static int node_cycle_once(node *n)
                         n->answer_t = t != 0u ? t : 1u;
                     }
                 }
-            } else if (n->answered && (t - n->answer_t) >= n->cfg.linger_ms) {
+            } else if (hold) {
+                n->hold_t = t != 0u ? t : 1u;    /* 螢幕亮著：不收尾，等它滅 */
+            } else if (n->answered && (t - round_ref(n, n->answer_t)) >= n->cfg.linger_ms) {
                 break;
-            } else if (!n->answered && (t - n->t_wake) >= n->cfg.wait_ms) {
+            } else if (!n->answered && (t - round_ref(n, n->t_wake)) >= n->cfg.wait_ms) {
                 break;
             }
         }
@@ -1837,7 +1902,30 @@ sleep_now:
         }
         logf_(n, "wired standby: usb gone, deep sleeping");
     }
+    /* 螢幕待命：這一輪結束了（連線中途斷了、連不上），但螢幕還亮著——使用者正看著，不能就這樣深睡把螢幕關掉（USB 的 SOF 掉了也一樣）。
+     * 留在這裡等：觸控、按鈕、新的 BLE link 叫醒就再跑一輪；定時 check-in 到了也自己再跑一輪（重連；失敗照退避，不緊密迴圈）；
+     * 螢幕滅了（閒置到時，平台在 wired_wait 裡顧）才睡。 */
+    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_wait != NULL && screen_hold_active(n)) {
+        const uint32_t standby_start = now(n);
+        const uint32_t due_s = standby_due_s(n);
+
+        logf_(n, "screen standby: on battery with the screen on, not deep sleeping");
+        while (screen_hold_active(n)) {
+            if (n->plat.wired_wait(n->plat.ctx, 250) == 1) {
+                n->wired_again = 1;
+                return 0;
+            }
+            if (due_s != 0u && (uint64_t)(uint32_t)(now(n) - standby_start) >= (uint64_t)due_s * 1000u) {
+                logf_(n, "screen standby: check-in due after %lu s", (unsigned long)due_s);
+                n->wired_again = 1;
+                n->checkin_pending = 1;
+                return 0;
+            }
+        }
+        logf_(n, "screen standby: screen is off, deep sleeping");
+    }
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
+    n->fb_live = 0;                          /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原 */
     return 0;
 }
 

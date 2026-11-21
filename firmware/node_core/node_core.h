@@ -25,6 +25,16 @@ extern "C" {
 
 /* 醒來的原因（和契約的 WakeReason 同順序：first_boot、timer、button、other） */
 enum { NODE_WAKE_FIRST_BOOT = 0, NODE_WAKE_TIMER = 1, NODE_WAKE_BUTTON = 2, NODE_WAKE_OTHER = 3 };
+/* 電池模式（owner 裁示 R10）：螢幕亮著就不收尾這一輪、不深睡，連線一直開著（供電來源不影響：USB 與電池一樣），
+ * 直到螢幕滅（閒置到時或 off）；閒置設成永不（0）時，只有靠電池（wired_present 回 0）才封頂在這個秒數，忘了關的螢幕不會把電池耗光。 */
+#define NODE_BATTERY_IDLE_CAP_S 300u
+/* display.backlight.idle 實際用的秒數：req_s 是 app 設的值（0＝永不）；on_battery 為真且 cap_s 不為 0 時，0 換成 cap_s，其他照舊。
+ * 純函式，平台層（韌體、主機版）的閒置計時都用它，封頂規則只有這一處。 */
+static inline uint32_t node_idle_effective_s(uint32_t req_s, int on_battery, uint32_t cap_s)
+{
+    return (req_s == 0u && on_battery && cap_s != 0u) ? cap_s : req_s;
+}
+
 /* 感測器種類（BATTERY_MV 是同一個電池能力的原始毫伏數給校準用） */
 enum { NODE_SENSOR_TEMP = 0, NODE_SENSOR_HUMIDITY = 1, NODE_SENSOR_BATTERY = 2, NODE_SENSOR_BATTERY_MV = 3 };
 
@@ -46,6 +56,7 @@ typedef struct {
     unsigned ncaps;
     weave_spec scene;                 /* display.scene 的規格（渲染用） */
     const char *screen_cap_id;
+    int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */
@@ -127,6 +138,9 @@ typedef struct {
     /* screen_wake（可為 NULL；宣告了 display.backlight 卻沒給，wake 回 no_backlight）：app 要螢幕亮（緊急通知），回 0 成功。
      *   關著就點亮並留一則 why＝WEAVE_SCREENWHY_APP 的 state；已經亮著就什麼都不做（不發布、閒置計時不重數），也回 0。 */
     int (*screen_wake)(void *ctx);
+    /* screen_is_on（可為 NULL）：螢幕現在亮不亮（1／0）。電池模式（cfg.battery_mode）用它決定這一輪要不要繼續開著：
+     *   螢幕亮著＝不收尾、不深睡；螢幕一滅就照常收尾。沒給就不會有電池模式的「亮著不睡」。 */
+    int (*screen_is_on)(void *ctx);
     /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。
@@ -153,6 +167,9 @@ typedef struct {
     uint32_t max_hold_s;              /* hold 的上限（預設 600） */
     const char *fw_version;           /* 目前韌體版本（sys.firmware.status 回報；NULL＝"unknown"） */
     uint32_t ota_idle_ms;             /* OTA 進行中多久沒收到下一塊就放棄（預設 180000） */
+    int battery_mode;                 /* 1＝電池模式（R10）：螢幕亮著（screen_is_on）時這一輪不收尾、不深睡（不論有沒有 USB），
+                                       * 連線與 app 一直開著，螢幕滅了（閒置或 off）才收尾並照常睡；平台沒給 screen_is_on 就不生效。預設 0，由板子打開 */
+    uint32_t battery_idle_cap_s;      /* 電池上 display.backlight.idle＝0（永不）封頂的秒數（node_idle_effective_s）；0＝不封頂（預設 NODE_BATTERY_IDLE_CAP_S） */
     uint32_t standby_checkin_s;       /* 有線待命時最久多久自己再跑一輪 check-in（預設 300；0＝不跑）。
                                        * 和深睡共用「下次醒來」的時間（result.sleep_seconds：hint／上次間隔／失敗退避），
                                        * 只是待命時被它封頂，免得 Hub 公告的 OTA 和新畫面等到有人碰才送進來。不低於 min_sleep_s */
@@ -239,6 +256,8 @@ struct node {
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, wired_again;
+    int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
+    uint32_t hold_t;                  /* 電池模式：最近一次還看到「螢幕亮著、不該收尾」的時間（0＝沒有）；收尾的等待從它起算 */
     int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
     uint32_t ota_size, ota_received, ota_last, ota_progress;
     node_sha256 ota_sha;

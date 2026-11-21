@@ -74,7 +74,8 @@ def generate(board_ref):
     out.append("    EDGEWEAVE_CAPS, %d," % len(descs))
     out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d}," % (
         sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"], sp["max_mask_bytes"]))
-    out.append("    %s" % cstr(sid))
+    out.append("    %s," % cstr(sid))
+    out.append("    %d" % (1 if sp.get("emissive") else 0))
     out.append("};")
     out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
     scan = b.get("i2c_scan", [])

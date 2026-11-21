@@ -63,6 +63,14 @@ typedef struct {
     int screen_on, scr_idle_s, scr_swallow, scr_swallow_tap;
     uint32_t scr_active_ms;
     int scr_pending, scr_pend_on, scr_pend_why;
+    /* 電池模式（--battery-mode，對應真機 cfg.battery_mode）：螢幕亮著就不收尾、不深睡（有沒有 --usb 都一樣）；沒有 --usb ＝ 靠電池，idle＝0 才封頂；
+     * 深睡醒來照真機的規則決定螢幕（timer 不亮、touch／button 亮、first_boot 亮）。測試用 stdin 的 touch／press 行在一輪進行中碰它。 */
+    int battery_mode;
+    uint32_t idle_cap_s;        /* --battery-idle-cap S：測試把 300 秒縮短；預設 NODE_BATTERY_IDLE_CAP_S */
+    int sim_boot;               /* --sim-boot：模擬真機的 reset／boot 回報（深睡醒來＝deep_sleep、boot 每次醒來加一、冷開機歸 1） */
+    uint32_t boot_n;
+    const char *reset_sim;
+    int no_fb_store;            /* --no-fb-store：像 lcd349 那樣不存畫面（"fb" 的 get／put 一律失敗）；沒存檔時 node_core 靠 RAM 裡的畫面（fb_live） */
 } host_ctx;
 
 static host_ctx G;
@@ -201,6 +209,10 @@ static int h_present(void *ctx, const uint8_t *fb, int w, int hgt)
 
     (void)fb; (void)w; (void)hgt;
     h->presents++;
+    if (h->battery_mode) {                  /* 連線一直開著時畫面要立刻上屏：測試看這一行 */
+        printf("{\"event\":\"present\",\"n\":%d}\n", h->presents);
+        fflush(stdout);
+    }
     return 0;
 }
 
@@ -221,6 +233,9 @@ static int h_get(void *ctx, const char *key, void *buf, size_t cap)
     char path[512];
     unsigned i;
 
+    if (h->no_fb_store && strcmp(key, "fb") == 0) {
+        return -1;
+    }
     if (h->state_dir == NULL) {
         for (i = 0; i < 4; ++i) {
             if (MEM[i].len > 0 && strcmp(MEM[i].key, key) == 0) {
@@ -253,6 +268,9 @@ static int h_put(void *ctx, const char *key, const void *buf, size_t len)
     char path[512];
     unsigned i;
 
+    if (h->no_fb_store && strcmp(key, "fb") == 0) {
+        return -1;
+    }
     if (h->state_dir == NULL) {
         for (i = 0; i < 4; ++i) {
             if (MEM[i].len == 0 || strcmp(MEM[i].key, key) == 0) {
@@ -324,7 +342,36 @@ static int h_screen_wake(void *ctx)
     return 0;
 }
 
-static int h_screen_idle(void *ctx, int seconds) { ((host_ctx *)ctx)->scr_idle_s = seconds; return 0; }
+static int on_battery(const host_ctx *h) { return h->battery_mode && !h->usb; }
+
+static uint32_t idle_effective_s(const host_ctx *h)
+{
+    return node_idle_effective_s((uint32_t)h->scr_idle_s, on_battery(h), h->idle_cap_s);
+}
+
+static int h_screen_idle(void *ctx, int seconds)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    h->scr_idle_s = seconds;
+    if (h->battery_mode) {                  /* 測試要看得到「app 要的」和「實際用的」差多少（永不在電池上被封頂） */
+        printf("{\"event\":\"idle\",\"requested\":%d,\"effective\":%u}\n", seconds, (unsigned)idle_effective_s(h));
+        fflush(stdout);
+    }
+    return 0;
+}
+
+static int h_screen_is_on(void *ctx) { return ((host_ctx *)ctx)->screen_on; }
+
+/* 閒置計時：有效秒數到了就關螢幕。一輪進行中（h_touch）與螢幕待命中（h_wired_wait）都要顧。 */
+static void idle_check(host_ctx *h, uint32_t now)
+{
+    uint32_t eff = idle_effective_s(h);
+
+    if (h->screen_on && eff != 0u && (uint32_t)(now - h->scr_active_ms) >= eff * 1000u) {
+        screen_set(h, 0, WEAVE_SCREENWHY_IDLE);
+    }
+}
 
 static int h_screen_poll(void *ctx, int *on, int *why)
 {
@@ -341,8 +388,20 @@ static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
 {
     host_ctx *h = (host_ctx *)ctx;
 
-    *reset = h->reset;
-    *boot = h->boot;
+    *reset = h->sim_boot ? h->reset_sim : h->reset;
+    *boot = h->sim_boot ? h->boot_n : h->boot;
+}
+
+/* --sim-boot：一次（再次）開機。first_boot＝冷開機（power_on、boot 歸 1）；其餘是深睡醒來（deep_sleep）或軟重開（other＝software），boot 加一。 */
+static void boot_sim(host_ctx *h, const char *wake_name)
+{
+    if (strcmp(wake_name, "first_boot") == 0) {
+        h->reset_sim = "power_on";
+        h->boot_n = 1u;
+    } else {
+        h->reset_sim = strcmp(wake_name, "other") == 0 ? "software" : "deep_sleep";
+        h->boot_n += 1u;
+    }
 }
 
 static void h_log(void *ctx, const char *line)
@@ -450,13 +509,16 @@ static int h_button(void *ctx)
     char l[64];
     int r;
 
-    if (h->deep) {
-        return 0;
+    if (h->deep && !h->battery_mode) {
+        return 0;                            /* deep 模式的 stdin 是給「wake」指令的；電池模式要在一輪進行中收 touch／press 行 */
     }
     if (h->pend_button) {
         int code = h->pend_button;
         h->pend_button = 0;
         return code;
+    }
+    if (h->pend_touch) {
+        return 0;                            /* 上一個 touch 還沒被 h_touch_raw 取走：先不讀（暫存只有一格） */
     }
     for (;;) {
         int code, kind, x, y;
@@ -478,7 +540,7 @@ static int h_button(void *ctx)
             h->pend_kind = kind;
             h->pend_x = x;
             h->pend_y = y;
-            continue;
+            return 0;                        /* 一次只收一行：後面的 touch 行留給下一圈（暫存只有一格，連續收會蓋掉前一個） */
         }
         return 0;
     }
@@ -490,8 +552,8 @@ static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
     char l[64];
     int r;
 
-    if (h->deep) {
-        return 0;
+    if (h->deep && !h->battery_mode) {
+        return 0;                            /* deep 模式的 stdin 是給「wake」指令的；電池模式要在一輪進行中收 touch／press 行 */
     }
     if (h->pend_touch) {
         h->pend_touch = 0;
@@ -525,9 +587,7 @@ static int h_touch(void *ctx, int *kind, int *x, int *y)
     host_ctx *h = (host_ctx *)ctx;
     uint32_t now = h_now(ctx);
 
-    if (h->screen_on && h->scr_idle_s != 0 && (uint32_t)(now - h->scr_active_ms) >= (uint32_t)h->scr_idle_s * 1000u) {
-        screen_set(h, 0, WEAVE_SCREENWHY_IDLE);
-    }
+    idle_check(h, now);
     if (!h_touch_raw(ctx, kind, x, y)) { return 0; }
     h->scr_active_ms = now;
     if (h->scr_swallow) {
@@ -567,11 +627,26 @@ static int h_wired_wait(void *ctx, int timeout_ms)
     }
     for (;;) {
         char l[64];
-        int r = read_line(h, l, sizeof(l), 0);
+        int r;
+
+        idle_check(h, h_now(ctx));                 /* 螢幕待命中也要顧閒置關屏（真機在 p_wired_wait 裡顧） */
+        r = read_line(h, l, sizeof(l), 0);
         if (r == 1) {
+            int kind, x, y, code;
+
             if (strcmp(l, "usbwake") == 0) { h->standby_announced = 0; return 1; }
             if (strcmp(l, "usbout") == 0) { h->usb = 0; h->standby_announced = 0; return -1; }
             if (strcmp(l, "quit") == 0) { exit(0); }
+            if (h->battery_mode && strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, &kind, &x, &y)) {
+                h->pend_touch = 1; h->pend_kind = kind; h->pend_x = x; h->pend_y = y;
+                h->standby_announced = 0;
+                return 1;                          /* 螢幕待命中碰一下：叫醒再跑一輪（觸控本身留給那一輪） */
+            }
+            if (h->battery_mode && strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+                h->pend_button = code;
+                h->standby_announced = 0;
+                return 1;
+            }
         }
         if (r < 0) { return -1; }
         if ((int)(h_now(ctx) - start) >= timeout_ms) { return 0; }
@@ -655,6 +730,11 @@ static void h_sleep(void *ctx, uint32_t seconds)
     if (!h->deep) {
         return;                              /* awake 模式沒有「睡」：失敗就直接結束 */
     }
+    if (h->battery_mode) {
+        h->screen_on = 0;                    /* 深睡前關螢幕；亮滅的待發布 state 在 RAM 裡，睡一覺就沒了（真機同） */
+        h->scr_pending = 0;
+        h->scr_swallow = h->scr_swallow_tap = 0;
+    }
     printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
            "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\"}\n",
            r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
@@ -667,7 +747,27 @@ static void h_sleep(void *ctx, uint32_t seconds)
             exit(0);
         }
         if (strncmp(l, "wake ", 5) == 0) {
-            h->wake = wake_from_name(l + 5);
+            const char *name = l + 5;
+
+            h->wake = wake_from_name(name);
+            /* touch：觸控喚醒的醒來原因記 other（不是按鍵，契約 WakeReason 沒有 touch；wake_from_name 對不認得的名字就是 other） */
+            if (h->sim_boot) { boot_sim(h, name); }
+            if (h->battery_mode) {
+                /* 醒來的螢幕（真機 boot_wake.h）：timer 不亮（只留一則 off/idle 的 state 讓 app 知道），touch／button／冷開機亮；
+                 * 叫醒的那次接觸整段吃掉（之後測試送的 touch 行就是它）。 */
+                h->scr_active_ms = h_now(ctx);
+                h->scr_swallow = h->scr_swallow_tap = 0;
+                if (strcmp(name, "timer") == 0) {
+                    h->screen_on = 0;
+                    h->scr_pending = 1; h->scr_pend_on = 0; h->scr_pend_why = WEAVE_SCREENWHY_IDLE;
+                } else {
+                    h->screen_on = 1;
+                    h->scr_pending = 1; h->scr_pend_on = 1;
+                    h->scr_pend_why = strcmp(name, "touch") == 0 ? WEAVE_SCREENWHY_TOUCH
+                                    : strcmp(name, "button") == 0 ? WEAVE_SCREENWHY_BUTTON : WEAVE_SCREENWHY_BOOT;
+                    h->scr_swallow = strcmp(name, "touch") == 0;
+                }
+            }
             return;
         }
     }
@@ -687,7 +787,8 @@ static void usage(const char *a0)
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
-            "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n", a0);
+            "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
+            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -704,6 +805,7 @@ int main(int argc, char **argv)
     G.fd = -1;
     G.screen_on = 1;                       /* 開機點亮（待發布 boot）；閒置 60 秒關 */
     G.scr_idle_s = 60;
+    G.idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
     G.scr_pending = 1;
     G.scr_pend_on = 1;
     G.scr_pend_why = WEAVE_SCREENWHY_BOOT;
@@ -719,6 +821,9 @@ int main(int argc, char **argv)
         if (strcmp(a, "--deep") == 0) { G.deep = 1; }
         else if (strcmp(a, "--verbose") == 0) { G.verbose = 1; }
         else if (strcmp(a, "--usb") == 0) { G.usb = 1; }
+        else if (strcmp(a, "--battery-mode") == 0) { G.battery_mode = 1; }
+        else if (strcmp(a, "--sim-boot") == 0) { G.sim_boot = 1; }
+        else if (strcmp(a, "--no-fb-store") == 0) { G.no_fb_store = 1; }
         else if (strcmp(a, "--fw-version") == 0 && v != NULL) { cfg.fw_version = v; ++i; }
         else if (v == NULL) { usage(argv[0]); return 2; }
         else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }
@@ -746,6 +851,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--battery-idle-cap") == 0) { G.idle_cap_s = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--min-sleep") == 0) { cfg.min_sleep_s = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--backoff-base") == 0) { cfg.backoff_base_s = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--backoff-max") == 0) { cfg.backoff_max_s = (uint32_t)atoi(v); ++i; }
@@ -760,6 +866,8 @@ int main(int argc, char **argv)
     cfg.name = name;
     cfg.deep = G.deep;
     cfg.awake_forever = !G.deep;
+    cfg.battery_mode = G.battery_mode;
+    cfg.battery_idle_cap_s = G.idle_cap_s;
     if (key_len != 0u) {
         cfg.key = key;
         cfg.key_len = key_len;
@@ -776,7 +884,9 @@ int main(int argc, char **argv)
     plat.restart = h_restart;
     plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
     plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll; plat.screen_wake = h_screen_wake;
-    if (G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
+    plat.screen_is_on = h_screen_is_on;
+    if (G.sim_boot) { boot_sim(&G, G.wake == NODE_WAKE_FIRST_BOOT ? "first_boot" : G.wake == NODE_WAKE_TIMER ? "timer" : "other"); }
+    if (G.sim_boot || G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
     }
