@@ -85,6 +85,52 @@ function weave.every(period, fn)
   end, "every")
 end
 
+-- ---------------------------------------------------------------- 持久化（weave.store）
+
+-- app 自己的小設定，Hub 重啟之後還在：Hub 端每個 app 一個 JSON 檔（見 hub/apphost.py）。get 讀的是啟動時 Hub 送來的快取，不等 Hub；
+-- set 先改快取再通知 Hub 寫檔（寫失敗只進 trace，app 這一輪照用新值）。值只能是 布林、數字、字串，或這些組成的表（深度最多 6、整份檔最大 256 KB）；
+-- set(key, nil) 是刪掉。拿到的表是複本，改它不會動到存的東西。沒有 Hub 的存放處（沙箱、測試）時，值只活到 app 結束。
+local STORE_MAX_DEPTH = 6
+local store_data = {}
+
+local function store_check(v, depth)
+  local t = type(v)
+  if t == "boolean" or t == "string" then return true end
+  if t == "number" then return v == v and v ~= math.huge and v ~= -math.huge end
+  if t ~= "table" then return false end
+  if depth > STORE_MAX_DEPTH then return false end
+  for k, x in pairs(v) do
+    if type(k) ~= "string" and math.type(k) ~= "integer" then return false end
+    if not store_check(x, depth + 1) then return false end
+  end
+  return true
+end
+
+local function store_copy(v)
+  if type(v) ~= "table" then return v end
+  local out = {}
+  for k, x in pairs(v) do out[k] = store_copy(x) end
+  return out
+end
+
+weave.store = {}
+
+function weave.store.get(key)
+  if type(key) ~= "string" then error("weave.store.get 的 key 要是字串", 2) end
+  return store_copy(store_data[key])
+end
+
+function weave.store.set(key, value)
+  if type(key) ~= "string" or #key == 0 or #key > 64 or key:find("[^%w_.:-]") then
+    error("weave.store.set 的 key 要是 1 到 64 個英數字或 _ . : -", 2)
+  end
+  if value ~= nil and not store_check(value, 1) then
+    error("weave.store.set 的值只能是布林、數字、字串或它們組成的表（深度最多 " .. STORE_MAX_DEPTH .. "）", 2)
+  end
+  store_data[key] = store_copy(value)
+  P.send({ op = "store_set", key = key, value = value })
+end
+
 local function call(cap, method, argnames, ...)
   if not co_isyieldable() then error("方法只能在主程式或回呼裡呼叫", 3) end
   if not cap.online then
@@ -160,6 +206,7 @@ function weave._on_message(msg)
     weave.metrics = msg.metrics or {}
     weave.settings = msg.settings or {}
     weave.app_id = msg.app
+    for k, v in pairs(msg.store or {}) do store_data[k] = v end
     for name, n in pairs(msg.needs or {}) do
       needs["\0" .. name] = true
       local built = {}

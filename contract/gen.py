@@ -159,6 +159,8 @@ weave.every(60, fn)                            -- 每 60 秒呼叫一次
 weave.log("...")                               -- 寫進 trace
 weave.now()                                    -- 單調時鐘（秒），只拿來算「過了多久」；沒有日期時間（沙箱沒有 os.time），要的話向提供者要（例如 usage.ai 的 now）
 weave.settings.interval_minutes                -- app.toml 的設定
+weave.store.set("key", value)                  -- app 自己的小設定，Hub 重啟之後還在（布林、數字、字串或它們組成的表；nil＝刪掉；整份最大 256 KB）
+local v = weave.store.get("key")               -- 沒存過或檔案壞了＝nil（呼叫端自己給預設值）
 -- 每個能力物件有 .node（節點名稱）、.kind、.spec
 ```
 
