@@ -601,6 +601,14 @@ static int h_touch(void *ctx, int *kind, int *x, int *y)
         h->scr_swallow = *kind == 2;
         return 0;
     }
+    /* 校準：stdin 的 touch 行是「手指真的在螢幕哪裡」；真機的 poll_touch 給晶片的原始座標，node_core 再套校準才發布。
+     * 這裡用板子的預設轉換（touch_cal.h，和 lcd349 韌體的預設一樣）反推原始座標，所以預設校準下 app 看到的座標就是 touch 行給的座標，
+     * 換了校準（calibration_set）就會偏掉，和真機一樣。座標是負的照舊不發布。 */
+    if (*x < 0 || *y < 0) { return 0; }
+    {
+        ew_tcal hw = ew_tcal_default();
+        ew_tcal_invert(&hw, *x, *y, (int)EDGEWEAVE_BOARD.scene.width, (int)EDGEWEAVE_BOARD.scene.height, x, y);
+    }
     return 1;
 }
 
@@ -868,6 +876,7 @@ int main(int argc, char **argv)
     cfg.awake_forever = !G.deep;
     cfg.battery_mode = G.battery_mode;
     cfg.battery_idle_cap_s = G.idle_cap_s;
+    cfg.touch_calibration = 1;       /* h_touch 給的是原始座標（見 h_touch）；板子沒有 input.touch 時三個方法根本不會被宣告 */
     if (key_len != 0u) {
         cfg.key = key;
         cfg.key_len = key_len;

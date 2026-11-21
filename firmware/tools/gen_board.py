@@ -20,7 +20,7 @@ FW_METHODS = {
     "display.scene": ["show", "snapshot"],
     "display.backlight": ["set", "get", "off", "idle", "wake"],
     "input.button": [],
-    "input.touch": [],
+    "input.touch": ["calibration_get", "calibration_set", "calibration_reset"],
     "sense.temperature": [],
     "sense.humidity": [],
     "sense.battery": [],

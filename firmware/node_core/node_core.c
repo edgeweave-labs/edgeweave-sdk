@@ -144,6 +144,20 @@ static void state_save(node *n)
     (void)n->plat.store_put(n->plat.ctx, "state", b, sizeof(b));
 }
 
+/* 觸控校準（store "tcal"）：沒存過、壞掉、或被 reset 清掉＝板子的預設。 */
+static void tcal_load(node *n)
+{
+    uint8_t b[EW_TCAL_STORE_LEN];
+    ew_tcal c;
+
+    n->tcal = ew_tcal_default();
+    n->tcal_stored = 0;
+    if (n->plat.store_get(n->plat.ctx, "tcal", b, sizeof(b)) == (int)EW_TCAL_STORE_LEN && ew_tcal_unpack(b, &c) == 0) {
+        n->tcal = c;
+        n->tcal_stored = 1;
+    }
+}
+
 static unsigned bpp_of(const node_board *b)
 {
     return b->scene.palette_count <= 2u ? 1u : (b->scene.palette_count <= 4u ? 2u : (b->scene.palette_count <= 16u ? 4u : 8u));
@@ -650,7 +664,16 @@ static int publish_touch(node *n, int kind, int32_t x, int32_t y)
     static const char *const names[] = {"", "tap", "down", "move", "up"};
     ncbor_w w;
 
-    if (kind < 1 || kind > 4 || x < 0 || y < 0) {
+    if (kind < 1 || kind > 4) {
+        return 0;
+    }
+    if (n->cfg.touch_calibration) {   /* poll_touch 給的是晶片的原始座標：套用校準（夾進螢幕範圍）才是螢幕座標 */
+        int sx = 0, sy = 0;
+        ew_tcal_apply(&n->tcal, (int)x, (int)y, (int)n->cfg.board->scene.width, (int)n->cfg.board->scene.height, &sx, &sy);
+        x = sx;
+        y = sy;
+    }
+    if (x < 0 || y < 0) {
         return 0;
     }
     ncbor_w_init(&w, n->out, sizeof(n->out));
@@ -1390,6 +1413,83 @@ static int rpc_backlight_get(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ input.touch（觸控校準） */
+
+static int rpc_calibration_get(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+
+    if (!n->cfg.touch_calibration) {
+        return reply_error(n, q->id, "no_calibration: this node does not calibrate its touch");
+    }
+    reply_head(&w, n, q->id, 4);
+    ncbor_w_text(&w, "swap");
+    ncbor_w_bool(&w, n->tcal.swap);
+    ncbor_w_text(&w, "flip_x");
+    ncbor_w_bool(&w, n->tcal.flip_x);
+    ncbor_w_text(&w, "flip_y");
+    ncbor_w_bool(&w, n->tcal.flip_y);
+    ncbor_w_text(&w, "stored");
+    ncbor_w_bool(&w, n->tcal_stored);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_calibration_set(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int got[3] = {0, 0, 0}, val[3] = {0, 0, 0};
+    uint8_t b[EW_TCAL_STORE_LEN];
+    ew_tcal c;
+
+    if (!n->cfg.touch_calibration) {
+        return reply_error(n, q->id, "no_calibration: this node does not calibrate its touch");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        int which = -1;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "swap")) { which = 0; }
+        else if (ncbor_text_is(k, kl, "flip_x")) { which = 1; }
+        else if (ncbor_text_is(k, kl, "flip_y")) { which = 2; }
+        if (which >= 0) {
+            if (ncbor_r_bool(&r, &val[which]) != 0) { return reply_error(n, q->id, "bad_args: swap, flip_x and flip_y must be booleans"); }
+            got[which] = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!got[0] || !got[1] || !got[2]) {
+        return reply_ok_flag(n, q->id, 0, "bad_calibration: swap, flip_x and flip_y are all required");
+    }
+    c.swap = val[0] != 0; c.flip_x = val[1] != 0; c.flip_y = val[2] != 0;
+    ew_tcal_pack(&c, b);
+    if (n->plat.store_put(n->plat.ctx, "tcal", b, sizeof(b)) != 0) {
+        return reply_ok_flag(n, q->id, 0, "store_failed: the board could not save the calibration");   /* 現值不變 */
+    }
+    n->tcal = c;
+    n->tcal_stored = 1;
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_calibration_reset(node *n, const rpc_req *q)
+{
+    static const uint8_t cleared[EW_TCAL_STORE_LEN] = {0u, 0u};   /* 版本 0＝沒有存過（ew_tcal_unpack 不認） */
+
+    if (!n->cfg.touch_calibration) {
+        return reply_error(n, q->id, "no_calibration: this node does not calibrate its touch");
+    }
+    if (n->plat.store_put(n->plat.ctx, "tcal", cleared, sizeof(cleared)) != 0) {
+        return reply_ok_flag(n, q->id, 0, "store_failed: the board could not clear the calibration");
+    }
+    n->tcal = ew_tcal_default();
+    n->tcal_stored = 0;
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -1434,6 +1534,14 @@ static int dispatch_rpc(node *n)
             if (strcmp(q.method, "off") == 0) { return rpc_backlight_off(n, &q); }
             if (strcmp(q.method, "wake") == 0) { return rpc_backlight_wake(n, &q); }
             if (strcmp(q.method, "idle") == 0) { return rpc_backlight_idle(n, &q); }
+        }
+    }
+    {
+        const node_cap_desc *touch_cap = cap_of_kind(n, "input.touch");
+        if (touch_cap != NULL && strcmp(q.cap, touch_cap->id) == 0) {
+            if (strcmp(q.method, "calibration_get") == 0) { return rpc_calibration_get(n, &q); }
+            if (strcmp(q.method, "calibration_set") == 0) { return rpc_calibration_set(n, &q); }
+            if (strcmp(q.method, "calibration_reset") == 0) { return rpc_calibration_reset(n, &q); }
         }
     }
     if (strcmp(q.cap, b->screen_cap_id) == 0) {
@@ -1653,6 +1761,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->fb = fb;
     n->fb_size = px;
     n->node_id = node_id_for_name(cfg->name);
+    tcal_load(n);
     for (i = 0; i < cfg->board->ncaps; ++i) {
         n->topic_base[i] = (uint16_t)topic;
         topic += cfg->board->caps[i].ndata;

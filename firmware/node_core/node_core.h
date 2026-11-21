@@ -16,6 +16,7 @@
 #include <weave_scene.h>
 
 #include "node_sha256.h"
+#include "touch_cal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -170,6 +171,8 @@ typedef struct {
     int battery_mode;                 /* 1＝電池模式（R10）：螢幕亮著（screen_is_on）時這一輪不收尾、不深睡（不論有沒有 USB），
                                        * 連線與 app 一直開著，螢幕滅了（閒置或 off）才收尾並照常睡；平台沒給 screen_is_on 就不生效。預設 0，由板子打開 */
     uint32_t battery_idle_cap_s;      /* 電池上 display.backlight.idle＝0（永不）封頂的秒數（node_idle_effective_s）；0＝不封頂（預設 NODE_BATTERY_IDLE_CAP_S） */
+    int touch_calibration;            /* 1＝poll_touch 回的是晶片的原始座標（不是螢幕座標）：node_core 套用持久的校準（touch_cal.h）再發布，
+                                       * 並提供 input.touch 的 calibration_get／set／reset；0（預設）＝座標原樣發布，三個方法回 no_calibration。由板子打開 */
     uint32_t standby_checkin_s;       /* 有線待命時最久多久自己再跑一輪 check-in（預設 300；0＝不跑）。
                                        * 和深睡共用「下次醒來」的時間（result.sleep_seconds：hint／上次間隔／失敗退避），
                                        * 只是待命時被它封頂，免得 Hub 公告的 OTA 和新畫面等到有人碰才送進來。不低於 min_sleep_s */
@@ -253,6 +256,8 @@ struct node {
     /* 持久的狀態（store "state"） */
     uint32_t failures, missed, last_interval;
     int offline;
+    ew_tcal tcal;                     /* 觸控校準（store "tcal"；node_init 讀進來）：預設是板子的預設，tcal_stored＝存過 */
+    int tcal_stored;
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, wired_again;

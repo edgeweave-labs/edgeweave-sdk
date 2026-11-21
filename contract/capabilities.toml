@@ -43,6 +43,9 @@
 # 三級通知（touch bar v2 的鈴鐺、橫幅、通知中心）：
 #   - display.backlight 加 wake 方法（app 要螢幕亮：緊急通知關屏時點亮）和 ScreenWhy 的 app：只是這個能力種類多了東西，沒宣告 display.backlight 的節點照舊，所以 contract_version 不變。
 #     方法不叫 on：app 端的能力物件已經有 :on(數據點, 函式)，同名的方法會被略過。
+# 觸控校準（touch bar 的 SET → TOUCH，lcd349 韌體 v0.1.10）：
+#   - input.touch 加三個方法 calibration_get／calibration_set／calibration_reset（觸控軸的轉換 {swap, flip_x, flip_y}，節點自己存、重開機還在）：
+#     只是這個能力種類多了方法，沒宣告它們的節點（其他板子、舊韌體）照舊，所以 contract_version 不變。方法名不用點：app 端的能力物件把方法名當函式名。
 
 contract_version = 0
 
@@ -209,6 +212,23 @@ permission = "read"
   height = "int"
   [capability."input.touch".data.event]
   type = "TouchEvent"
+
+  [capability."input.touch".methods.calibration_get]
+  summary = """讀回觸控軸的轉換：晶片回報的原始座標（raw_x、raw_y）怎麼變成螢幕座標（x 0..width-1、y 0..height-1）。\
+swap＝false：螢幕 x 取 raw_x、y 取 raw_y；true：x 取 raw_y、y 取 raw_x（先交換）。再各自夾進螢幕範圍；flip_x／flip_y＝true 時該軸左右（上下）鏡射（x→width-1-x、y→height-1-y）。\
+stored＝false 是沒人校準過（用板子的預設：3.49 是 swap＝false、flip_x＝true、flip_y＝false，也就是 v0.1.9 的映射）；stored＝true 是 calibration_set 存過的值。"""
+  args   = {}
+  result = { swap = "bool", flip_x = "bool", flip_y = "bool", stored = "bool" }
+
+  [capability."input.touch".methods.calibration_set]
+  summary = "設定並存起來（重開機、深睡醒來還在）。從下一筆觸控事件起，節點送出的座標就是轉換之後的。三個旗標都要給；回 ok＝false 時現值不變。"
+  args   = { swap = "bool", flip_x = "bool", flip_y = "bool" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."input.touch".methods.calibration_reset]
+  summary = "清掉存起來的校準，回到板子的預設（stored 變回 false）。校準到一半取消、要還原成沒校準過的狀態時用。"
+  args   = {}
+  result = { ok = "bool", error = "text?" }
 
 [types.ScreenState]
 on  = "bool"
