@@ -49,7 +49,9 @@ typedef struct {
     char line[256];
     size_t line_len;
     int stdin_eof;
-    int pend_button;              /* 另一邊讀走的 press，先暫存在這裡 */
+    int pend_button, pend_key;    /* 另一邊讀走的 press，先暫存在這裡（pend_key＝它按的是第幾顆鍵） */
+    int press_key;                /* 最近一次回給核心的 press 是第幾顆鍵（h_key 用） */
+    int wake_key;                 /* --wake-key N：按鍵喚醒時是第幾顆（-1＝不知道，核心當第 0 顆） */
     int pend_touch, pend_kind, pend_x, pend_y;
     int presents;
     int sleeping_cmd_quit;
@@ -70,6 +72,7 @@ typedef struct {
     int sim_boot;               /* --sim-boot：模擬真機的 reset／boot 回報（深睡醒來＝deep_sleep、boot 每次醒來加一、冷開機歸 1） */
     uint32_t boot_n;
     const char *reset_sim;
+    int no_fb_scratch;          /* --no-fb-scratch：framebuffer 只給 width*height（像 lcd349：沒有存檔打包用的暫存區），打包後放不進收訊緩衝的畫面就存不起來 */
     int no_fb_store;            /* --no-fb-store：像 lcd349 那樣不存畫面（"fb" 的 get／put 一律失敗）；沒存檔時 node_core 靠 RAM 裡的畫面（fb_live） */
 } host_ctx;
 
@@ -77,7 +80,7 @@ static host_ctx G;
 static node N;
 static molt_logring LOGRING;
 static uint8_t LOGBUF[8192];
-static uint8_t FB[EDGEWEAVE_FB_BYTES];
+static uint8_t *FB;               /* node_fb_needed()：大螢幕多一段存檔用的暫存區 */
 
 /* ---- 網路 */
 
@@ -225,7 +228,7 @@ static int path_of(host_ctx *h, const char *key, char *out, size_t cap)
 }
 
 /* 沒給 --state-dir 就存在這個行程的記憶體裡 */
-static struct { char key[16]; uint8_t data[20000]; int len; } MEM[4];
+static struct { char key[16]; uint8_t data[200000]; int len; } MEM[4];
 
 static int h_get(void *ctx, const char *key, void *buf, size_t cap)
 {
@@ -476,12 +479,17 @@ static int read_line(host_ctx *h, char *out, size_t cap, int blocking)
 }
 
 /* press／touch 共用 stdin：讀到對方的行就暫存起來，不要吃掉。 */
-static int parse_press(const char *s)
+static int parse_press(const char *s, int *key)
 {
-    if (strcmp(s, "down") == 0) { return 1; }
-    if (strcmp(s, "up") == 0) { return 2; }
-    if (strcmp(s, "click") == 0) { return 3; }
-    if (strcmp(s, "long") == 0) { return 4; }
+    char w[8] = {0};
+    int k = 0, n = sscanf(s, "%7s %d", w, &k);        /* press <down|up|click|long> [第幾顆鍵，預設 0] */
+
+    if (n < 1 || (n == 2 && k < 0)) { return 0; }
+    *key = n == 2 ? k : 0;
+    if (strcmp(w, "down") == 0) { return 1; }
+    if (strcmp(w, "up") == 0) { return 2; }
+    if (strcmp(w, "click") == 0) { return 3; }
+    if (strcmp(w, "long") == 0) { return 4; }
     return 0;
 }
 
@@ -515,13 +523,14 @@ static int h_button(void *ctx)
     if (h->pend_button) {
         int code = h->pend_button;
         h->pend_button = 0;
+        h->press_key = h->pend_key;
         return code;
     }
     if (h->pend_touch) {
         return 0;                            /* 上一個 touch 還沒被 h_touch_raw 取走：先不讀（暫存只有一格） */
     }
     for (;;) {
-        int code, kind, x, y;
+        int code, kind, x, y, key = 0;
 
         r = read_line(h, l, sizeof(l), 0);
         if (r != 1) {
@@ -532,7 +541,8 @@ static int h_button(void *ctx)
             raise(SIGTERM);
             return 0;
         }
-        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6, &key)) != 0) {
+            h->press_key = key;
             return code;
         }
         if (strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, &kind, &x, &y)) {
@@ -544,6 +554,39 @@ static int h_button(void *ctx)
         }
         return 0;
     }
+}
+
+/* 多顆鍵：和 h_button 同一條 stdin（press <how> [key]），多回報是第幾顆。 */
+static int h_key(void *ctx, int *key, int *code)
+{
+    host_ctx *h = (host_ctx *)ctx;
+    int c = h_button(ctx);
+
+    if (c == 0) {
+        return 0;
+    }
+    *key = h->press_key;
+    *code = c;
+    return 1;
+}
+
+static int h_wake_key(void *ctx) { return ((host_ctx *)ctx)->wake_key; }
+
+/* LED 與蜂鳴器：沒有硬體，把收到的命令印成一行 JSON 給測試看（不要在 deep 模式用：那邊的第一行要是 cycle 結果） */
+static int h_led(void *ctx, const char *color, int on)
+{
+    (void)ctx;
+    printf("{\"event\":\"led\",\"color\":\"%s\",\"on\":%d}\n", color, on);
+    fflush(stdout);
+    return 0;
+}
+
+static int h_tone(void *ctx, int hz, int ms)
+{
+    (void)ctx;
+    printf("{\"event\":\"tone\",\"hz\":%d,\"ms\":%d}\n", hz, ms);
+    fflush(stdout);
+    return 0;
 }
 
 static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
@@ -563,7 +606,7 @@ static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
         return 1;
     }
     for (;;) {
-        int code;
+        int code, key = 0;
 
         r = read_line(h, l, sizeof(l), 0);
         if (r != 1) {
@@ -572,8 +615,9 @@ static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
         if (strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, kind, x, y)) {
             return 1;
         }
-        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+        if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6, &key)) != 0) {
             h->pend_button = code;
+            h->pend_key = key;
             continue;
         }
         return 0;
@@ -640,7 +684,7 @@ static int h_wired_wait(void *ctx, int timeout_ms)
         idle_check(h, h_now(ctx));                 /* 螢幕待命中也要顧閒置關屏（真機在 p_wired_wait 裡顧） */
         r = read_line(h, l, sizeof(l), 0);
         if (r == 1) {
-            int kind, x, y, code;
+            int kind, x, y, code, key = 0;
 
             if (strcmp(l, "usbwake") == 0) { h->standby_announced = 0; return 1; }
             if (strcmp(l, "usbout") == 0) { h->usb = 0; h->standby_announced = 0; return -1; }
@@ -650,8 +694,9 @@ static int h_wired_wait(void *ctx, int timeout_ms)
                 h->standby_announced = 0;
                 return 1;                          /* 螢幕待命中碰一下：叫醒再跑一輪（觸控本身留給那一輪） */
             }
-            if (h->battery_mode && strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6)) != 0) {
+            if (h->battery_mode && strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6, &key)) != 0) {
                 h->pend_button = code;
+                h->pend_key = key;
                 h->standby_announced = 0;
                 return 1;
             }
@@ -796,7 +841,7 @@ static void usage(const char *a0)
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
-            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store]\n", a0);
+            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -811,6 +856,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     memset(&G, 0, sizeof(G));
     G.fd = -1;
+    G.wake_key = -1;
     G.screen_on = 1;                       /* 開機點亮（待發布 boot）；閒置 60 秒關 */
     G.scr_idle_s = 60;
     G.idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
@@ -832,6 +878,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery-mode") == 0) { G.battery_mode = 1; }
         else if (strcmp(a, "--sim-boot") == 0) { G.sim_boot = 1; }
         else if (strcmp(a, "--no-fb-store") == 0) { G.no_fb_store = 1; }
+        else if (strcmp(a, "--no-fb-scratch") == 0) { G.no_fb_scratch = 1; }
         else if (strcmp(a, "--fw-version") == 0 && v != NULL) { cfg.fw_version = v; ++i; }
         else if (v == NULL) { usage(argv[0]); return 2; }
         else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }
@@ -855,6 +902,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery") == 0) { G.battery = atof(v); G.have_battery = 1; ++i; }
         else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
+        else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
@@ -886,7 +934,8 @@ int main(int argc, char **argv)
     plat.net_connect = h_connect; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
     plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present;
     plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
-    plat.poll_button = h_button; plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;
+    plat.poll_button = h_button; plat.poll_key = h_key; plat.wake_key = h_wake_key; plat.led_set = h_led; plat.tone_play = h_tone;
+    plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;
     plat.wired_present = h_wired_present; plat.wired_wait = h_wired_wait;
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
@@ -901,9 +950,14 @@ int main(int argc, char **argv)
     }
     plat.log_tail = h_log_tail;
     if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
-    if (node_init(&N, &cfg, &plat, FB, sizeof(FB)) != 0) {
-        fprintf(stderr, "node: init failed\n");
-        return 4;
+    {
+        size_t fb_bytes = G.no_fb_scratch ? (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height : node_fb_needed(&EDGEWEAVE_BOARD);
+
+        FB = (uint8_t *)calloc(1, fb_bytes);
+        if (FB == NULL || node_init(&N, &cfg, &plat, FB, fb_bytes) != 0) {
+            fprintf(stderr, "node: init failed\n");
+            return 4;
+        }
     }
     if (G.state_dir != NULL) {
         (void)mkdir(G.state_dir, 0700);

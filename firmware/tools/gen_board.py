@@ -24,6 +24,8 @@ FW_METHODS = {
     "sense.temperature": [],
     "sense.humidity": [],
     "sense.battery": [],
+    "actuator.led": ["set"],
+    "audio.tone": ["play"],
     "node.sleep": ["hint", "status", "hold"],
     "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart"],
     "sys.log": ["tail"],

@@ -169,6 +169,24 @@ static size_t packed_size(const node_board *b)
     return (px * bpp_of(b) + 7u) / 8u;
 }
 
+size_t node_fb_needed(const node_board *b)
+{
+    size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
+    size_t sz = packed_size(b);
+
+    return sz <= (size_t)NODE_RPC_MAX ? px : px + sz;
+}
+
+/* 存檔／還原畫面時打包用的暫存區：打包後放得進 cur_payload 的用它（這時候沒有訊息在用它）；放不進的（800×480 要 192,000 bytes）
+ * 用 framebuffer 後面多給的那一段（node_fb_needed）；都沒有回 NULL。 */
+static uint8_t *fb_scratch(node *n, size_t sz)
+{
+    if (sz <= sizeof(n->cur_payload)) {
+        return n->cur_payload;
+    }
+    return n->fb_spare >= sz ? n->fb + n->fb_size : NULL;
+}
+
 /* 面板內容在 RAM 裡不會跨過深睡：每次 show 之後把畫面（依調色盤大小壓成 1／2／4／8 bpp）存起來，醒來時還原。 */
 static void fb_save(node *n)
 {
@@ -176,9 +194,13 @@ static void fb_save(node *n)
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
     size_t sz = packed_size(b);
-    uint8_t *tmp = n->cur_payload;           /* 這時候沒有訊息在用它 */
+    uint8_t *tmp = fb_scratch(n, sz);
 
-    if (sz > sizeof(n->cur_payload)) {
+    if (tmp == NULL) {
+        if (!n->fb_scratch_warned) {        /* 每次開機只說一次：lcd349 這種本來就不存畫面的板子，不要每次 show 都佔遠端 log 的環形緩衝 */
+            n->fb_scratch_warned = 1;
+            logf_(n, "fb: no scratch space to pack %u bytes, the picture will not survive sleep (give node_init node_fb_needed() bytes)", (unsigned)sz);
+        }
         return;
     }
     memset(tmp, 0, sz);
@@ -211,10 +233,10 @@ static void fb_restore(node *n)
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
     size_t sz = packed_size(b);
-    uint8_t *tmp = n->cur_payload;
+    uint8_t *tmp = fb_scratch(n, sz);
 
     memset(n->fb, blank_index(b), px);
-    if (sz > sizeof(n->cur_payload) || n->plat.store_get(n->plat.ctx, "fb", tmp, sz) != (int)sz) {
+    if (tmp == NULL || n->plat.store_get(n->plat.ctx, "fb", tmp, sz) != (int)sz) {
         return;
     }
     for (i = 0; i < px; ++i) {
@@ -646,17 +668,45 @@ static int publish_woke(node *n, int reason)
     return publish_data(n, "node.sleep", "woke", n->out, w.len);
 }
 
-static int publish_button(node *n, int code)
+/* 第 key 顆 input.button（依板子宣告的順序從 0 起算）的 event 數據點發一則；沒有這一顆就什麼都不做。 */
+static int publish_button_at(node *n, int key, int code)
 {
     static const char *const names[] = {"", "down", "up", "click", "long"};
+    unsigned i, j;
+    int seen = 0;
     ncbor_w w;
 
-    if (code < 1 || code > 4) {
+    if (code < 1 || code > 4 || key < 0) {
         return 0;
     }
-    ncbor_w_init(&w, n->out, sizeof(n->out));
-    ncbor_w_text(&w, names[code]);
-    return publish_data(n, "input.button", "event", n->out, w.len);
+    for (i = 0; i < n->cfg.board->ncaps; ++i) {
+        const node_cap_desc *c = &n->cfg.board->caps[i];
+
+        if (strcmp(c->kind, "input.button") != 0 || seen++ != key) {
+            continue;
+        }
+        for (j = 0; j < c->ndata; ++j) {
+            if (strcmp(c->data[j], "event") == 0) {
+                ncbor_w_init(&w, n->out, sizeof(n->out));
+                ncbor_w_text(&w, names[code]);
+                return publish(n, (uint16_t)(n->topic_base[i] + j), n->out, w.len, NULL, 0u, NULL);
+            }
+        }
+    }
+    return 0;
+}
+
+static int publish_button(node *n, int code) { return publish_button_at(n, 0, code); }
+
+/* 按鍵喚醒：醒來時按鍵多半已經放開，平台看不到它，所以核心補發叫醒的那一顆的 down、up、click。 */
+static int publish_wake_button(node *n)
+{
+    int key = n->plat.wake_key != NULL ? n->plat.wake_key(n->plat.ctx) : -1;
+
+    if (key < 0) {
+        key = 0;
+    }
+    return publish_button_at(n, key, 1) || publish_button_at(n, key, 2) || publish_button_at(n, key, 3);
 }
 
 static int publish_touch(node *n, int kind, int32_t x, int32_t y)
@@ -1490,6 +1540,112 @@ static int rpc_calibration_reset(node *n, const rpc_req *q)
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
+/* ------------------------------------------------------------ actuator.led／audio.tone（簡單輸出） */
+
+/* color 是不是能力 spec 的 colors 清單裡的一個（spec 是 CBOR map，colors 是文字陣列） */
+static int led_color_allowed(const node_cap_desc *cap, const char *color, size_t len)
+{
+    ncbor_r r;
+    uint64_t pairs, i, j, count;
+
+    ncbor_r_init(&r, cap->spec, cap->spec_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return 0; }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return 0; }
+        if (ncbor_text_is(k, kl, "colors")) {
+            if (ncbor_r_array(&r, &count) != 0) { return 0; }
+            for (j = 0; j < count; ++j) {
+                const char *s;
+                size_t sl;
+                if (ncbor_r_text(&r, &s, &sl) != 0) { return 0; }
+                if (sl == len && memcmp(s, color, len) == 0) { return 1; }
+            }
+            return 0;
+        }
+        if (ncbor_r_skip(&r) != 0) { return 0; }
+    }
+    return 0;
+}
+
+static int rpc_led_set(node *n, const rpc_req *q, const node_cap_desc *cap)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    const char *color = NULL;
+    size_t color_len = 0;
+    int on = 0, have_on = 0;
+    char name[24], err[96];
+
+    if (n->plat.led_set == NULL) {
+        return reply_error(n, q->id, "no_led: this node cannot drive the LED");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "color")) {
+            if (ncbor_r_text(&r, &color, &color_len) != 0) { return reply_error(n, q->id, "bad_args: color must be text"); }
+        } else if (ncbor_text_is(k, kl, "on")) {
+            if (ncbor_r_bool(&r, &on) != 0) { return reply_error(n, q->id, "bad_args: on must be a boolean"); }
+            have_on = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (color == NULL || !have_on) {
+        return reply_error(n, q->id, "bad_args: color and on are required");
+    }
+    if (color_len >= sizeof(name) || !led_color_allowed(cap, color, color_len)) {
+        snprintf(err, sizeof(err), "bad_color: this LED has no color \"%.*s\"", (int)(color_len < 20u ? color_len : 20u), color);
+        return reply_error(n, q->id, err);
+    }
+    memcpy(name, color, color_len);
+    name[color_len] = '\0';
+    if (n->plat.led_set(n->plat.ctx, name, on != 0) != 0) {
+        return reply_error(n, q->id, "led_failed: the board could not drive the LED");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);   /* 契約的結果只有 ok（沒有 error 欄位），失敗一律走錯誤回覆 */
+}
+
+static int rpc_tone_play(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t hz = -1, ms = -1;
+    char err[112];
+
+    if (n->plat.tone_play == NULL) {
+        return reply_error(n, q->id, "no_tone: this node has no buzzer");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "hz")) {
+            if (ncbor_r_int(&r, &hz) != 0) { return reply_error(n, q->id, "bad_args: hz must be an integer"); }
+        } else if (ncbor_text_is(k, kl, "ms")) {
+            if (ncbor_r_int(&r, &ms) != 0) { return reply_error(n, q->id, "bad_args: ms must be an integer"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (hz < NODE_TONE_HZ_MIN || hz > NODE_TONE_HZ_MAX || ms < 1 || ms > NODE_TONE_MS_MAX) {
+        snprintf(err, sizeof(err), "bad_tone: hz must be %d to %d and ms 1 to %d (got hz %lld, ms %lld)", NODE_TONE_HZ_MIN,
+                 NODE_TONE_HZ_MAX, NODE_TONE_MS_MAX, (long long)hz, (long long)ms);
+        return reply_error(n, q->id, err);
+    }
+    if (n->plat.tone_play(n->plat.ctx, (int)hz, (int)ms) != 0) {
+        return reply_error(n, q->id, "tone_failed: the board could not play the tone");
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
 static int dispatch_rpc(node *n)
 {
     rpc_req q;
@@ -1535,6 +1691,12 @@ static int dispatch_rpc(node *n)
             if (strcmp(q.method, "wake") == 0) { return rpc_backlight_wake(n, &q); }
             if (strcmp(q.method, "idle") == 0) { return rpc_backlight_idle(n, &q); }
         }
+    }
+    {
+        const node_cap_desc *led_cap = cap_of_kind(n, "actuator.led");
+        const node_cap_desc *tone_cap = cap_of_kind(n, "audio.tone");
+        if (led_cap != NULL && strcmp(q.cap, led_cap->id) == 0 && strcmp(q.method, "set") == 0) { return rpc_led_set(n, &q, led_cap); }
+        if (tone_cap != NULL && strcmp(q.cap, tone_cap->id) == 0 && strcmp(q.method, "play") == 0) { return rpc_tone_play(n, &q); }
     }
     {
         const node_cap_desc *touch_cap = cap_of_kind(n, "input.touch");
@@ -1760,6 +1922,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->plat = *plat;
     n->fb = fb;
     n->fb_size = px;
+    n->fb_spare = fb_size - px;
     n->node_id = node_id_for_name(cfg->name);
     tcal_load(n);
     for (i = 0; i < cfg->board->ncaps; ++i) {
@@ -1835,7 +1998,7 @@ static int node_cycle_once(node *n)
     }
     n->failures = 0u;                        /* 連上了 */
     if (publish_sensors(n) != 0 ||
-        (reason == NODE_WAKE_BUTTON && (publish_button(n, 1) || publish_button(n, 2) || publish_button(n, 3)))) {
+        (reason == NODE_WAKE_BUTTON && publish_wake_button(n))) {
         finish_failed(n);
         goto sleep_now;
     }
@@ -1892,7 +2055,13 @@ static int node_cycle_once(node *n)
          * 各占一次 indication 的來回），觸控抖動時主迴圈被自己的送出佇列拖慢，每圈只收得下一個 frame，
          * Hub 一塊 8 個 frame 外加 app 的 show 就塞爆節點的接收佇列、掉 frame、seq 斷號、節點 RESET（2026-11-19 真機：
          * 兩次都死在第 4 塊）。OTA 結束後再輪詢，事件不會丟（平台那邊保留）。 */
-        if (!n->ota_active && n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
+        if (!n->ota_active && n->plat.poll_key != NULL) {
+            int key = 0;
+
+            if (n->plat.poll_key(n->plat.ctx, &key, &b) != 0) {
+                (void)publish_button_at(n, key, b);
+            }
+        } else if (!n->ota_active && n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
             (void)publish_button(n, b);
         }
         if (!n->ota_active && n->plat.poll_touch != NULL) {

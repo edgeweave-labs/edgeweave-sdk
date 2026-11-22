@@ -97,6 +97,18 @@ typedef struct {
      * （字串常數，不知道就填 NULL）；*boot 填第幾次開機（裝置上保存 log 的記憶體斷電後歸 1，之後每開機加 1；0＝不知道）。 */
     void (*boot_info)(void *ctx, const char **reset, uint32_t *boot);
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
+    /* 多顆按鍵（可為 NULL）：板子宣告了幾個 input.button 能力就有幾顆，key 是依宣告順序從 0 起算的第幾顆，
+     * 事件發在那個能力自己的 topic 上。有事件回 1 並填 *key 與 *code（同 poll_button：1 down、2 up、3 click、4 long），否則回 0。
+     * 給了 poll_key 就不再呼叫 poll_button。 */
+    int (*poll_key)(void *ctx, int *key, int *code);
+    /* 按鍵喚醒（wake_reason＝NODE_WAKE_BUTTON）時是哪一顆叫醒的（可為 NULL）：0 起算；-1＝不知道（當作第 0 顆）。
+     * 核心在醒來之後補發那一顆的 down、up、click（板子醒來時按鍵多半已經放開，平台看不到它）。 */
+    int (*wake_key)(void *ctx);
+    /* actuator.led（可為 NULL；宣告了 actuator.led 卻沒給，set 回 no_led）：color 已由核心對能力 spec 的 colors 檢查過，on 是 1／0。0 成功。 */
+    int (*led_set)(void *ctx, const char *color, int on);
+    /* audio.tone（可為 NULL；宣告了 audio.tone 卻沒給，play 回 no_tone）：hz（NODE_TONE_HZ_MIN 到 NODE_TONE_HZ_MAX）、
+     * ms（1 到 NODE_TONE_MS_MAX）已由核心檢查。阻塞到響完。0 成功。 */
+    int (*tone_play)(void *ctx, int hz, int ms);
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
     int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */
     /* 傳輸層一個 frame 的 payload 上限（BLE 這種小 MTU 用）：回 0 就用預設 NODE_MY_MAX_RX。
@@ -196,9 +208,12 @@ typedef struct {
 #define NODE_POOL_BYTES 2048
 #define NODE_RPC_MAX 16384
 #define NODE_MY_MAX_RX 1024u
+#define NODE_TONE_HZ_MIN 20
+#define NODE_TONE_HZ_MAX 20000
+#define NODE_TONE_MS_MAX 2000            /* 阻塞的：連線上的其他事要等它，所以不讓一次響太久 */
 #define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和 sim/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
 #define NODE_LOG_TEXT_BYTES 2400u        /* 一次回覆的文字量上限（BLE 上每 ~500 bytes 一個 indication，別放太大） */
-#define NODE_FB_MAX 131072              /* 支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
+#define NODE_FB_MAX 384000              /* 支援到 800×480（reTerminal E1002 要 384000 bytes）；3.49 Touch LCD 的 640×172 要 110080 bytes */
 
 typedef struct node node;
 
@@ -207,6 +222,8 @@ struct node {
     node_platform plat;
     uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
     size_t fb_size;
+    int fb_scratch_warned;            /* 存檔沒有暫存區的警告已經印過（每次開機一次） */
+    size_t fb_spare;                  /* fb 後面多給的位元組數（node_init 的 fb_size 超過 width*height 的部分）：存檔／還原畫面時當打包用的暫存區 */
     node_result result;
 
     /* 連線 */
@@ -273,7 +290,12 @@ struct node {
     node_logline log_lines[NODE_LOG_TAIL_MAX];
 };
 
-/* fb 要給 width*height 位元組（不大於 NODE_FB_MAX）。 */
+/* 這塊板子的 framebuffer 要給多少位元組：width*height（每像素 1 byte），加上存檔／還原畫面時打包用的暫存區（依調色盤大小壓成 1／2／4／8 bpp）。
+ * 打包後放得進 NODE_RPC_MAX 的小螢幕不需要暫存區，所以回的就是 width*height；大螢幕（800×480 的 192,000 bytes）放不進，要多給這一段，
+ * 否則睡前的存檔會被略過、醒來的畫面是空白（平台通常把大的 framebuffer 放 PSRAM）。 */
+size_t node_fb_needed(const node_board *board);
+
+/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。 */
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
 
 /* 做一次完整的醒來。回傳 0（結果在 n->result）；平台出錯（例如沒有 fb 空間）回 -1。
