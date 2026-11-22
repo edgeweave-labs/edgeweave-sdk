@@ -620,8 +620,8 @@ permission = "control"
 # 呼叫方式：RPC 的 to 是 Hub 的 node_id、cap 固定寫 deploy。工作台的「裝到裝置」和 weave deploy 用同一組方法。
 # 上線的是版本（git commit 裡的 apps/<name>/），不是工作目錄。商業上的拒絕（裝置不符、有人在用、沒跑過模擬…）
 # 不是 RPC 錯誤：ok＝false，code 說明是哪一類，reasons 是白話原因；RPC 錯誤只用在參數不合契約。
-# 會改變狀態的方法（deploy、rollback、stop、retry、set_settings、register_node）的回覆都是同一種形狀（見 deploy 的 result）：
-#   ok、code（ok＝false 時：no_such_app／bad_version／blocked／conflict／needs_confirm／sim_failed／no_previous／not_deployed／bad_settings／bad_node）、
+# 會改變狀態的方法（deploy、rollback、stop、retry、set_settings、register_node、schedule_set、schedule_clear）的回覆都是同一種形狀（見 deploy 的 result）：
+#   ok、code（ok＝false 時：no_such_app／bad_version／blocked／conflict／needs_confirm／sim_failed／no_previous／not_deployed／bad_settings／bad_node／bad_target／bad_schedule／bad_keys／no_schedule／bad_keep）、
 #   message（一句白話）、reasons（逐項原因）、conflicts（[{node, cap, kind, label, used_by}]：這台的這個能力現在是誰在用，要帶 replace 才換）、
 #   needs_confirm（要再確認的權限類別）、check（上線前檢查的完整結果，同 check 方法）、deployment（上線後的狀態，同 status 的一項）。
 # deployment／status 的一項：
@@ -684,6 +684,21 @@ permission = "control"
   summary = "某個上線的小專案在某台裝置上最後一次讀回的畫面（PNG，base64 文字）：給工作台顯示，不必讀狀態目錄的檔案。模擬節點與 Linux 版 C 節點的圖 real_device 是 false，不是真機結果。"
   args   = { app = "text", node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", app = "text?", node = "text?", sha256 = "text?", at = "float?", width = "int?", height = "int?", real_device = "bool?", node_kind = "text?", note = "text?", png_base64 = "text?" }
+
+  [capability."hub.deploy".methods.schedule_get]
+  summary = "螢幕排程的現況（SPEC-SCREEN-SCHEDULE）：每個有排程的螢幕（節點／能力）有哪些時段、各時段的頁面（app）、現在是哪個時段的哪一頁、螢幕上現在畫的是誰（on_screen）、離下一個時段交界還有幾秒、這個時段有沒有借走換頁鍵、各頁 app 是否在線上。node／cap 只看一個螢幕。唯讀。"
+  args   = { node = "text?", cap = "text?" }
+  result = { ok = "bool", message = "text", schedules = "list<any>", now = "float" }
+
+  [capability."hub.deploy".methods.schedule_set]
+  summary = "設定一個螢幕的排程：slots 是 [{start, end, pages}]（本地時間 HH:MM，終點不含，可以跨午夜；所有時段合起來要剛好蓋滿 24 小時，有縫或重疊整份拒絕；每頁是一個 app，還沒上線到這個節點的會一起上線）。一個時段有兩頁以上時，平台借這個節點的兩顆鍵當上一頁／下一頁：prev_key／next_key 指定按鍵的能力 id，沒給就用板子宣告的第一組 LEFT／RIGHT。replace＝允許取代別的小專案；confirm＝同意新增的權限類別。只有一個時段一頁＝現在的行為（單一 app）。"
+  args   = { node = "text", cap = "text?", slots = "list<any>", prev_key = "text?", next_key = "text?", replace = "bool?", confirm = "list<text>?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?", schedule = "any?", deployed = "list<text>?" }
+
+  [capability."hub.deploy".methods.schedule_clear]
+  summary = "清除一個螢幕的排程，回到單一 app：留下 keep（沒給就是現在螢幕上那一頁），其他頁面從這個節點撤下。"
+  args   = { node = "text", cap = "text?", keep = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", keep = "text?" }
 
   [capability."hub.deploy".methods.status]
   summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment，外加還沒上線的小專案（available：repo 裡有、正式場沒跑，附最新可上線版本、沒有就是還沒 commit）。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
