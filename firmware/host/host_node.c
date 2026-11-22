@@ -54,6 +54,7 @@ typedef struct {
     int wake_key;                 /* --wake-key N：按鍵喚醒時是第幾顆（-1＝不知道，核心當第 0 顆） */
     int pend_touch, pend_kind, pend_x, pend_y;
     int presents;
+    int fail_present;           /* --fail-present N：第 N 次交給面板的刷新回傳失敗（測試「面板上是什麼不確定→下一次一定整頁」）；0＝不失敗 */
     int sleeping_cmd_quit;
     int usb;                    /* --usb：假裝 USB host 接著（有線待命測試） */
     int standby_announced;
@@ -212,11 +213,21 @@ static int h_present(void *ctx, const uint8_t *fb, int w, int hgt)
 
     (void)fb; (void)w; (void)hgt;
     h->presents++;
+    if (h->fail_present > 0 && h->presents == h->fail_present) {
+        return -1;
+    }
     if (h->battery_mode) {                  /* 連線一直開著時畫面要立刻上屏：測試看這一行 */
         printf("{\"event\":\"present\",\"n\":%d}\n", h->presents);
         fflush(stdout);
     }
     return 0;
+}
+
+/* 帶刷新指示的版本：Linux 版沒有面板，只記帳（和 h_present 一樣）；整頁還是局部、外框在哪由核心的 node_result 在 cycle 那一行印出來。 */
+static int h_present_ex(void *ctx, const uint8_t *fb, int w, int hgt, const node_present *info)
+{
+    (void)info;
+    return h_present(ctx, fb, w, hgt);
 }
 
 static int path_of(host_ctx *h, const char *key, char *out, size_t cap)
@@ -777,6 +788,7 @@ static void h_sleep(void *ctx, uint32_t seconds)
 {
     host_ctx *h = (host_ctx *)ctx;
     static const char *const W[] = {"first_boot", "timer", "button", "other"};
+    static const char *const P[] = {"none", "skip", "full", "partial"};
     const node_result *r = &N.result;
     char l[64];
 
@@ -789,9 +801,11 @@ static void h_sleep(void *ctx, uint32_t seconds)
         h->scr_swallow = h->scr_swallow_tap = 0;
     }
     printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
-           "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\"}\n",
+           "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\","
+           "\"present\":\"%s\",\"rect\":[%d,%d,%d,%d],\"partial_n\":%u}\n",
            r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
-           r->presented, W[r->wake_reason & 3], r->boot_id);
+           r->presented, W[r->wake_reason & 3], r->boot_id,
+           P[r->present_mode & 3], r->present_rect.x, r->present_rect.y, r->present_rect.w, r->present_rect.h, r->partial_n);
     fflush(stdout);
     for (;;) {
         int rc = read_line(h, l, sizeof(l), 1);
@@ -841,7 +855,7 @@ static void usage(const char *a0)
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
-            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N]\n", a0);
+            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -902,6 +916,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery") == 0) { G.battery = atof(v); G.have_battery = 1; ++i; }
         else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
+        else if (strcmp(a, "--fail-present") == 0) { G.fail_present = atoi(v); ++i; }
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
@@ -932,7 +947,7 @@ int main(int argc, char **argv)
     memset(&plat, 0, sizeof(plat));
     plat.ctx = &G;
     plat.net_connect = h_connect; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
-    plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present;
+    plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present; plat.display_present_ex = h_present_ex;
     plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
     plat.poll_button = h_button; plat.poll_key = h_key; plat.wake_key = h_wake_key; plat.led_set = h_led; plat.tone_play = h_tone;
     plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;

@@ -119,11 +119,14 @@ static void state_load(node *n)
     uint8_t b[STATE_LEN];
 
     n->failures = 0; n->missed = 0; n->last_interval = n->cfg.default_interval_s; n->offline = 0;
+    n->partial_n = 0u; n->panel_unsure = 0;
     if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)STATE_LEN && b[0] == 1) {
         n->failures = (uint32_t)b[1] | ((uint32_t)b[2] << 8);
         n->missed = (uint32_t)b[3] | ((uint32_t)b[4] << 8);
         n->last_interval = (uint32_t)b[5] | ((uint32_t)b[6] << 8) | ((uint32_t)b[7] << 16) | ((uint32_t)b[8] << 24);
         n->offline = b[9];
+        n->partial_n = b[10];                /* 舊版韌體寫的是 0：等於「還沒做過局部刷新」，下一次當第一次 */
+        n->panel_unsure = b[11] != 0u;
         if (n->last_interval == 0u) {
             n->last_interval = n->cfg.default_interval_s;
         }
@@ -141,6 +144,8 @@ static void state_save(node *n)
     b[5] = (uint8_t)n->last_interval; b[6] = (uint8_t)(n->last_interval >> 8);
     b[7] = (uint8_t)(n->last_interval >> 16); b[8] = (uint8_t)(n->last_interval >> 24);
     b[9] = (uint8_t)n->offline;
+    b[10] = (uint8_t)(n->partial_n > 255u ? 255u : n->partial_n);     /* 連續局部刷新次數：放 NVS 而不是 RTC，斷電（面板內容還在）也不會歸零 */
+    b[11] = (uint8_t)(n->panel_unsure ? 1u : 0u);
     (void)n->plat.store_put(n->plat.ctx, "state", b, sizeof(b));
 }
 
@@ -893,6 +898,14 @@ static void note_hint(node *n, uint32_t seconds)
     n->answer_sleep_s = seconds;
 }
 
+/* 一輪裡 show 好幾次時 refresh 取最強的：full（洗白）> partial（強制局部）> auto。 */
+static int refresh_stronger(int cur, int now_req)
+{
+    static const int strength[] = {0, 2, 1};      /* 依 NODE_REFRESH_AUTO／FULL／PARTIAL 的數字 */
+
+    return strength[now_req] > strength[cur] ? now_req : cur;
+}
+
 static int rpc_show(node *n, const rpc_req *q)
 {
     ncbor_r r;
@@ -900,6 +913,7 @@ static int rpc_show(node *n, const rpc_req *q)
     weave_scene scene;
     int have_scene = 0, have_hint = 0;
     int64_t hint = 0;
+    int refresh = NODE_REFRESH_AUTO;
     char err[96];
     weave_status st;
 
@@ -912,7 +926,16 @@ static int rpc_show(node *n, const rpc_req *q)
         size_t kl;
 
         if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args: unreadable key"); }
-        if (ncbor_text_is(k, kl, "scene")) {
+        if (ncbor_text_is(k, kl, "refresh")) {
+            const char *v;
+            size_t vl;
+
+            if (ncbor_r_text(&r, &v, &vl) != 0) { return reply_error(n, q->id, "bad_refresh: not text"); }
+            if (ncbor_text_is(v, vl, "auto")) { refresh = NODE_REFRESH_AUTO; }
+            else if (ncbor_text_is(v, vl, "full")) { refresh = NODE_REFRESH_FULL; }
+            else if (ncbor_text_is(v, vl, "partial")) { refresh = NODE_REFRESH_PARTIAL; }
+            else { return reply_ok_flag(n, q->id, 0, "bad_refresh: refresh must be auto, full or partial"); }
+        } else if (ncbor_text_is(k, kl, "scene")) {
             if (node_scene_decode(n, &r, &scene, err, sizeof(err)) != 0) {
                 return reply_ok_flag(n, q->id, 0, err);
             }
@@ -936,6 +959,7 @@ static int rpc_show(node *n, const rpc_req *q)
         return reply_ok_flag(n, q->id, 0, err);
     }
     n->fb_dirty = 1;
+    n->refresh_req = refresh_stronger(n->refresh_req, refresh);
     n->answered = 1;
     n->answer_sleep_s = 0u;
     if (have_hint) {
@@ -1771,21 +1795,140 @@ static uint32_t standby_due_s(const node *n)
     return due < n->cfg.min_sleep_s ? n->cfg.min_sleep_s : due;
 }
 
-static void present(node *n, int with_marker)
+/* 離線標記占的位置（draw_offline_marker 同一塊）；螢幕比標記還小就是空的。 */
+static node_rect marker_rect(const node_board *b)
+{
+    node_rect r;
+
+    r.x = b->scene.width - 12; r.y = 2; r.w = MARKER_SIZE; r.h = MARKER_SIZE;
+    if (r.x < 0 || b->scene.height < 2 + MARKER_SIZE) {
+        r.x = 0; r.y = 0; r.w = 0; r.h = 0;
+    }
+    return r;
+}
+
+/* 板子能做局部刷新：宣告了 partial_max，而且平台給了帶指示的 display_present_ex。 */
+static unsigned partial_cap(const node *n)
+{
+    return n->plat.display_present_ex != NULL ? n->cfg.board->partial_max : 0u;
+}
+
+/* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：成功＝更新連續局部次數；失敗＝面板上是什麼不確定，下一次一定整頁。
+ * with_marker：離線標記只畫在交給面板的這一次，刷完還回去（framebuffer 還是乾淨的）。 */
+static void present_with(node *n, const node_refresh_plan *p, int with_marker)
 {
     const node_board *b = n->cfg.board;
+    node_present info;
+    uint8_t under[MARKER_SIZE * MARKER_SIZE];
+    int rc;
 
+    info.partial = p->mode == NODE_PRESENT_PARTIAL;
+    info.rect = p->rect;
+    info.partial_n = p->partial_n;
+    logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d n=%u", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
+          node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->partial_n);
     if (with_marker) {
         /* 標記只畫在交給面板的這一次；底下的像素先存起來，刷新完還回去，framebuffer 還是乾淨的 */
-        uint8_t under[MARKER_SIZE * MARKER_SIZE];
-
         draw_offline_marker(n, n->fb, under);
-        (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
-        undraw_offline_marker(n, n->fb, under);
-    } else {
-        (void)n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
     }
+    if (n->plat.display_present_ex != NULL) {
+        rc = n->plat.display_present_ex(n->plat.ctx, n->fb, b->scene.width, b->scene.height, &info);
+    } else {
+        rc = n->plat.display_present(n->plat.ctx, n->fb, b->scene.width, b->scene.height);
+    }
+    if (with_marker) {
+        undraw_offline_marker(n, n->fb, under);
+    }
+    n->partial_n = rc == 0 ? p->partial_n : 0u;
+    n->panel_unsure = rc != 0;
     n->result.presented = 1;
+    n->result.present_mode = p->mode;
+    n->result.present_rect = p->rect;
+    n->result.partial_n = n->partial_n;
+}
+
+/* 整頁交給面板（螢幕亮著、連線開著時 app 的畫面立刻上屏：發光螢幕，沒有局部刷新的事）。 */
+static void present_full(node *n)
+{
+    const node_board *b = n->cfg.board;
+    node_refresh_plan p;
+
+    p.mode = NODE_PRESENT_FULL;
+    p.rect.x = 0; p.rect.y = 0; p.rect.w = b->scene.width; p.rect.h = b->scene.height;
+    p.partial_n = 0u;
+    p.why = NODE_WHY_NO_PARTIAL;
+    present_with(n, &p, 0);
+}
+
+/* 連不上 Hub 連續失敗到門檻：在右上角畫離線標記。畫面本身沒有變，所以只要驅動標記那一小塊（支援局部刷新、舊畫面可信的話）。 */
+static void present_offline_marker(node *n)
+{
+    const node_board *b = n->cfg.board;
+    node_refresh_in in;
+    node_refresh_plan p;
+
+    in.req = NODE_REFRESH_AUTO;
+    /* 舊畫面可信＝面板上就是 RAM 裡的 framebuffer：電子紙、這次開機還原過、上次刷新成功、這一輪沒有未上屏的新場景 */
+    in.have_baseline = !b->emissive && n->fb_live && !n->panel_unsure && !n->fb_dirty;
+    in.changed = marker_rect(b);
+    in.width = b->scene.width; in.height = b->scene.height;
+    in.partial_max = partial_cap(n);
+    in.partial_n = n->partial_n;
+    p = node_refresh_decide(&in);
+    if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
+        return;
+    }
+    present_with(n, &p, 1);
+    if (n->fb_dirty) {
+        n->panel_unsure = 1;                            /* 面板上是新場景加標記，存檔裡還是舊的：下一次不能拿存檔當舊畫面 */
+    }
+}
+
+/* 一輪結束時決定面板要不要動、怎麼動（見 node_refresh.h 的規則）：和存檔裡的舊畫面比，完全一樣就不刷新、不寫存檔。
+ * 順序：先讀存檔比對（fb_save 之後存檔就是新畫面了，而且兩者共用同一塊暫存區），再存檔，再刷新。 */
+static void present_cycle(node *n)
+{
+    const node_board *b = n->cfg.board;
+    node_refresh_in in;
+    node_refresh_plan p;
+    size_t sz = packed_size(b);
+    uint8_t *tmp = fb_scratch(n, sz);
+    node_rect none;
+
+    if (!n->fb_dirty && !n->offline) {
+        return;
+    }
+    none.x = 0; none.y = 0; none.w = 0; none.h = 0;
+    in.req = n->fb_dirty ? n->refresh_req : NODE_REFRESH_AUTO;
+    in.have_baseline = 0;
+    in.changed = none;
+    in.width = b->scene.width; in.height = b->scene.height;
+    in.partial_max = partial_cap(n);
+    in.partial_n = n->partial_n;
+    if (!b->emissive && !n->panel_unsure) {              /* 發光螢幕不比對（沒有「舊畫面不用重畫」的需要，也沒有可信的存檔）；不確定時整頁 */
+        if (!n->fb_dirty) {
+            in.have_baseline = 1;                        /* 沒有新場景（只是回來上線了）：RAM 裡的畫面就是面板上的畫面 */
+        } else if (tmp != NULL && n->plat.store_get(n->plat.ctx, "fb", tmp, sz) == (int)sz) {
+            in.have_baseline = 1;
+            (void)node_fb_diff_packed(tmp, bpp_of(b), n->fb, b->scene.width, b->scene.height, &in.changed);
+        }
+    }
+    if (n->offline) {                                    /* 面板上還留著離線標記：這一次要一起擦掉 */
+        node_rect m = marker_rect(b);
+
+        in.changed = node_rect_union(&in.changed, &m);
+    }
+    p = node_refresh_decide(&in);
+    if (p.mode == NODE_PRESENT_SKIP) {
+        logf_(n, "epd skip unchanged");
+        n->result.present_mode = NODE_PRESENT_SKIP;
+        n->result.partial_n = n->partial_n;
+        return;
+    }
+    if (n->fb_dirty) {
+        fb_save(n);
+    }
+    present_with(n, &p, 0);
 }
 
 static void link_down(node *n)
@@ -1805,7 +1948,7 @@ static void finish_failed(node *n)
     n->failures = n->failures < 65535u ? n->failures + 1u : 65535u;
     if (n->failures >= n->cfg.offline_after && !n->offline) {
         n->offline = 1;
-        present(n, 1);
+        present_offline_marker(n);
     }
     n->result.sleep_seconds = backoff_seconds(n);
     n->result.connected = 0;
@@ -1947,7 +2090,7 @@ static int node_cycle_once(node *n)
     size_t mlen;
 
     memset(&n->result, 0, sizeof(n->result));
-    n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->hold_until = 0u; n->hint_set = 0;
+    n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0;
     ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
     n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0; n->hold_t = 0u;
     n->t_start = now(n);
@@ -2015,8 +2158,9 @@ static int node_cycle_once(node *n)
         }
         hold = screen_hold_active(n);
         if (hold && n->fb_dirty) {
-            present(n, 0);                       /* 連線一直開著：app 的畫面立刻上屏，不等收尾（收尾之後螢幕早就滅了） */
+            present_full(n);                     /* 連線一直開著：app 的畫面立刻上屏，不等收尾（收尾之後螢幕早就滅了） */
             n->fb_dirty = 0;
+            n->refresh_req = NODE_REFRESH_AUTO;
         }
         /* 時間一定要在 handle_deliver 之後才讀：begin 會把 ota_last 設成「現在」，若 t 是更早讀的，
          * (t - ota_last) 在無號數下會繞成超大值，馬上被當成 OTA 閒置逾時而丟掉（2026-11-17 真機 begin 後 2ms
@@ -2114,14 +2258,7 @@ static int node_cycle_once(node *n)
         n->last_interval = want;
         n->result.sleep_seconds = want;
         close_session(n);
-        if (n->fb_dirty) {
-            fb_save(n);
-        }
-        if (n->fb_dirty) {
-            present(n, 0);
-        } else if (n->offline) {
-            present(n, 0);                       /* 回來了但畫面沒變：把離線標記擦掉（一次刷新） */
-        }
+        present_cycle(n);                        /* 新場景：和存檔比，沒變就不刷新；回來了但畫面沒變而面板上有離線標記：把它擦掉 */
         n->offline = 0;
         n->result.sleep_seconds = clamp_sleep(n, want);
     }

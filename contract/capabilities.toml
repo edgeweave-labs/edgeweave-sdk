@@ -54,6 +54,10 @@
 #   都是新名字或選用欄位，所以 contract_version 不變。
 # HA 橋接（SPEC-E1002 C 塊）：
 #   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱；權限 read）、ha.control（呼叫服務；權限 control，白名單）與型別 HaEntity：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
+# 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
+#   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
+#   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
+#   - 「沒變就不刷新」不需要契約：節點核心在一輪結束時拿新畫面和存的舊畫面比，完全一樣就不刷面板，所有電子紙節點都適用。
 
 contract_version = 0
 
@@ -77,6 +81,10 @@ network = "借網路"
 ElementKind = ["text", "rect", "polyline", "mask", "image"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
+# show 的 refresh 參數：auto（預設）＝節點自己決定（畫面完全沒變就不刷、改變的範圍小就只刷那一塊、連續局部到 partial_max 次就整頁一次）；
+# full＝這次一定整頁刷新、連續局部次數歸零（畫面沒變也刷；Hub 每天夜間用它把局部刷新累積的偏色洗掉）；
+# partial＝這次強制局部刷新、不看 partial_max 與面積（只給實驗用：次數沒有上限，白色會逐次偏藍；不支援局部的螢幕當 auto）。
+RefreshMode = ["auto", "full", "partial"]
 ButtonEvent = ["down", "up", "click", "long"]
 TouchKind   = ["tap", "down", "move", "up"]
 WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
@@ -130,11 +138,16 @@ permission = "control"
   sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
   max_image_bytes = "int?"      # image 元素 bits 的長度上限；省略＝這塊螢幕不收 image（場景含 image 就整份拒絕）
   panel_rgb    = "map<text>?"   # 色名 → 面板實拍色 "#rrggbb"（palette 每個色名都要有；轉圖時當抖動目標，比理想 RGB 好看）；省略＝用 [colors] 的理想色
+  partial_max  = "int?"         # 電子紙：連續局部刷新幾次之後，下一次改整頁（Spectra 6 局部刷新會讓白色逐次偏藍，要定期整頁洗掉）；省略或 0＝不支援局部刷新，一律整頁
   emissive     = "bool?"        # true＝螢幕自己發光（LCD／OLED，白底很刺眼）；省略或 false＝反射式（電子紙）。只是事實宣告，配色由 app 選
 
   [capability."display.scene".methods.show]
-  summary = "next_wake_seconds（選用）：呼叫方預計這麼多秒之後才會再找這個節點；會睡覺的節點可以睡這麼久（見 node.sleep）。只有場景被接受時才記下。"
-  args   = { scene = "Scene", next_wake_seconds = "int?" }
+  summary = """next_wake_seconds（選用）：呼叫方預計這麼多秒之後才會再找這個節點；會睡覺的節點可以睡這麼久（見 node.sleep）。只有場景被接受時才記下。
+refresh（選用，預設 auto）：電子紙怎麼刷新。auto＝節點自己決定：新畫面和面板上的舊畫面完全一樣就不刷新（也不重存畫面）；改變的外框不到整頁一半、而且連續局部刷新還沒到 spec.partial_max 次就只刷那一塊；否則整頁（連續局部次數歸零）。
+full＝一定整頁（歸零），畫面沒變也刷，用來洗掉局部刷新累積的偏色（Hub 每天夜間對支援局部刷新的螢幕送一次）。
+partial＝強制局部、不受 partial_max 與面積限制，只給實驗用（沒有人替你洗白，白色會逐次偏藍）；沒有舊畫面可比對、或這塊螢幕不支援局部刷新時當 auto。
+一輪裡 show 好幾次時取最強的（full 勝過 partial 勝過 auto）。發光螢幕（LCD／OLED）沒有這回事，refresh 被接受但不影響行為。"""
+  args   = { scene = "Scene", next_wake_seconds = "int?", refresh = "RefreshMode?" }
   result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 
   [capability."display.scene".methods.snapshot]

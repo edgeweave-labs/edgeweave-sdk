@@ -15,6 +15,7 @@
 #include <bl_driver.h>
 #include <weave_scene.h>
 
+#include "node_refresh.h"
 #include "node_sha256.h"
 #include "touch_cal.h"
 
@@ -58,6 +59,7 @@ typedef struct {
     weave_spec scene;                 /* display.scene 的規格（渲染用） */
     const char *screen_cap_id;
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
+    unsigned partial_max;             /* 連續局部刷新的上限；0＝這塊板子不支援局部刷新（boards toml 的 spec.partial_max，契約 display.scene.spec.partial_max） */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */
@@ -76,6 +78,13 @@ typedef struct {
     int reset;
 } node_logread;
 
+/* ---- display_present_ex 的刷新指示（node_refresh_decide 的結果）：整頁或局部 */
+typedef struct {
+    int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
+    node_rect rect;                   /* 改變的外框（沒對齊；板子自己依面板的限制放大，例如 E1002 的 x 要 8 的倍數） */
+    unsigned partial_n;               /* 這一次之後的連續局部次數（整頁＝0） */
+} node_present;
+
 /* ---- 平台函式表 */
 typedef struct {
     void *ctx;
@@ -88,6 +97,9 @@ typedef struct {
     int (*random)(void *ctx, void *buf, size_t n);                                    /* 0 成功 */
     /* 把 framebuffer（每像素 1 byte，palette 索引）交給面板；會阻塞到刷新完成。 */
     int (*display_present)(void *ctx, const uint8_t *fb, int width, int height);
+    /* 同上，但帶刷新指示（可為 NULL＝不支援局部刷新）：給了就一律用它（整頁也是），info 一定有；沒給就用 display_present、一律整頁。
+     * 板子宣告了 spec.partial_max 卻沒給這個函式，核心不會要求局部刷新。局部時 fb 仍是完整的新畫面，rect 是要驅動的外框。 */
+    int (*display_present_ex)(void *ctx, const uint8_t *fb, int width, int height, const node_present *info);
     /* 小量持久資料（NVS）：get 回傳長度或 -1；put 回傳 0 成功。 */
     int (*store_get)(void *ctx, const char *key, void *buf, size_t cap);
     int (*store_put)(void *ctx, const char *key, const void *buf, size_t len);
@@ -199,7 +211,10 @@ typedef struct {
     uint32_t sleep_seconds;
     uint32_t missed, failures;        /* 這次結束之後的值（持久） */
     int offline;
-    int presented;                    /* 這次有沒有刷新面板 */
+    int presented;                    /* 這次有沒有刷新面板（跳過＝沒變＝0） */
+    int present_mode;                 /* NODE_PRESENT_NONE／SKIP／FULL／PARTIAL：這次面板怎麼處理（沒變就不刷新、局部刷新） */
+    node_rect present_rect;           /* 局部時是驅動的外框，整頁時是整頁，其他是空的 */
+    unsigned partial_n;               /* 這次之後的連續局部刷新次數（持久，跨深睡） */
     int wake_reason;
     char boot_id[17];
 } node_result;
@@ -277,6 +292,7 @@ struct node {
     int answered;
     uint32_t answer_sleep_s;          /* 0＝沒人給間隔 */
     int fb_dirty;
+    int refresh_req;                  /* 這一輪 show 帶的 refresh（NODE_REFRESH_*；多次 show 取最強的：full > partial > auto） */
     uint32_t hold_until;              /* 0＝沒有 */
     int hint_set;
     uint32_t hint_s, hint_at;
@@ -286,6 +302,8 @@ struct node {
     int offline;
     ew_tcal tcal;                     /* 觸控校準（store "tcal"；node_init 讀進來）：預設是板子的預設，tcal_stored＝存過 */
     int tcal_stored;
+    unsigned partial_n;               /* 連續局部刷新次數（state 的第 11 個 byte）：整頁歸零；面板上累積了幾次局部刷新，不能只靠 RAM */
+    int panel_unsure;                 /* 1＝面板上現在是什麼不確定（上次刷新失敗，或畫了離線標記但存檔沒跟上）：下一次一定整頁（state 的第 12 個 byte） */
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, wired_again;

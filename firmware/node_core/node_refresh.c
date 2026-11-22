@@ -1,0 +1,139 @@
+#include "node_refresh.h"
+
+int node_rect_is_empty(const node_rect *r)
+{
+    return r->w <= 0 || r->h <= 0;
+}
+
+long node_rect_area(const node_rect *r)
+{
+    return node_rect_is_empty(r) ? 0L : (long)r->w * (long)r->h;
+}
+
+node_rect node_rect_union(const node_rect *a, const node_rect *b)
+{
+    node_rect u;
+    int x1, y1;
+
+    if (node_rect_is_empty(a)) {
+        return *b;
+    }
+    if (node_rect_is_empty(b)) {
+        return *a;
+    }
+    u.x = a->x < b->x ? a->x : b->x;
+    u.y = a->y < b->y ? a->y : b->y;
+    x1 = a->x + a->w > b->x + b->w ? a->x + a->w : b->x + b->w;
+    y1 = a->y + a->h > b->y + b->h ? a->y + a->h : b->y + b->h;
+    u.w = x1 - u.x;
+    u.h = y1 - u.y;
+    return u;
+}
+
+const char *node_refresh_why_name(int why)
+{
+    static const char *const N[] = {"forced_full", "no_baseline", "unchanged", "no_partial", "forced_partial", "over_half", "cap", "partial"};
+
+    return why >= 0 && why < (int)(sizeof(N) / sizeof(N[0])) ? N[why] : "unknown";
+}
+
+node_refresh_plan node_refresh_decide(const node_refresh_in *in)
+{
+    node_refresh_plan p;
+    node_rect whole;
+
+    whole.x = 0; whole.y = 0; whole.w = in->width; whole.h = in->height;
+    p.mode = NODE_PRESENT_FULL;
+    p.rect = whole;
+    p.partial_n = 0u;
+    if (in->req == NODE_REFRESH_FULL) {
+        p.why = NODE_WHY_FORCED_FULL;
+        return p;
+    }
+    if (!in->have_baseline) {
+        p.why = NODE_WHY_NO_BASELINE;
+        return p;
+    }
+    if (node_rect_is_empty(&in->changed)) {
+        p.mode = NODE_PRESENT_SKIP;
+        p.rect.x = 0; p.rect.y = 0; p.rect.w = 0; p.rect.h = 0;
+        p.partial_n = in->partial_n;
+        p.why = NODE_WHY_UNCHANGED;
+        return p;
+    }
+    if (in->partial_max == 0u) {
+        p.why = NODE_WHY_NO_PARTIAL;
+        return p;
+    }
+    if (in->req == NODE_REFRESH_PARTIAL) {
+        p.mode = NODE_PRESENT_PARTIAL;
+        p.rect = in->changed;
+        p.partial_n = in->partial_n + 1u;
+        p.why = NODE_WHY_FORCED_PARTIAL;
+        return p;
+    }
+    if (2L * node_rect_area(&in->changed) > (long)in->width * (long)in->height) {
+        p.why = NODE_WHY_OVER_HALF;
+        return p;
+    }
+    if (in->partial_n >= in->partial_max) {
+        p.why = NODE_WHY_CAP;
+        return p;
+    }
+    p.mode = NODE_PRESENT_PARTIAL;
+    p.rect = in->changed;
+    p.partial_n = in->partial_n + 1u;
+    p.why = NODE_WHY_PARTIAL;
+    return p;
+}
+
+/* 逐像素比：同一個迴圈，舊畫面怎麼取由 get 決定（兩個公開函式只差在這裡） */
+typedef unsigned (*px_get)(const void *old, size_t i, unsigned bpp);
+
+static unsigned get_plain(const void *old, size_t i, unsigned bpp)
+{
+    (void)bpp;
+    return ((const uint8_t *)old)[i];
+}
+
+static unsigned get_packed(const void *old, size_t i, unsigned bpp)
+{
+    size_t bit = i * bpp;
+
+    return (unsigned)((((const uint8_t *)old)[bit >> 3] >> (bit & 7u)) & ((1u << bpp) - 1u));
+}
+
+static size_t diff(const void *old, unsigned bpp, px_get get, const uint8_t *new_px, int width, int height, node_rect *bbox)
+{
+    int x, y, x0 = width, y0 = height, x1 = -1, y1 = -1;
+    size_t n = 0, i = 0;
+    unsigned mask = bpp >= 8u ? 0xFFu : ((1u << bpp) - 1u);
+
+    for (y = 0; y < height; ++y) {
+        for (x = 0; x < width; ++x, ++i) {
+            if (get(old, i, bpp) != (unsigned)(new_px[i] & mask)) {
+                ++n;
+                if (x < x0) { x0 = x; }
+                if (x > x1) { x1 = x; }
+                if (y < y0) { y0 = y; }
+                y1 = y;
+            }
+        }
+    }
+    if (n == 0u) {
+        bbox->x = 0; bbox->y = 0; bbox->w = 0; bbox->h = 0;
+    } else {
+        bbox->x = x0; bbox->y = y0; bbox->w = x1 - x0 + 1; bbox->h = y1 - y0 + 1;
+    }
+    return n;
+}
+
+size_t node_fb_diff(const uint8_t *old_px, const uint8_t *new_px, int width, int height, node_rect *bbox)
+{
+    return diff(old_px, 8u, get_plain, new_px, width, height, bbox);
+}
+
+size_t node_fb_diff_packed(const uint8_t *old_packed, unsigned bpp, const uint8_t *new_px, int width, int height, node_rect *bbox)
+{
+    return diff(old_packed, bpp, get_packed, new_px, width, height, bbox);
+}
