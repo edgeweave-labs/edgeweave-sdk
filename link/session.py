@@ -11,7 +11,10 @@ from link import wire
 
 CH_CONTROL, CH_RELIABLE, CH_REALTIME = 0, 1, 2
 DEFAULT_MAX_RX = 2048          # 我們願意收的單一 frame payload 上限（不含 3 bytes frame header）
-DEFAULT_MAX_MESSAGE = 256 * 1024
+# 單一邏輯訊息（可跨很多 frame）的上限；這是實作的設定，不是 BorrowLink 線格式的限制（協定只規定每個 frame ≤ max_rx_payload，
+# 邏輯訊息的上限由各端自己定）。800×480 的 snapshot（idx8、每像素 1 byte）是 384,000 bytes，原本的 256 KiB 會被 RESET：LIMIT_EXCEEDED。
+# 1 MiB 夠到約 100 萬像素的 snapshot；再大的螢幕要先改 snapshot 的格式（打包），不要再加大這個數字。
+DEFAULT_MAX_MESSAGE = 1024 * 1024
 MAX_RECORD = 0xFFFF            # length 欄位只有 2 bytes
 HANDSHAKE_TIMEOUT = 5.0
 
