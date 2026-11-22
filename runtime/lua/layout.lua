@@ -624,5 +624,8 @@ function L.notice(spec, o)
   return { background = bg, elements = els }
 end
 
+-- 給 layout_panels.lua（大螢幕的整頁版面）共用的小工具；app 不要直接用。
+L._internal = { has = has, margin = margin, tier_list = tier_list, level_colors = level_colors }
+
 weave.layout = L
 return L

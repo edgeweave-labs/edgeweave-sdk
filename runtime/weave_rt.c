@@ -27,6 +27,8 @@ extern const char rt_weave_src[];
 extern const size_t rt_weave_len;
 extern const char rt_layout_src[];
 extern const size_t rt_layout_len;
+extern const char rt_layout_panels_src[];
+extern const size_t rt_layout_panels_len;
 
 #define MEM_LIMIT (64u * 1024u * 1024u)
 #define DEFAULT_CPU_BUDGET_S 2.0
@@ -505,6 +507,12 @@ int main(int argc, char **argv)
     lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
     if (!run_embedded(L, rt_layout_src, rt_layout_len, "=layout", 1)) {
         fprintf(stderr, "layout.lua 載入失敗：%s\n", lua_tostring(L, -1));
+        return 4;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_layout_panels_src, rt_layout_panels_len, "=layout_panels", 1)) {
+        fprintf(stderr, "layout_panels.lua 載入失敗：%s\n", lua_tostring(L, -1));
         return 4;
     }
     lua_pop(L, 1);
