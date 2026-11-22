@@ -72,8 +72,9 @@ def generate(board_ref):
     out.append("static const node_board EDGEWEAVE_BOARD = {")
     out.append("    %s," % cstr(b["id"]))
     out.append("    EDGEWEAVE_CAPS, %d," % len(descs))
-    out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d}," % (
-        sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"], sp["max_mask_bytes"]))
+    out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d, %d}," % (
+        sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"], sp["max_mask_bytes"],
+        sp.get("max_image_bytes", 0)))
     out.append("    %s," % cstr(sid))
     out.append("    %d" % (1 if sp.get("emissive") else 0))
     out.append("};")

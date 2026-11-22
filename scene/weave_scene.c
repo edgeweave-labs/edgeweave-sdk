@@ -16,7 +16,7 @@ typedef struct {
     size_t glyph_bytes;
 } tier_def;
 
-_Static_assert(WEAVE_ELEM__COUNT == 4, "元素種類變了：validate／render 要一起改");
+_Static_assert(WEAVE_ELEM__COUNT == 5, "元素種類變了：validate／render 要一起改");
 _Static_assert(WEAVE_TIER__COUNT == 3, "字級變了：度量表要一起改");
 
 static const tier_def TIERS[] = {
@@ -68,7 +68,8 @@ const char *weave_code_name(int32_t code)
         "ok", "bad_spec", "too_many_elements", "bad_background", "unknown_kind", "missing_field",
         "unknown_color", "unknown_tier", "bad_utf8", "glyph_missing", "non_positive_size",
         "out_of_bounds", "too_few_points", "too_many_points", "bad_stroke", "mask_too_large",
-        "mask_size_mismatch", "fb_too_small", "bad_radius",
+        "mask_size_mismatch", "fb_too_small", "bad_radius", "image_unsupported", "bad_bpp",
+        "image_too_large", "image_size_mismatch", "bad_pixel_index",
     };
     if (code < 0 || code >= WEAVE_E_COUNT) {
         return "unknown";
@@ -157,6 +158,19 @@ static int64_t mask_stride(int64_t w)
     return (w + 7) / 8;
 }
 
+static int64_t image_stride(int64_t w, int64_t bpp)
+{
+    return (w * bpp + 7) / 8;
+}
+
+/* image 第 (x, y) 個像素的 palette 索引（bits 長度已由 validate 檢查過）。 */
+static uint32_t image_pixel(const weave_element *e, int64_t x, int64_t y)
+{
+    int64_t bit = x * e->bpp;
+    uint8_t byte = e->bits[y * image_stride(e->w, e->bpp) + bit / 8];
+    return (uint32_t)((byte >> (8 - e->bpp - (int)(bit % 8))) & ((1u << e->bpp) - 1u));
+}
+
 /* ---- validate -------------------------------------------------------------- */
 
 static int in_bounds(const weave_spec *spec, int64_t x, int64_t y, int64_t w, int64_t h)
@@ -175,7 +189,7 @@ static weave_status validate_element(const weave_spec *spec, const weave_element
     if (e->kind >= WEAVE_ELEM__COUNT) {
         return status(WEAVE_E_UNKNOWN_KIND, idx);
     }
-    if (palette_index(spec, e->color) < 0) {
+    if (e->kind != WEAVE_ELEM_IMAGE && palette_index(spec, e->color) < 0) {   /* image 的顏色來自像素索引，不用 color */
         return status(WEAVE_E_UNKNOWN_COLOR, idx);
     }
 
@@ -243,6 +257,43 @@ static weave_status validate_element(const weave_spec *spec, const weave_element
         for (i = 0; i < e->point_ints; i += 2) {
             if (!in_bounds(spec, e->points[i], e->points[i + 1], e->stroke, e->stroke)) {
                 return status(WEAVE_E_OUT_OF_BOUNDS, idx);
+            }
+        }
+        return status(WEAVE_OK, idx);
+    }
+
+    case WEAVE_ELEM_IMAGE: {
+        int64_t need, x, y;
+        if ((e->has & (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H | WEAVE_HAS_BPP)) !=
+                (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H | WEAVE_HAS_BPP) ||
+            (e->bits == NULL && e->bits_len != 0u)) {
+            return status(WEAVE_E_MISSING_FIELD, idx);
+        }
+        if (spec->max_image_bytes == 0u) {
+            return status(WEAVE_E_IMAGE_UNSUPPORTED, idx);
+        }
+        if (e->bpp != 1 && e->bpp != 2 && e->bpp != 4) {
+            return status(WEAVE_E_BAD_BPP, idx);
+        }
+        if (e->w <= 0 || e->h <= 0) {
+            return status(WEAVE_E_NON_POSITIVE_SIZE, idx);
+        }
+        /* 信任檢查先於邊界檢查：它們限制 render 會讀多少外部記憶體 */
+        need = image_stride(e->w, e->bpp) * (int64_t)e->h;
+        if (need > (int64_t)spec->max_image_bytes || (int64_t)e->bits_len > (int64_t)spec->max_image_bytes) {
+            return status(WEAVE_E_IMAGE_TOO_LARGE, idx);
+        }
+        if ((int64_t)e->bits_len != need) {
+            return status(WEAVE_E_IMAGE_SIZE_MISMATCH, idx);
+        }
+        if (!in_bounds(spec, e->x, e->y, e->w, e->h)) {
+            return status(WEAVE_E_OUT_OF_BOUNDS, idx);
+        }
+        for (y = 0; y < e->h; ++y) {
+            for (x = 0; x < e->w; ++x) {
+                if (image_pixel(e, x, y) >= spec->palette_count) {
+                    return status(WEAVE_E_BAD_PIXEL_INDEX, idx);
+                }
             }
         }
         return status(WEAVE_OK, idx);
@@ -416,6 +467,17 @@ static void draw_mask(canvas *c, const weave_element *e, uint8_t v)
     }
 }
 
+/* image：整塊蓋掉底下的內容；像素值就是 palette 索引（validate 已檢查過索引在範圍內）。 */
+static void draw_image(canvas *c, const weave_element *e)
+{
+    int32_t y, x;
+    for (y = 0; y < e->h; ++y) {
+        for (x = 0; x < e->w; ++x) {
+            put(c, (int64_t)e->x + x, (int64_t)e->y + y, (uint8_t)image_pixel(e, x, y));
+        }
+    }
+}
+
 static int64_t iabs64(int64_t a)
 {
     return a < 0 ? -a : a;
@@ -470,7 +532,7 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
 
     for (i = 0; i < scene->count; ++i) {
         const weave_element *e = &scene->elements[i];
-        uint8_t v = (uint8_t)palette_index(spec, e->color);
+        uint8_t v = e->kind == WEAVE_ELEM_IMAGE ? 0u : (uint8_t)palette_index(spec, e->color);
         switch (e->kind) {
         case WEAVE_ELEM_TEXT:
             draw_text(&c, e, v);
@@ -482,6 +544,9 @@ weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint
             for (p = 0; p + 3u < e->point_ints; p += 2u) {
                 draw_line(&c, e->points[p], e->points[p + 1], e->points[p + 2], e->points[p + 3], e->stroke, v);
             }
+            break;
+        case WEAVE_ELEM_IMAGE:
+            draw_image(&c, e);
             break;
         default:
             draw_mask(&c, e, v);
@@ -528,6 +593,7 @@ static int element_box(const weave_element *e, int64_t *bx, int64_t *by, int64_t
         return 1;
     case WEAVE_ELEM_RECT:
     case WEAVE_ELEM_MASK:
+    case WEAVE_ELEM_IMAGE:
         if ((e->has & (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H)) !=
                 (WEAVE_HAS_X | WEAVE_HAS_Y | WEAVE_HAS_W | WEAVE_HAS_H) || e->w <= 0 || e->h <= 0) {
             return 0;
@@ -649,6 +715,9 @@ weave_status weave_render_outline(const weave_spec *spec, const weave_scene *sce
                 draw_line(&c, e->points[p], e->points[p + 1], e->points[p + 2], e->points[p + 3], e->stroke,
                           WEAVE_OUTLINE_GHOST);
             }
+            break;
+        case WEAVE_ELEM_IMAGE:
+            fill_rect(&c, e->x, e->y, e->w, e->h, WEAVE_OUTLINE_GHOST);
             break;
         default:
             draw_mask(&c, e, WEAVE_OUTLINE_GHOST);

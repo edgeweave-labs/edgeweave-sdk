@@ -15,6 +15,7 @@ INT32_MAX, INT32_MIN = 2 ** 31 - 1, -2 ** 31
 
 HAS = {"x": 0x01, "y": 0x02, "w": 0x04, "h": 0x08, "stroke": 0x10}
 HAS_RADIUS = 0x20
+HAS_BPP = 0x40
 KIND_UNKNOWN = 255
 
 OUTLINE_OUTSIDE, OUTLINE_SCREEN, OUTLINE_SCREEN_EDGE, OUTLINE_GHOST, OUTLINE_OK, OUTLINE_BAD = range(6)
@@ -39,13 +40,18 @@ ZH = {
     "mask_size_mismatch": "遮罩 bits 的長度和 w×h 對不上",
     "fb_too_small": "framebuffer 太小",
     "bad_radius": "圓角半徑不合法（要 0–8，而且不能大於短邊的一半）",
+    "image_unsupported": "這塊螢幕不收圖片（spec 沒有 max_image_bytes）",
+    "bad_bpp": "圖片的 bpp 要是 1、2 或 4",
+    "image_too_large": "圖片超過 max_image_bytes",
+    "image_size_mismatch": "圖片 bits 的長度和 w、h、bpp 對不上",
+    "bad_pixel_index": "圖片有像素的索引超出調色盤",
 }
 
 
 class Element(ctypes.Structure):
     _fields_ = [("kind", ctypes.c_uint8), ("has", ctypes.c_uint8), ("filled", ctypes.c_uint8),
                 ("x", ctypes.c_int32), ("y", ctypes.c_int32), ("w", ctypes.c_int32), ("h", ctypes.c_int32),
-                ("stroke", ctypes.c_int32), ("radius", ctypes.c_int32),
+                ("stroke", ctypes.c_int32), ("radius", ctypes.c_int32), ("bpp", ctypes.c_int32),
                 ("color", ctypes.c_char_p), ("text", ctypes.c_char_p), ("text_len", ctypes.c_uint32),
                 ("tier", ctypes.c_char_p), ("points", ctypes.POINTER(ctypes.c_int32)),
                 ("point_ints", ctypes.c_uint32), ("bits", ctypes.POINTER(ctypes.c_uint8)),
@@ -60,7 +66,8 @@ class SpecStruct(ctypes.Structure):
     _fields_ = [("width", ctypes.c_int32), ("height", ctypes.c_int32),
                 ("palette", ctypes.POINTER(ctypes.c_char_p)), ("palette_count", ctypes.c_uint32),
                 ("tiers", ctypes.POINTER(ctypes.c_char_p)), ("tier_count", ctypes.c_uint32),
-                ("max_elements", ctypes.c_uint32), ("max_mask_bytes", ctypes.c_uint32)]
+                ("max_elements", ctypes.c_uint32), ("max_mask_bytes", ctypes.c_uint32),
+                ("max_image_bytes", ctypes.c_uint32)]
 
 
 class BoxStruct(ctypes.Structure):
@@ -130,7 +137,8 @@ class SceneLib:
         keep += [pal_a, tier_a]
         return SpecStruct(_sat(spec["width"]), _sat(spec["height"]), ctypes.cast(pal_a, ctypes.POINTER(ctypes.c_char_p)),
                           len(pal), ctypes.cast(tier_a, ctypes.POINTER(ctypes.c_char_p)), len(tiers),
-                          min(spec["max_elements"], 2 ** 32 - 1), min(spec["max_mask_bytes"], 2 ** 32 - 1))
+                          min(spec["max_elements"], 2 ** 32 - 1), min(spec["max_mask_bytes"], 2 ** 32 - 1),
+                          min(spec.get("max_image_bytes") or 0, 2 ** 32 - 1))
 
     def _scene(self, scene, keep):
         els = scene.get("elements", [])
@@ -149,6 +157,10 @@ class SceneLib:
                 r = e["radius"]
                 has |= HAS_RADIUS
                 ce.radius = _sat(r) if isinstance(r, int) and not isinstance(r, bool) else -1
+            if e.get("bpp") is not None:          # 同 radius：寫了就算數，型別不對當成不合法的 bpp
+                b = e["bpp"]
+                has |= HAS_BPP
+                ce.bpp = _sat(b) if isinstance(b, int) and not isinstance(b, bool) else -1
             ce.has = has
             ce.filled = 1 if e.get("filled") is True else 0
             if isinstance(e.get("color"), str):

@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char *const KIND_NAMES[] = {"text", "rect", "polyline", "mask"};   /* 同契約的 ElementKind 順序 */
+static const char *const KIND_NAMES[] = {"text", "rect", "polyline", "mask", "image"};   /* 同契約的 ElementKind 順序 */
 
 static int32_t sat32(int64_t v)
 {
@@ -50,7 +50,7 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
             unsigned j;
             if (ncbor_r_text(r, &v, &vl) != 0) { return bad(err, errcap, "scene: bad kind"); }
             e->kind = WEAVE_KIND_UNKNOWN;
-            for (j = 0; j < 4; ++j) {
+            for (j = 0; j < sizeof(KIND_NAMES) / sizeof(KIND_NAMES[0]); ++j) {
                 if (ncbor_text_is(v, vl, KIND_NAMES[j])) { e->kind = (uint8_t)j; }
             }
         } else if (ncbor_text_is(k, kl, "color") || ncbor_text_is(k, kl, "tier")) {
@@ -68,7 +68,8 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
             e->text = v;
             e->text_len = (uint32_t)vl;
         } else if (ncbor_text_is(k, kl, "x") || ncbor_text_is(k, kl, "y") || ncbor_text_is(k, kl, "w") ||
-                   ncbor_text_is(k, kl, "h") || ncbor_text_is(k, kl, "stroke") || ncbor_text_is(k, kl, "radius")) {
+                   ncbor_text_is(k, kl, "h") || ncbor_text_is(k, kl, "stroke") || ncbor_text_is(k, kl, "radius") ||
+                   ncbor_text_is(k, kl, "bpp")) {
             int64_t iv;
             if (ncbor_r_int(r, &iv) != 0) { return bad(err, errcap, "scene: bad integer field"); }
             if (ncbor_text_is(k, kl, "x")) { e->x = sat32(iv); e->has |= WEAVE_HAS_X; }
@@ -76,7 +77,8 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
             else if (ncbor_text_is(k, kl, "w")) { e->w = sat32(iv); e->has |= WEAVE_HAS_W; }
             else if (ncbor_text_is(k, kl, "h")) { e->h = sat32(iv); e->has |= WEAVE_HAS_H; }
             else if (ncbor_text_is(k, kl, "stroke")) { e->stroke = sat32(iv); e->has |= WEAVE_HAS_STROKE; }
-            else { e->radius = sat32(iv); e->has |= WEAVE_HAS_RADIUS; }
+            else if (ncbor_text_is(k, kl, "radius")) { e->radius = sat32(iv); e->has |= WEAVE_HAS_RADIUS; }
+            else { e->bpp = sat32(iv); e->has |= WEAVE_HAS_BPP; }
         } else if (ncbor_text_is(k, kl, "filled")) {
             int b;
             if (ncbor_r_bool(r, &b) != 0) { return bad(err, errcap, "scene: bad filled"); }

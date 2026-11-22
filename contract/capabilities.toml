@@ -46,6 +46,12 @@
 # 觸控校準（touch bar 的 SET → TOUCH，lcd349 韌體 v0.1.10）：
 #   - input.touch 加三個方法 calibration_get／calibration_set／calibration_reset（觸控軸的轉換 {swap, flip_x, flip_y}，節點自己存、重開機還在）：
 #     只是這個能力種類多了方法，沒宣告它們的節點（其他板子、舊韌體）照舊，所以 contract_version 不變。方法名不用點：app 端的能力物件把方法名當函式名。
+# 圖片元素與相框（SPEC-E1002 的 B 塊）：
+#   - ElementKind 加 image（索引像素的圖片）；Element 加選用的 bpp；display.scene.spec 加選用的 max_image_bytes（沒宣告＝這塊螢幕不收 image）
+#     與 panel_rgb（每個 palette 色名對應的實拍色，轉圖時當抖動目標）。舊板子都不宣告，行為不變。
+#   - Element 的 color 改成選用（image 沒有單一顏色）：其他種類沒給 color 仍然整份拒絕（unknown_color），只是檢查從契約層移到場景驗證器。
+#   - 新增 photo.library（host 提供：資料夾裡的照片，隨機不重複，轉成螢幕的 image 元素）：新的能力種類。
+#   都是新名字或選用欄位，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -66,7 +72,7 @@ network = "借網路"
 # ---------------------------------------------------------------- 列舉與色表
 
 [enums]
-ElementKind = ["text", "rect", "polyline", "mask"]
+ElementKind = ["text", "rect", "polyline", "mask", "image"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 ButtonEvent = ["down", "up", "click", "long"]
@@ -120,6 +126,8 @@ permission = "control"
   max_mask_bytes = "int"
   refresh      = "Refresh"
   sleepy       = "bool"         # true 表示指令走信箱，醒來才顯示
+  max_image_bytes = "int?"      # image 元素 bits 的長度上限；省略＝這塊螢幕不收 image（場景含 image 就整份拒絕）
+  panel_rgb    = "map<text>?"   # 色名 → 面板實拍色 "#rrggbb"（palette 每個色名都要有；轉圖時當抖動目標，比理想 RGB 好看）；省略＝用 [colors] 的理想色
   emissive     = "bool?"        # true＝螢幕自己發光（LCD／OLED，白底很刺眼）；省略或 false＝反射式（電子紙）。只是事實宣告，配色由 app 選
 
   [capability."display.scene".methods.show]
@@ -142,13 +150,16 @@ elements   = "list<Element>"
 #                                              filled 與否都適用，不能大於 min(w,h)/2；省略或 0＝直角，舊場景照舊）
 #   polyline points stroke color        （點座標是畫筆的左上角，畫筆是 stroke×stroke 方塊）
 #   mask     x y w h color bits         （1 bpp，1＝塗 color，0＝保留底色；bits 長度必須恰為 ceil(w/8)*h）
+#   image    x y w h bpp bits           （不用 color。每個像素是 palette 的索引，bpp 位元（1、2 或 4），列優先、高位在左、每列補齊到整個位元組；
+#                                         bits 長度必須恰為 ceil(w*bpp/8)*h，索引不得超過 palette 長度（補齊的位元不檢查）；
+#                                         bits 不得超過 spec.max_image_bytes，spec 沒宣告 max_image_bytes 就整份拒絕；畫的時候整塊蓋掉底下的內容）
 [types.Element]
 kind   = "ElementKind"
 x      = "int?"
 y      = "int?"
 w      = "int?"
 h      = "int?"
-color  = "Color"
+color  = "Color?"              # text、rect、polyline、mask 一定要有（沒有＝unknown_color）；image 不用
 text   = "text?"               # 只能含該字級度量表涵蓋的字符（ASCII 0x20–0x7E）
 tier   = "Tier?"
 filled = "bool?"
@@ -156,6 +167,7 @@ radius = "int?"                # 只對 rect 有效：圓角半徑 0–8，超�
 points = "list<int>?"          # x0,y0,x1,y1,...
 stroke = "int?"                # 線寬，驗證邊界時要算進去
 bits   = "bytes?"
+bpp    = "int?"                # 只對 image 有效：每像素幾位元，1、2 或 4（其他 bad_bpp）
 
 # ---------------------------------------------------------------- 輸入
 
@@ -289,6 +301,17 @@ permission = "read"
   [capability."raster.text".methods.render]
   args   = { text = "text", px = "int", max_width = "int" }
   result = { w = "int", h = "int", bits = "bytes" }
+
+[capability."photo.library"]
+summary = """host 提供的照片資料夾（相框用）。資料夾由主機這一側設定（環境變數 EDGEWEAVE_PHOTOS_DIR，預設 ~/Pictures/edgeweave-frame/），app 不傳路徑、也碰不到別的檔案。\
+next 依序抽出下一張：整個資料夾隨機排列、不重複，輪完才重新洗牌；並依呼叫端給的螢幕尺寸、色盤與實拍色縮放、裁切、抖動，直接回 image 元素需要的 bpp 與 bits。"""
+permission = "read"
+  [capability."photo.library".methods.next]
+  summary = """width、height 是要畫的尺寸（通常是螢幕的寬高）；palette 是螢幕的 spec.palette（索引就是它的順序）；panel_rgb 是 spec.panel_rgb（沒有就用理想色）；\
+fit＝cover（填滿、裁掉多的邊，預設）或 contain（整張放進去、空白用白色）；dither＝fs（Floyd–Steinberg，預設）或 none。\
+資料夾沒有圖、全部打不開時 ok＝false，error 以 no_photos／bad_photos／bad_args 開頭；打不開的檔案會自動跳過。成功時 w、h 就是 width、height，bpp 是放得下 palette 的最小值（1、2、4）。"""
+  args   = { width = "int", height = "int", palette = "list<Color>", panel_rgb = "map<text>?", fit = "text?", dither = "text?" }
+  result = { ok = "bool", error = "text?", name = "text?", total = "int?", w = "int?", h = "int?", bpp = "int?", bits = "bytes?" }
 
 [capability."ai.llm"]
 summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。（P1 沒有提供者）"

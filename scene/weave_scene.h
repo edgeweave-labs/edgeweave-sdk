@@ -24,6 +24,7 @@ extern "C" {
 #define WEAVE_HAS_H      0x08u
 #define WEAVE_HAS_STROKE 0x10u
 #define WEAVE_HAS_RADIUS 0x20u
+#define WEAVE_HAS_BPP    0x40u
 
 #define WEAVE_MAX_RADIUS 8          /* rect 圓角半徑上限（另外不能大於 min(w,h)/2） */
 
@@ -37,13 +38,14 @@ typedef struct {
     int32_t x, y, w, h;
     int32_t stroke;                /* polyline */
     int32_t radius;                /* rect：圓角半徑 0–WEAVE_MAX_RADIUS，有 WEAVE_HAS_RADIUS 才算數 */
+    int32_t bpp;                   /* image：每像素位元數 1、2、4，有 WEAVE_HAS_BPP 才算數 */
     const char *color;             /* 色名，必須在 spec.palette 內 */
     const char *text;              /* text：UTF-8，不需 NUL 結尾 */
     uint32_t text_len;
     const char *tier;              /* text：字級名 */
     const int32_t *points;         /* polyline：x0,y0,x1,y1,... */
     uint32_t point_ints;           /* points 的整數個數（點數的兩倍） */
-    const uint8_t *bits;           /* mask：1 bpp，每列補齊到整個位元組 */
+    const uint8_t *bits;           /* mask：1 bpp，每列補齊到整個位元組；image：bpp 位元的 palette 索引，列優先、高位在左，每列補齊到整個位元組 */
     uint32_t bits_len;
 } weave_element;
 
@@ -62,6 +64,7 @@ typedef struct {
     uint32_t tier_count;
     uint32_t max_elements;
     uint32_t max_mask_bytes;
+    uint32_t max_image_bytes;      /* image 的 bits 長度上限；0＝這塊螢幕不收 image（場景含 image 就拒絕） */
 } weave_spec;
 
 typedef enum {
@@ -84,6 +87,11 @@ typedef enum {
     WEAVE_E_MASK_SIZE_MISMATCH,
     WEAVE_E_FB_TOO_SMALL,
     WEAVE_E_BAD_RADIUS,            /* rect 的圓角半徑：負數、超過上限，或大於 min(w,h)/2 */
+    WEAVE_E_IMAGE_UNSUPPORTED,     /* image：這塊螢幕沒宣告 max_image_bytes */
+    WEAVE_E_BAD_BPP,               /* image：bpp 不是 1、2、4 */
+    WEAVE_E_IMAGE_TOO_LARGE,       /* image：bits 超過 max_image_bytes */
+    WEAVE_E_IMAGE_SIZE_MISMATCH,   /* image：bits 長度不是 ceil(w*bpp/8)*h */
+    WEAVE_E_BAD_PIXEL_INDEX,       /* image：像素的索引超出 palette 長度 */
     WEAVE_E_COUNT
 } weave_code;
 

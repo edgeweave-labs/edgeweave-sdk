@@ -215,6 +215,9 @@ local scene, shown = weave.layout.bar_list(spec, {
 - 顏色只能用該螢幕 `spec.palette` 裡的名字。
 - 文字只能含字級度量表涵蓋的字符（ASCII 0x20–0x7E）；中文請用 `raster.text` 取遮罩再放 `mask` 元素。
 - 一份場景的元素數不得超過 `spec.max_elements`，遮罩不得超過 `spec.max_mask_bytes`。
+- 圖片（`image`，不用 `color`）：`x y w h bpp bits`，每個像素是 `spec.palette` 的索引，`bpp` 是 1、2 或 4，列優先、高位在左、每列補齊到整個位元組，
+  `bits` 長度必須恰為 `ceil(w*bpp/8)*h`，索引超出 palette 長度就整份拒絕。螢幕要宣告 `spec.max_image_bytes` 才收圖片（沒宣告＝拒絕），`bits` 不得超過它。
+  照片先轉成螢幕的色盤再放進來：`bin/weave image <檔> --node <節點>`（用 `spec.panel_rgb` 的實拍色抖動）；相框 app 向 `photo.library` 要（見 `apps/photo-frame`）。
 - 字級（`tier`）：small、medium、large；各級的字寬字高由渲染器決定，layout 函式庫已經知道。
 
 ## 時間與省電
