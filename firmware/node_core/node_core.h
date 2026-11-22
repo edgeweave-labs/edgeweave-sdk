@@ -204,16 +204,27 @@ typedef struct {
     char boot_id[17];
 } node_result;
 
-#define NODE_MAX_ELEMENTS 64
-#define NODE_POOL_BYTES 2048
-#define NODE_RPC_MAX 16384
+/* 容量上限。預設值給小螢幕的板子；大螢幕的板子（E1002 的 800×480）在編譯時用 -include 一個板子自己的標頭覆寫
+ * （firmware/idf/e1002/node_limits.h：Makefile 的主機建置與 ESP-IDF 專案都帶同一個檔案）。沒覆寫的板子行為不變。
+ * 平台層編 node_core.c 與用 node 結構的程式（app_main）一定要看到同一組值，不然結構大小對不上。 */
+#ifndef NODE_MAX_ELEMENTS
+#define NODE_MAX_ELEMENTS 64            /* 一份場景最多幾個元素（板子宣告的 max_elements 不能超過它） */
+#endif
+#ifndef NODE_POOL_BYTES
+#define NODE_POOL_BYTES 2048            /* 場景裡文字的暫存池 */
+#endif
+#ifndef NODE_RPC_MAX
+#define NODE_RPC_MAX 16384              /* 一則請求（例如 display.scene.show）最大的位元組數：收訊緩衝；大螢幕的整張圖要放得下 */
+#endif
 #define NODE_MY_MAX_RX 1024u
 #define NODE_TONE_HZ_MIN 20
 #define NODE_TONE_HZ_MAX 20000
 #define NODE_TONE_MS_MAX 2000            /* 阻塞的：連線上的其他事要等它，所以不讓一次響太久 */
 #define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和 sim/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
 #define NODE_LOG_TEXT_BYTES 2400u        /* 一次回覆的文字量上限（BLE 上每 ~500 bytes 一個 indication，別放太大） */
-#define NODE_FB_MAX 384000              /* 支援到 800×480（reTerminal E1002 要 384000 bytes）；3.49 Touch LCD 的 640×172 要 110080 bytes */
+#ifndef NODE_FB_MAX
+#define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
+#endif
 
 typedef struct node node;
 
