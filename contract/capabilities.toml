@@ -52,6 +52,8 @@
 #   - Element 的 color 改成選用（image 沒有單一顏色）：其他種類沒給 color 仍然整份拒絕（unknown_color），只是檢查從契約層移到場景驗證器。
 #   - 新增 photo.library（host 提供：資料夾裡的照片，隨機不重複，轉成螢幕的 image 元素）：新的能力種類。
 #   都是新名字或選用欄位，所以 contract_version 不變。
+# HA 橋接（SPEC-E1002 C 塊）：
+#   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱、呼叫服務）與型別 HaEntity：新的能力種類與型別，沒宣告它的節點照舊，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -437,6 +439,49 @@ permission = "read"
   summary = "讀一次主機狀態。很便宜，可以每幾秒問一次；不會呼叫會卡很久的命令。"
   args   = {}
   result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?" }
+
+# ---------------------------------------------------------------- host 提供：Home Assistant 橋接
+
+[capability."ha.entity"]
+summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化、呼叫服務。憑證與白名單都在主機的設定檔（~/.config/edgeweave/ha.toml、edgeweave/edgeweave-ha.env），app 拿不到 token。\
+權限是 control（整個能力一起算，和 host.actions 一樣：含 call，所以「控制輸出」不是自動時 get 也一起被擋）。\
+call 只允許設定檔 [call] allow 白名單裡的實體（spec.callable 列出名單），不在名單回 ok＝false、error＝not_allowed；domain 只能是該實體自己的 domain 或 homeassistant；data 不能帶 entity_id／area_id／device_id／floor_id／label_id。\
+HA 的回應內容不傳回。get／subscribe 若設定了 [read] allow，名單外的實體回 ok＝false、error＝not_allowed。\
+提供者端的錯誤用 RPC 錯誤：not_configured（沒設定 HA）、ha_auth（HA 拒絕憑證）、unreachable、timeout、bad_args。"""
+permission = "control"
+  [capability."ha.entity".spec]
+  max_entities = "int"         # 一次 get／subscribe 最多幾個實體
+  callable     = "list<text>"  # 允許 call 的 entity_id（設定檔白名單）；空＝一個都不能 call
+
+  [capability."ha.entity".methods.get]
+  summary = "讀這幾個實體現在的狀態（直接問 HA）。順序與 entity_ids 相同；不存在的實體 ok＝false、error＝not_found。now 是提供者的現在（epoch 秒）。"
+  args   = { entity_ids = "list<text>" }
+  result = { entities = "list<HaEntity>", now = "int" }
+
+  [capability."ha.entity".methods.subscribe]
+  summary = """訂閱這幾個實體的變化：之後每次變動，提供者發布 changed。累加的（不會取消先前訂閱的）；提供者第一次被訂閱時才連 HA 的 WebSocket，斷線會自己重連，重連後把期間的差異補發。\
+watching 是目前一共訂了幾個。有實體被 [read] allow 擋下時 ok＝false，其餘照訂。"""
+  args   = { entity_ids = "list<text>" }
+  result = { ok = "bool", watching = "int", error = "text?" }
+
+  [capability."ha.entity".methods.call]
+  summary = "呼叫 HA 服務（例如 domain＝light、service＝turn_on、entity_id＝light.living_room、data＝{brightness=128}）。entity_id 必須在 spec.callable 裡。message 是白話結果，error 是代碼（not_allowed、unknown_service、bad_request、unreachable、timeout、ha_auth、http_<狀態碼>）。"
+  args   = { domain = "text", service = "text", entity_id = "text", data = "any?" }
+  result = { ok = "bool", message = "text?", error = "text?" }
+
+  [capability."ha.entity".data.changed]
+  type = "HaEntity"
+  # 被訂閱的實體變動的那一刻發布（不是週期性的）。實體被刪掉時 ok＝false、error＝removed。
+
+[types.HaEntity]
+entity_id  = "text"
+ok         = "bool"          # false＝這個實體讀不到（error 說明）
+state      = "text?"         # HA 的狀態字串（"on"、"23.5"、"unavailable"…；最多 255 字）
+unit       = "text?"         # unit_of_measurement
+name       = "text?"         # friendly_name（最多 64 字）
+attributes = "any?"          # 只留短的純量屬性（字串 ≤ 80 字、數字、布林，最多 24 個）；圖片網址、token、巢狀內容都不傳
+changed_at = "int?"          # last_changed（epoch 秒）
+error      = "text?"         # ok＝false 時：not_found、not_allowed、removed、unreachable、timeout、ha_error
 
 # ---------------------------------------------------------------- 韌體 OTA（B：雲端醒來檢查）
 
