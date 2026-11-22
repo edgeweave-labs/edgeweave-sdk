@@ -53,7 +53,7 @@
 #   - 新增 photo.library（host 提供：資料夾裡的照片，隨機不重複，轉成螢幕的 image 元素）：新的能力種類。
 #   都是新名字或選用欄位，所以 contract_version 不變。
 # HA 橋接（SPEC-E1002 C 塊）：
-#   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱、呼叫服務）與型別 HaEntity：新的能力種類與型別，沒宣告它的節點照舊，所以 contract_version 不變。
+#   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱；權限 read）、ha.control（呼叫服務；權限 control，白名單）與型別 HaEntity：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -443,15 +443,13 @@ permission = "read"
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
 [capability."ha.entity"]
-summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化、呼叫服務。憑證與白名單都在主機的設定檔（~/.config/edgeweave/ha.toml、edgeweave/edgeweave-ha.env），app 拿不到 token。\
-權限是 control（整個能力一起算，和 host.actions 一樣：含 call，所以「控制輸出」不是自動時 get 也一起被擋）。\
-call 只允許設定檔 [call] allow 白名單裡的實體（spec.callable 列出名單），不在名單回 ok＝false、error＝not_allowed；domain 只能是該實體自己的 domain 或 homeassistant；data 不能帶 entity_id／area_id／device_id／floor_id／label_id。\
-HA 的回應內容不傳回。get／subscribe 若設定了 [read] allow，名單外的實體回 ok＝false、error＝not_allowed。\
+summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、edgeweave/edgeweave-ha.env），app 拿不到 token。\
+權限是 read：「控制輸出」設成先問我或拒絕時，這個能力照樣讀得到（控制在另一個能力 ha.control）。\
+設定了 [read] allow 時，名單外的實體回 ok＝false、error＝not_allowed，也不會被訂閱。\
 提供者端的錯誤用 RPC 錯誤：not_configured（沒設定 HA）、ha_auth（HA 拒絕憑證）、unreachable、timeout、bad_args。"""
-permission = "control"
+permission = "read"
   [capability."ha.entity".spec]
   max_entities = "int"         # 一次 get／subscribe 最多幾個實體
-  callable     = "list<text>"  # 允許 call 的 entity_id（設定檔白名單）；空＝一個都不能 call
 
   [capability."ha.entity".methods.get]
   summary = "讀這幾個實體現在的狀態（直接問 HA）。順序與 entity_ids 相同；不存在的實體 ok＝false、error＝not_found。now 是提供者的現在（epoch 秒）。"
@@ -464,14 +462,22 @@ watching 是目前一共訂了幾個。有實體被 [read] allow 擋下時 ok＝
   args   = { entity_ids = "list<text>" }
   result = { ok = "bool", watching = "int", error = "text?" }
 
-  [capability."ha.entity".methods.call]
-  summary = "呼叫 HA 服務（例如 domain＝light、service＝turn_on、entity_id＝light.living_room、data＝{brightness=128}）。entity_id 必須在 spec.callable 裡。message 是白話結果，error 是代碼（not_allowed、unknown_service、bad_request、unreachable、timeout、ha_auth、http_<狀態碼>）。"
-  args   = { domain = "text", service = "text", entity_id = "text", data = "any?" }
-  result = { ok = "bool", message = "text?", error = "text?" }
-
   [capability."ha.entity".data.changed]
   type = "HaEntity"
   # 被訂閱的實體變動的那一刻發布（不是週期性的）。實體被刪掉時 ok＝false、error＝removed。
+
+[capability."ha.control"]
+summary = """host 提供的 Home Assistant 控制：呼叫服務。只允許設定檔 [call] allow 白名單裡的實體（spec.callable 列出名單），不在名單回 ok＝false、error＝not_allowed；\
+domain 只能是該實體自己的 domain 或 homeassistant；data 不能帶 entity_id／area_id／device_id／floor_id／label_id。HA 的回應內容不傳回。\
+權限是 control（「控制輸出」）；讀狀態在 ha.entity（唯讀），兩者分開，所以控制被擋時儀表板仍讀得到。"""
+permission = "control"
+  [capability."ha.control".spec]
+  callable = "list<text>"      # 允許 call 的 entity_id（設定檔白名單）；空＝一個都不能 call
+
+  [capability."ha.control".methods.call]
+  summary = "呼叫 HA 服務（例如 domain＝light、service＝turn_on、entity_id＝light.living_room、data＝{brightness=128}）。entity_id 必須在 spec.callable 裡。message 是白話結果，error 是代碼（not_allowed、unknown_service、bad_request、unreachable、timeout、ha_auth、http_<狀態碼>）；沒設定 HA 或資料不合格用 RPC 錯誤（not_configured、bad_args）。"
+  args   = { domain = "text", service = "text", entity_id = "text", data = "any?" }
+  result = { ok = "bool", message = "text?", error = "text?" }
 
 [types.HaEntity]
 entity_id  = "text"
