@@ -2,6 +2,7 @@
 --   photo_cards  照片 ＋ 一排／一疊卡片。edge="left"（預設）：左半照片、右半 2×2 大卡；edge="top"：上方照片條、下方一排卡。
 --   photo_list   左半偏大的照片（約 3/5）＋ 右側直排清單（日期、再來每列一個項目）。
 --   photo_hero   左半照片 ＋ 右側狀態摘要（一個大數字加幾列狀態），給 host 之類的「幾件事」畫面。
+--   photo_overlay 整頁照片 ＋ 一個實心白底黑框的小浮窗（角落或底部窄條）：日期、今天預報、低電量小標；浮窗是獨立矩形，info.box 給確切位置，方便只刷新這一塊。
 -- 規則（owner 2026-11-23）：字大（最小約 20 px）；顏色只有中性黑白加一個強調色（紅），強調色只給資料狀態
 -- （level 是 warn／bad 才用，正常的就是黑字）；照片和資訊之間有一條黑色粗分界線；放不下的尾端項目丟掉，不縮到看不見。
 -- 接在 layout_panels.lua 後面載入；文字由呼叫端給字串，版面自己決定字高（render 沒有就退回 ASCII）；時間不讀時鐘。
@@ -44,8 +45,10 @@ local function geometry(spec, kind, o)
 end
 
 function L.photo_half_area(spec, kind, o)
-  local g = geometry(spec, kind == "cards_top" and "cards_top" or kind, o)
-  if g.fits then return g.photo end
+  if kind == "cards_left" or kind == "cards_top" or kind == "list" or kind == "hero" then
+    local g = geometry(spec, kind, o)
+    if g.fits then return g.photo end
+  end
   return { x = 0, y = 0, w = spec.width, h = spec.height }
 end
 
@@ -377,4 +380,160 @@ function L.photo_hero_capacity(spec, o)
   for i = 1, 8 do rows[i] = { label = "00", state = "00", level = "ok" } end
   local _, info = L.photo_hero(spec, { render = o.render, title = "00", hero = { title = "00", value = "0", unit = "0", level = "ok", lines = { "00" } }, rows = rows })
   return info.shown
+end
+
+-- ================================================================ 整頁照片＋資訊小浮窗
+
+-- 浮窗的位置（corner）與預設大小（800×480 基準，其他尺寸照比例）；"bottom" 是貼底、貼左右的窄條
+local OVERLAY = {
+  br = { w = 230, h = 120, stack = true },       -- 右下角
+  tl = { w = 260, h = 140, stack = true },       -- 左上角
+  bottom = { w = 0, h = 56, stack = false },     -- 底部窄條（w = 0：整個螢幕寬）
+}
+
+-- 浮窗的確切位置（呼叫端想只刷新這一塊時用）；螢幕太小回 nil
+function L.photo_overlay_box(spec, corner, o)
+  local d = OVERLAY[corner]
+  if not d or spec.width < 640 or spec.height < 400 then return nil end
+  local s = min(spec.width / 800, spec.height / 480)
+  local edge = max(8, round(16 * s))
+  local w = (o and o.box_w) or (d.w == 0 and spec.width or round(d.w * s))
+  local h = (o and o.box_h) or round(d.h * s)
+  if corner == "br" then return { x = spec.width - edge - w, y = spec.height - edge - h, w = w, h = h } end
+  if corner == "tl" then return { x = edge, y = edge, w = w, h = h } end
+  return { x = (spec.width - w) // 2, y = spec.height - h, w = w, h = h }
+end
+
+-- 把一串 { str, px, color } 排成一行（底緣對齊），太寬就一起縮小字（下限 20 px）；回傳 { items, w, h }
+local function fit_row(P, parts, maxw, gap, strict)
+  local f, row = 1, nil
+  for _ = 1, 6 do
+    local items, total, h = {}, 0, 0
+    for _, p in ipairs(parts) do
+      local it = p.str and P.fit(p.str, max(p.min or 20, p.px * f), strict and 100000 or maxw)
+      if it then
+        items[#items + 1] = { it = it, color = p.color, gap = p.gap or gap, glue = p.glue }
+        total = total + it.w + (#items > 1 and (p.gap or gap) or 0)
+        h = max(h, it.h)
+      end
+    end
+    row = { items = items, w = total, h = h, over = total > maxw }
+    if total <= maxw or f < 0.55 then break end
+    f = f * maxw / total * 0.97
+  end
+  return row
+end
+
+local function draw_row(P, list, row, x, bottom)
+  local cx = x
+  for i, e in ipairs(row.items) do
+    if i > 1 then cx = cx + e.gap end
+    cx = P.put(list, e.it, e.color or P.fg, { x = cx, bottom = bottom }).x1
+  end
+end
+
+-- 浮窗的內容（每個欄位都由呼叫端給字串，沒給就不畫）。E1002 是慢刷螢幕，只放幾小時到一天內都成立的東西，所以沒有時鐘、沒有「現在」的溫度：
+--   date（"11月23日"）、weekday（"星期一"）、cond（今天預報的狀況，"多雲"）、high／low（今天預報的高低溫，"26°"、"19°"）、
+--   rain（今天預報的雨量，"降雨 4 mm"，沒雨就不給）、alert（"電量 15%"，低電量才給，紅色小標）
+-- 排法：stack（角落）＝日期列、天氣列、其他列（rain、alert）上下排；bar（底部窄條）＝全部排成一行，用細直線隔開。
+local function overlay_groups(P, o, big, small, no_rain)
+  local dg = { { str = o.date, px = big * 0.62 }, { str = o.weekday, px = small, gap = max(6, round(8 * P.s)) } }
+  local wg = { { str = o.cond, px = small * 1.1 }, { str = o.high, px = big, min = 28, gap = max(8, round(10 * P.s)) },
+               { str = o.low and ("/" .. o.low), px = big * 0.62, min = 20, gap = max(2, round(3 * P.s)) } }
+  local xg = {}
+  if o.rain and not no_rain then xg[#xg + 1] = { str = o.rain, px = small } end
+  return dg, wg, xg
+end
+
+-- opts：image（大小等於 photo_area(spec,"full")）、corner（"br"｜"tl"｜"bottom"）、上面那些內容欄位、box_w／box_h（改浮窗大小）、render
+-- info.box ＝ 浮窗的實心矩形 { x, y, w, h }（白底＋黑框，整塊蓋住照片，抖動點透不進來）；浮窗大小固定，內容有沒有那一行都不變。
+function L.photo_overlay(spec, o)
+  o = o or {}
+  local corner = OVERLAY[o.corner] and o.corner or "br"
+  local box = L.photo_overlay_box(spec, corner, o)
+  if not box then
+    return degrade(spec, o, { o.high, o.date })
+  end
+  local P = X.new_painter(spec, o)
+  local got = X.draw_photo(P, L.photo_area(spec, "full"), o.image)
+  P.accent = P.lc.bad
+  local d, s = OVERLAY[corner], P.s
+  local list = {}
+  local line = max(2, round(3 * s))
+  -- 實心：外層黑、內層白，兩個矩形都在 box 內（貼著螢幕邊的窄條不做圓角，免得角落露出照片）
+  local r = corner == "bottom" and 0 or P.radius()
+  P.rect(list, box.x, box.y, box.w, box.h, P.fg, true, r)
+  P.rect(list, box.x + line, box.y + line, box.w - 2 * line, box.h - 2 * line, P.bg, true, max(0, r - line))
+  local pad = max(6, round(9 * s))
+  local ix, iy, iw, ih = box.x + line + pad, box.y + line + pad, box.w - 2 * (line + pad), box.h - 2 * (line + pad)
+  local gap = max(3, round(6 * s))
+  local chip
+  if o.alert then
+    local it = P.fit(o.alert, max(20, 20 * s), 100000)
+    if it and it.w > iw then it = nil end
+    if it then chip = { it = it, padx = max(6, round(8 * s)), h = it.h + 2 * max(3, round(4 * s)) } end
+  end
+  local function draw_chip(x_right, mid)
+    local cw = chip.it.w + 2 * chip.padx
+    P.rect(list, x_right - cw, mid - chip.h // 2, cw, chip.h, P.accent, true, P.radius())
+    P.put(list, chip.it, P.on(P.accent), { cx = x_right - cw // 2, mid = mid })
+    return cw
+  end
+
+  if d.stack then
+    local big = corner == "tl" and 54 * s or 42 * s
+    local small = 22 * s
+    local dg, wg, xg = overlay_groups(P, o, big, small)
+    local rows = { fit_row(P, dg, iw, gap), fit_row(P, wg, iw, gap) }
+    local extra = fit_row(P, xg, chip and (iw - chip.it.w - 2 * chip.padx - gap) or iw, gap, true)
+    if extra.over then extra = { items = {}, w = 0, h = 0 } end        -- 放不下 20 px 的小字就丟（紅色小標優先）
+    if #extra.items > 0 or chip then rows[3] = extra end
+    if chip then rows[3].h = max(rows[3].h, chip.h) end
+    local function total(sp)
+      local t = 0
+      for i, r in ipairs(rows) do t = t + r.h + (i > 1 and sp or 0) end
+      return t
+    end
+    while total(gap) > ih and #rows > 2 do rows[#rows] = nil chip = nil end
+    local sp = gap + (#rows > 1 and clamp((ih - total(gap)) // (#rows - 1), 0, gap) or 0)
+    local y = iy + max(0, (ih - total(sp)) // 2)
+    for i, r in ipairs(rows) do
+      draw_row(P, list, r, ix, y + r.h)
+      if i == 3 and chip then draw_chip(ix + iw, y + r.h // 2) end
+      y = y + r.h + sp
+    end
+  else
+    local big, small = 38 * s, 24 * s
+    local sepgap = max(14, round(20 * s))
+    local avail = iw - (chip and (chip.it.w + 2 * chip.padx + sepgap) or 0)
+    local function width(groups)
+      local t = 0
+      for i, r in ipairs(groups) do t = t + r.w + (i > 1 and (2 * sepgap + max(2, round(2 * s))) or 0) end
+      return t
+    end
+    local groups
+    for _, no_rain in ipairs({ false, true }) do          -- 太寬時先丟雨量
+      local dg2, wg2, xg2 = overlay_groups(P, o, big, small, no_rain)
+      groups = { fit_row(P, dg2, avail, gap), fit_row(P, wg2, avail, gap) }
+      local ex = fit_row(P, xg2, avail, gap, true)
+      if ex and #ex.items > 0 and not ex.over then groups[3] = ex end
+      if width(groups) <= avail then break end
+    end
+    while width(groups) > avail and #groups > 2 do groups[#groups] = nil end
+    local mid = box.y + box.h // 2
+    local x = ix
+    for i, r in ipairs(groups) do
+      if i > 1 then
+        x = x + sepgap
+        local sh = max(24, round(box.h * 0.5))
+        P.rect(list, x, mid - sh // 2, max(2, round(2 * s)), sh, P.fg, true)
+        x = x + max(2, round(2 * s)) + sepgap
+      end
+      draw_row(P, list, r, x, mid + r.h // 2)
+      x = x + r.w
+    end
+    if chip then draw_chip(ix + iw, mid) end
+  end
+  local ok = P.commit(list)
+  return P.scene(), { shown = ok and 1 or 0, photo = got and "image" or "placeholder", box = box }
 end
