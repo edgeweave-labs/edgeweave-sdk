@@ -628,7 +628,7 @@ permission = "control"
 #   message（一句白話）、reasons（逐項原因）、conflicts（[{node, cap, kind, label, used_by}]：這台的這個能力現在是誰在用，要帶 replace 才換）、
 #   needs_confirm（要再確認的權限類別）、check（上線前檢查的完整結果，同 check 方法）、deployment（上線後的狀態，同 status 的一項）。
 # deployment／status 的一項：
-#   app、summary、version、short、subject、deployed_at、state（running／applying／waiting_wake／faulted／stopped）、headline（一句白話）、
+#   app、summary、app_version（app.toml 的 version：給人看的版號，沒寫是 null）、version（commit）、short、subject、deployed_at、state（running／applying／waiting_wake／faulted／stopped）、headline（一句白話）、
 #   targets[{node、kind（sim／fw-host／device／unknown）、kind_label、real_device、board、state（running／applying／waiting_wake／offline／faulted／stopped）、
 #     online、sleepy、asleep、link（online／sleeping／overdue／lost／offline）、next_wake_at、wake_in_seconds、last_update、evidence}]、
 #   evidence{source、node、node_id、boot_id、sha256、sha256_verified、width、height、png、at、node_kind、real_device}：
