@@ -718,7 +718,7 @@ permission = "control"
 # 會改變狀態的方法（rename、remove、restore）的回覆是 {ok、code?、message、reasons、device?}。
 # list 的一項 device：name（裝置自己的 id）、label（改過的名字，沒改過是 null）、board、kind（sim／fw-host／device／unknown）、
 #   added（kind 不是 unknown）、online、sleepy、asleep、link（online／sleeping／overdue／lost／offline）、last_seen_at、next_wake_at、
-#   firmware{version、at}?、caps[{id、kind}]、apps[{app、version、short、state}]（裝在它上面的 app）、removable、why_not（不能移除的原因清單）。
+#   battery{value、at}?（最近一次發布的電量）、firmware{version、at}?、caps[{id、kind}]、apps[{app、version、short、state}]（裝在它上面的 app）、removable、why_not（不能移除的原因清單）。
 
 [capability."hub.devices"]
 summary = "我的裝置：列出 Hub 知道的所有裝置、改名、移除（可復原一段時間）、復原。"
