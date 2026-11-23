@@ -160,6 +160,8 @@ void ew_system_post_key(ew_system *s, int pkey, int code);
 void ew_system_post_touch(ew_system *s, int kind, int x, int y);
 /* light sleep 醒來之後呼叫（T4 的電源迴圈）：by_touch 為真＝叫醒的是觸控，那一下接觸被吃掉、不送給 app。 */
 void ew_system_woke(ew_system *s, int by_touch);
+/* 目前的按鍵對照表（實體鍵 → 語意）：關機畫面印每顆鍵的用途就讀這一份，所以改了用途關機畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
+void ew_system_keymap_get(ew_system *s, ew_keymap *out);
 /* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
 void ew_system_hub_changed(ew_system *s, int connected);
 

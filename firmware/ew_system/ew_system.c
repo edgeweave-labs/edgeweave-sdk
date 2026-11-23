@@ -144,6 +144,13 @@ void ew_system_woke(ew_system *s, int by_touch)
     ew_unlock(s);
 }
 
+void ew_system_keymap_get(ew_system *s, ew_keymap *out)
+{
+    ew_lock(s);
+    *out = s->kr.map;
+    ew_unlock(s);
+}
+
 void ew_system_hub_changed(ew_system *s, int connected)
 {
     ew_ev e;
