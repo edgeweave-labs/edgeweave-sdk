@@ -33,6 +33,7 @@ platform ignores them).
 | `status` | `"draft"` or `"verified"` | no | See [Status](#status-todo-and-sources). | model library |
 | `todo` | list of text | no | Field paths nobody confirmed against the official document. | model library |
 | `sources` | table of tables | no | Field path -> where the value comes from. | model library |
+| `conflicts` | array of tables | no | `[[conflicts]]`: fields the documents disagree on, with what every document says. The field is also in `todo`. | model library |
 | `pins` | table of tables | no | Pins and on-board parts grouped by what they belong to (`[pins.epd]`, `[pins.i2c]`, ...). Values are GPIO numbers (integers; `-1` = not connected), or text for things that are not a plain GPIO (`"TCA9555 P0.3"`); one more level of table is allowed (`[pins.i2c.addr]`). | firmware generation and the tests that compare the firmware headers with this file |
 | `i2c_scan` | array of tables | no | `[[i2c_scan]]` with `name`, `sda`, `scl`: I2C pin pairs the firmware scans at boot. | `firmware/tools/gen_board.py` |
 | `capability` | array of tables | yes, at least one | What the board can do. | simulated devices, deploy checks, workbench |
@@ -92,9 +93,55 @@ These three fields are optional, and they are how a model says how far it can be
   | `doc` (required) | A URL, or a file name with its version. |
   | `where` | Page, section, or file and line inside the document. |
   | `confidence` | `official` (stated in the maker's own document), `tested` (measured on the real board), `inferred` (worked out from other facts), `unknown` (nobody checked). |
+  | `note` | Free text for people: how an inferred value was worked out, why two documents differ. |
+
+- **`[[conflicts]]`** lists what the documents say when they disagree. Every entry has a `field` (which must also be in `todo`: the validator
+  reports it otherwise) and at least two `claims`, each with `doc`, `where` (optional) and `says`:
+
+  ```toml
+  [[conflicts]]
+  field = "pins.epd.busy"
+    [[conflicts.claims]]
+    doc = "https://example.com/wiki/acme-epaper-2in9"
+    where = "pin table"
+    says = "GPIO13"
+    [[conflicts.claims]]
+    doc = "ACME-EPAPER-2IN9-schematic-v1.1.pdf"
+    where = "page 3"
+    says = "GPIO14"
+  ```
 
   The shipped models still describe their sources in comments (`# [SCH ...]`); converting them to `[sources]` is optional and the files stay
   valid without it.
+
+## AI generation (`weave board generate`, "Generate with AI" in the model library)
+
+An AI agent reads the documents of a board and writes the model as a **draft** into your folder of models. You give a name and one or more
+links (the maker's wiki, a product page, a PDF datasheet or schematic, the maker's GitHub page) or files; **one link is enough**: the agent
+follows the links of that page to the related documents by itself. The program downloads the PDFs that the start pages link to on the same
+site (the agent has no shell, and its web tool cannot read PDFs) and puts them in the agent's work folder.
+
+The rules the agent is told, and that `boardai/post.py` checks again whatever the agent did:
+
+1. **Revision first.** The agent finds out which hardware revision the name or link means and uses only documents of that revision. When it
+   cannot tell, `revision` is left out and listed in `todo`. A revision that a source only *inferred* (for example from a file name) counts as
+   not certain; the model library marks such a draft yellow ("Revision not certain").
+2. **A source for every field.** Chip, memory sizes, revision, every pin, every capability and every screen / button / LED field that comes
+   from the hardware has a `[sources."<field path>"]` entry (`doc`, `where`, `confidence`). The values the platform itself decides
+   (`font_tiers`, `max_elements`, `max_mask_bytes`, `max_image_bytes`, `partial_max`, `partial_clean`) need none. A field without a source, or whose
+   confidence is `unknown`, is added to `todo` by the program: its value stays, but it is *to confirm*.
+3. **No guessing.** A value that no document gives is not written; its path is in `todo`.
+4. **Contradictions.** Documents of the same revision that disagree are listed in `[[conflicts]]` and the field is in `todo`.
+
+After the agent finishes, the program validates the draft (schema and contract), sets `status = "draft"` and the id (made from the name; a number is added
+when the id is taken, a model of the platform is never overwritten), and draws the test screen on the model's screen with the renderer of the
+simulated devices. The draft is saved at once: there is no separate "adopt" step, it can be used on simulated devices right away. A draft that is still invalid after one repair
+round is **not** saved as a model; its text is kept in `<boards_dir>/.failed/` for you to look at.
+
+The agent is the one of `config/vibe.toml` (`[agent]`, model sonnet), configured in `[board_research]`. Its permissions are narrowed in three layers (tool
+allow-list, permission rules, and a hook, `boardai/guard.py`): it may search and fetch public web pages (never an internal address), read its own work folder,
+and write exactly one file. There is no shell and no sub-agent. `tools/board_generate_smoke.py` runs the real agent on a public board link and compares the result,
+field by field, with a model of the platform; it is a manual check, not part of the tests.
 
 ## Minimal example
 

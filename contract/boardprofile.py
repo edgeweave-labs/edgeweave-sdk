@@ -203,6 +203,10 @@ def _consistency(data):
         v = data.get(key)
         if isinstance(v, list) and len(set(x for x in v if isinstance(x, str))) != len([x for x in v if isinstance(x, str)]):
             out.append(problem(key, "duplicate_entries"))
+    todo = data.get("todo") if isinstance(data.get("todo"), list) else []
+    for i, c in enumerate(data.get("conflicts") if isinstance(data.get("conflicts"), list) else []):
+        if isinstance(c, dict) and isinstance(c.get("field"), str) and c["field"] not in todo:
+            out.append(problem("conflicts[%d].field" % i, "conflict_not_in_todo", field=c["field"]))
     return out
 
 

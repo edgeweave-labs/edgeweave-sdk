@@ -18,6 +18,7 @@
     "status": {"enum": ["draft", "verified"], "description": "draft: not tried on a physical device (or something is still to confirm). verified: tried on a physical device and nothing left in `todo`."},
     "todo": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Field paths that nobody has confirmed against the official document, for example \"pins.epd.busy\"."},
     "sources": {"type": "object", "additionalProperties": {"$ref": "#/$defs/source_entry"}, "description": "Field path -> where the value comes from."},
+    "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}, "description": "Fields on which the documents disagree: each entry lists what every document says. The field is also listed in `todo`."},
     "pins": {"type": "object", "additionalProperties": {"$ref": "#/$defs/pin_group"}, "description": "Pins and on-board parts, grouped by what they belong to."},
     "i2c_scan": {"type": "array", "items": {"$ref": "#/$defs/i2c_scan_entry"}, "description": "I2C pin pairs the firmware scans at boot."},
     "capability": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
@@ -33,7 +34,27 @@
       "properties": {
         "doc": {"type": "string", "minLength": 1, "description": "Document: a URL, or a file name with its version."},
         "where": {"type": "string", "description": "Page, section or file and line inside the document."},
-        "confidence": {"enum": ["official", "tested", "inferred", "unknown"], "description": "official: stated in the maker's own document. tested: measured on the real board. inferred: worked out from other facts. unknown: nobody checked."}
+        "confidence": {"enum": ["official", "tested", "inferred", "unknown"], "description": "official: stated in the maker's own document. tested: measured on the real board. inferred: worked out from other facts. unknown: nobody checked."},
+        "note": {"type": "string", "description": "Free text for people: a remark about this value."}
+      },
+      "additionalProperties": false
+    },
+    "conflict": {
+      "type": "object",
+      "required": ["field", "claims"],
+      "properties": {
+        "field": {"type": "string", "minLength": 1, "description": "The field path the documents disagree on."},
+        "claims": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/claim"}, "description": "What each document says."}
+      },
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "required": ["doc", "says"],
+      "properties": {
+        "doc": {"type": "string", "minLength": 1, "description": "Document: a URL, or a file name with its version."},
+        "where": {"type": "string", "description": "Page, section or file and line inside the document."},
+        "says": {"type": "string", "minLength": 1, "description": "The value or statement this document gives."}
       },
       "additionalProperties": false
     },

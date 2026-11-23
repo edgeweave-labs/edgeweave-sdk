@@ -48,9 +48,20 @@ def screen_of(data):
     return None
 
 
+def revision_uncertain(data):
+    """True when the hardware revision of a profile is not certain: it is missing, it is listed in `todo`, or its source only guessed it."""
+    rev = data.get("revision")
+    if not isinstance(rev, str) or not rev:
+        return True
+    if "revision" in (data.get("todo") or []):
+        return True
+    src = (data.get("sources") or {}).get("revision")
+    return isinstance(src, dict) and src.get("confidence", "unknown") in ("unknown", "inferred")
+
+
 def list_models():
     """Every model file of every folder, in precedence order. Each entry:
-    id, name, chip, origin, path, status (draft/verified), todo_count, source, revision, valid, problem_count, shadowed (a model of
+    id, name, chip, origin, path, status (draft/verified), todo_count, source, revision, revision_uncertain, valid, problem_count, shadowed (a model of
     the same id from an earlier folder wins), shadowed_by (that origin), screen (screen_of), capability_kinds."""
     out, first = [], {}
     for folder, origin in sources.board_sources():
@@ -61,7 +72,7 @@ def list_models():
             entry = {"id": mid, "name": d.get("name") if isinstance(d.get("name"), str) else mid, "chip": d.get("chip", ""),
                      "origin": origin, "path": str(path), "valid": not problems, "problem_count": len(problems),
                      "status": bp.effective_status(d, origin), "todo_count": len(d["todo"]) if isinstance(d.get("todo"), list) else 0,
-                     "source": _short(d.get("source", "")), "revision": d.get("revision", ""), "shadowed": False, "shadowed_by": None,
+                     "source": _short(d.get("source", "")), "revision": d.get("revision", ""), "revision_uncertain": revision_uncertain(d), "shadowed": False, "shadowed_by": None,
                      "screen": screen_of(d), "capability_kinds": [c.get("kind") for c in d.get("capability") or [] if isinstance(c, dict)]}
             if mid in first:
                 entry["shadowed"], entry["shadowed_by"] = True, first[mid]

@@ -798,6 +798,16 @@ permission = "control"
   args   = { node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
+  [capability."hub.devices".methods.pair]
+  summary = "替一台要用網路連上來的裝置做金鑰（HMAC，docs/auth.md）：名字就是裝置的 id（1–32 個英數、點、減號、底線）。金鑰只在這個回覆裡出現一次，也存在狀態資料夾的 pairing.json（0600）；Hub 馬上認得它，重啟後也認得。"
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", node = "text?", key = "text?", node_id = "text?", listening = "bool?", hub_host = "text?", hub_port = "int?" }
+
+  [capability."hub.devices".methods.unpair]
+  summary = "收回 pair 做的金鑰（裝置還沒連上過才行）。"
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
+
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
 # 認證握手（reserved topic auth，docs/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
