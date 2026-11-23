@@ -17,7 +17,7 @@ extern "C" {
 #define EW_POWER_STANDBY_MIN_DEFAULT 3u     /* 待機分鐘的預設（系統設定之後可選 1／3／10） */
 #define EW_POWER_STANDBY_MIN_MAX 120u       /* 超過就夾住（輸入來自設定值，不信任） */
 #define EW_POWER_SLEEP_TIMER_S 600u         /* light sleep 的計時器：每 10 分鐘醒一次（待機頁時鐘每 10 分鐘更新一次） */
-#define EW_POWER_WAKE_GRACE_MS 20000u       /* 計時器或輸入叫醒之後，至少醒著這麼久（Wi-Fi 重連、Hub 補推） */
+#define EW_POWER_WAKE_GRACE_MS 45000u       /* 叫醒之後，至少醒著這麼久：Wi-Fi 重連（約 3–5 秒）＋連 Hub、宣告、讓 Hub 補推畫面或 OTA；萬一核心要等它的 30 秒重連間隔（醒來時系統計時沒有跳過睡眠時間的最壞情況）也夠 */
 #define EW_POWER_NEVER_SLEPT 0xFFFFFFFFu    /* since_wake_ms 的「從沒睡過」 */
 
 typedef struct {
