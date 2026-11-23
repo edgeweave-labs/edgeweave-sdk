@@ -23,6 +23,10 @@ extern "C" {
 
 typedef struct rt rt;
 
+/* 裝置上每輪事件的指令數上限預設：真機量到 instr_per_s＝2,584,386（2026-11-24，Metalio），500 萬條約 2 秒（對齊 Hub 的 2 秒 CPU 時間上限）。
+ * 裝置沒有可靠的每 task CPU 時間，所以用指令數；Linux 的 weave-rt 照舊用時間上限。 */
+#define RT_DEFAULT_INSTR_LIMIT 5000000ull
+
 /* platform.load 的回傳值 */
 enum {
     RT_LOAD_OK = 0,

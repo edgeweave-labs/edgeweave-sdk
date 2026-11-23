@@ -135,8 +135,8 @@ typedef struct {
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
 } ew_sysplat;
 
-/* 每輪事件 500 萬條指令：真機量到 instr_per_s＝2,584,386，約 2 秒（對齊 Hub 的 2 秒 CPU 時間上限）。 */
-#define EW_SYS_DEFAULT_INSTR_LIMIT 5000000ull
+/* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
+#define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
 #define EW_SYS_DEFAULT_HEAP_LIMIT (2u * 1024u * 1024u)       /* SPEC §4.1-5 */
 #define EW_SYS_MAX_HEAP_LIMIT (4u * 1024u * 1024u)           /* 系統允許的最大值 */
 #define EW_RESCUE_WINDOW_MS 5000u                            /* 開機後這麼久之內按下音量－才算 */
