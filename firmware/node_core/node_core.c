@@ -1996,8 +1996,9 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     info.partial = p->mode == NODE_PRESENT_PARTIAL;
     info.rect = p->rect;
     info.partial_n = p->partial_n;
-    logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d n=%u", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
-          node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->partial_n);
+    info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
+    logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d n=%u%s", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
+          node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->partial_n, info.fast ? " fast" : "");
     if (with_marker) {
         /* 標記只畫在交給面板的這一次；底下的像素先存起來，刷新完還回去，framebuffer 還是乾淨的 */
         draw_offline_marker(n, n->fb, under);
@@ -2012,6 +2013,12 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     }
     n->partial_n = rc == 0 ? p->partial_n : 0u;
     n->panel_unsure = rc != 0;
+    if (rc == 0 && p->mode == NODE_PRESENT_PARTIAL) {
+        n->partial_area += node_rect_area(&p->rect);    /* 局部累積面積（partial_budget_pct） */
+    } else {
+        n->partial_area = 0L;                           /* 整頁（或失敗：下一次一定整頁）歸零 */
+        n->full_ms = now(n);
+    }
     n->result.presented = 1;
     n->result.present_mode = p->mode;
     n->result.present_rect = p->rect;
@@ -2028,7 +2035,21 @@ static void present_full(node *n)
     p.rect.x = 0; p.rect.y = 0; p.rect.w = b->scene.width; p.rect.h = b->scene.height;
     p.partial_n = 0u;
     p.why = NODE_WHY_NO_PARTIAL;
+    p.fast = 0;
     present_with(n, &p, 0);
+}
+
+/* node_refresh_decide 的板子相關輸入（面積門檻、累積面積、多久沒整頁、清殘影用快速整頁）：兩個呼叫端共用，欄位一個都不能漏（沒設的欄位是垃圾）。 */
+static void refresh_in_board(node *n, node_refresh_in *in)
+{
+    const node_board *b = n->cfg.board;
+
+    in->partial_area_pct = b->partial_area_pct;
+    in->partial_budget_pct = b->partial_budget_pct;
+    in->area_acc = n->partial_area;
+    in->full_after_s = b->full_after_s;
+    in->since_full_s = (now(n) - n->full_ms) / 1000u;
+    in->clean_fast = b->clean_fast;
 }
 
 /* 連不上 Hub 連續失敗到門檻：在右上角畫離線標記。畫面本身沒有變，所以只要驅動標記那一小塊（支援局部刷新、舊畫面可信的話）。 */
@@ -2046,6 +2067,7 @@ static void present_offline_marker(node *n)
     in.partial_max = partial_cap(n);
     in.partial_n = n->partial_n;
     in.partial_clean = 0;                               /* 標記本來就是局部、而且不是新內容：不在這裡洗白（洗白留給下一次有場景的醒來） */
+    refresh_in_board(n, &in);
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
         return;
@@ -2082,6 +2104,7 @@ static void present_cycle(node *n)
     in.partial_max = partial_cap(n);
     in.partial_n = n->partial_n;
     in.partial_clean = clean_ok;
+    refresh_in_board(n, &in);
     if (!b->emissive && !n->panel_unsure) {              /* 發光螢幕不比對（沒有「舊畫面不用重畫」的需要，也沒有可信的存檔）；不確定時整頁 */
         if (!n->fb_dirty) {
             in.have_baseline = 1;                        /* 沒有新場景（只是回來上線了）：RAM 裡的畫面就是面板上的畫面 */
@@ -2264,6 +2287,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->fb_size = px;
     n->fb_spare = fb_size - px;
     n->node_id = node_id_for_name(cfg->name);
+    n->full_ms = now(n);                     /* full_after_s 從開機算起：開機後的第一次刷新（沒有舊畫面）本來就是整頁 */
     tcal_load(n);
     for (i = 0; i < cfg->board->ncaps; ++i) {
         n->topic_base[i] = (uint16_t)topic;

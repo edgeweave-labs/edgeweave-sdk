@@ -57,6 +57,10 @@ typedef struct {
     int present_events;         /* --present-events：每次交給面板就在 stdout 印一行 present（含模式、外框），測試靠它看「什麼時候上屏」 */
     int present_block_ms;       /* --present-block-ms N：交給面板時阻塞 N 毫秒（模擬電子紙約 20 秒的刷新：這段時間主迴圈不收也不回任何請求） */
     int partial_clean;          /* --partial-clean 0|1：覆蓋板子宣告的 partial_clean（局部刷新的機制測試要能開關洗白）；-1＝照板子 */
+    int partial_area_pct;       /* --partial-area-pct N／--partial-budget-pct N／--full-after-s N／--clean-fast 0|1：覆蓋板子宣告的同名 spec 欄位（測試局部刷新的清殘影規則）；-1＝照板子 */
+    int partial_budget_pct;
+    int full_after_s;
+    int clean_fast;
     int partial_max;            /* --partial-max N：覆蓋板子宣告的 partial_max（板子 toml 把局部刷新關掉之後，局部刷新的機制仍要能測）；-1＝照板子 */
     int fail_present;           /* --fail-present N：第 N 次交給面板的刷新回傳失敗（測試「面板上是什麼不確定→下一次一定整頁」）；0＝不失敗 */
     int sleeping_cmd_quit;
@@ -1018,7 +1022,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--rescue-delay-ms MS] [--factory ok|fail|none]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--partial-max N] [--partial-clean 0|1]\n", a0);
+            "          [--rescue-delay-ms MS] [--factory ok|fail|none]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--partial-max N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--partial-budget-pct N] [--full-after-s N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1046,6 +1050,7 @@ int main(int argc, char **argv)
     node_config_defaults(&cfg);
     G.partial_max = -1;
     G.partial_clean = -1;
+    G.partial_area_pct = G.partial_budget_pct = G.full_after_s = G.clean_fast = -1;
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.token = "";
     for (i = 1; i < argc; ++i) {
@@ -1090,6 +1095,10 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--present-settle-ms") == 0) { cfg.present_settle_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--partial-max") == 0) { G.partial_max = atoi(v); ++i; }
         else if (strcmp(a, "--partial-clean") == 0) { G.partial_clean = atoi(v) != 0; ++i; }
+        else if (strcmp(a, "--partial-area-pct") == 0) { G.partial_area_pct = atoi(v); ++i; }
+        else if (strcmp(a, "--partial-budget-pct") == 0) { G.partial_budget_pct = atoi(v); ++i; }
+        else if (strcmp(a, "--full-after-s") == 0) { G.full_after_s = atoi(v); ++i; }
+        else if (strcmp(a, "--clean-fast") == 0) { G.clean_fast = atoi(v) != 0; ++i; }
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
@@ -1109,8 +1118,20 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
-    if (G.partial_max >= 0 || G.partial_clean >= 0) {
+    if (G.partial_max >= 0 || G.partial_clean >= 0 || G.partial_area_pct >= 0 || G.partial_budget_pct >= 0 || G.full_after_s >= 0 || G.clean_fast >= 0) {
         board = EDGEWEAVE_BOARD;
+        if (G.partial_area_pct >= 0) {
+            board.partial_area_pct = (unsigned)G.partial_area_pct;
+        }
+        if (G.partial_budget_pct >= 0) {
+            board.partial_budget_pct = (unsigned)G.partial_budget_pct;
+        }
+        if (G.full_after_s >= 0) {
+            board.full_after_s = (unsigned)G.full_after_s;
+        }
+        if (G.clean_fast >= 0) {
+            board.clean_fast = G.clean_fast;
+        }
         if (G.partial_max >= 0) {
             board.partial_max = (unsigned)G.partial_max;
         }

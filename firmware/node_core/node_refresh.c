@@ -32,61 +32,72 @@ node_rect node_rect_union(const node_rect *a, const node_rect *b)
 
 const char *node_refresh_why_name(int why)
 {
-    static const char *const N[] = {"forced_full", "no_baseline", "unchanged", "no_partial", "forced_partial", "over_half", "cap", "partial", "clean"};
+    static const char *const N[] = {"forced_full", "no_baseline", "unchanged", "no_partial", "forced_partial", "over_half", "cap", "partial", "clean", "budget", "aged"};
 
     return why >= 0 && why < (int)(sizeof(N) / sizeof(N[0])) ? N[why] : "unknown";
+}
+
+/* 整頁（歸零）的結果；fast 只給「清殘影」的原因，而且板子要宣告 clean_fast */
+static node_refresh_plan full_plan(const node_refresh_in *in, const node_rect *whole, int why, int cleaning)
+{
+    node_refresh_plan p;
+
+    p.mode = NODE_PRESENT_FULL;
+    p.rect = *whole;
+    p.partial_n = 0u;
+    p.why = why;
+    p.fast = cleaning && in->clean_fast ? 1 : 0;
+    return p;
 }
 
 node_refresh_plan node_refresh_decide(const node_refresh_in *in)
 {
     node_refresh_plan p;
     node_rect whole;
+    long screen = (long)in->width * (long)in->height;
+    unsigned area_pct = in->partial_area_pct == 0u ? 50u : in->partial_area_pct;
 
     whole.x = 0; whole.y = 0; whole.w = in->width; whole.h = in->height;
-    p.mode = NODE_PRESENT_FULL;
-    p.rect = whole;
-    p.partial_n = 0u;
     if (in->req == NODE_REFRESH_FULL) {
-        p.why = NODE_WHY_FORCED_FULL;
-        return p;
+        return full_plan(in, &whole, NODE_WHY_FORCED_FULL, 0);
     }
     if (!in->have_baseline) {
-        p.why = NODE_WHY_NO_BASELINE;
-        return p;
+        return full_plan(in, &whole, NODE_WHY_NO_BASELINE, 0);
     }
     if (node_rect_is_empty(&in->changed)) {
         if (in->partial_clean && in->partial_n > 0u) {     /* 上一次是局部：沒變也整頁洗一次，偏色只停留一輪 */
-            p.why = NODE_WHY_CLEAN;
-            return p;
+            return full_plan(in, &whole, NODE_WHY_CLEAN, 1);
         }
         p.mode = NODE_PRESENT_SKIP;
         p.rect.x = 0; p.rect.y = 0; p.rect.w = 0; p.rect.h = 0;
         p.partial_n = in->partial_n;
         p.why = NODE_WHY_UNCHANGED;
+        p.fast = 0;
         return p;
     }
     if (in->partial_max == 0u) {
-        p.why = NODE_WHY_NO_PARTIAL;
-        return p;
-    }
-    if (in->req == NODE_REFRESH_PARTIAL) {
-        p.mode = NODE_PRESENT_PARTIAL;
-        p.rect = in->changed;
-        p.partial_n = in->partial_n + 1u;
-        p.why = NODE_WHY_FORCED_PARTIAL;
-        return p;
-    }
-    if (2L * node_rect_area(&in->changed) > (long)in->width * (long)in->height) {
-        p.why = NODE_WHY_OVER_HALF;
-        return p;
-    }
-    if (in->partial_n >= in->partial_max) {
-        p.why = NODE_WHY_CAP;
-        return p;
+        return full_plan(in, &whole, NODE_WHY_NO_PARTIAL, 0);
     }
     p.mode = NODE_PRESENT_PARTIAL;
     p.rect = in->changed;
     p.partial_n = in->partial_n + 1u;
+    p.fast = 0;
+    if (in->req == NODE_REFRESH_PARTIAL) {
+        p.why = NODE_WHY_FORCED_PARTIAL;
+        return p;
+    }
+    if (100L * node_rect_area(&in->changed) > (long)area_pct * screen) {
+        return full_plan(in, &whole, NODE_WHY_OVER_HALF, 0);
+    }
+    if (in->full_after_s != 0u && in->since_full_s >= in->full_after_s) {
+        return full_plan(in, &whole, NODE_WHY_AGED, 0);
+    }
+    if (in->partial_n >= in->partial_max) {
+        return full_plan(in, &whole, NODE_WHY_CAP, 1);
+    }
+    if (in->partial_budget_pct != 0u && 100L * in->area_acc >= (long)in->partial_budget_pct * screen) {
+        return full_plan(in, &whole, NODE_WHY_BUDGET, 1);
+    }
     p.why = NODE_WHY_PARTIAL;
     return p;
 }

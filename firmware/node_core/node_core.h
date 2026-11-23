@@ -70,6 +70,10 @@ typedef struct {
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
     unsigned partial_max;             /* 連續局部刷新的上限；0＝這塊板子不支援局部刷新（boards toml 的 spec.partial_max，契約 display.scene.spec.partial_max） */
     int partial_clean;                /* 1＝上一次刷新是局部，下一次醒來就算內容沒變也整頁一次洗掉殘色（boards toml 的 spec.partial_clean，契約 display.scene.spec.partial_clean）；0＝沒變就不刷 */
+    unsigned partial_area_pct;        /* 單次局部的改變外框最多佔整頁幾％（spec.partial_area_pct）；0＝預設 50；100 以上＝不限 */
+    unsigned partial_budget_pct;      /* 局部累積改變的面積到整頁幾％就整頁（spec.partial_budget_pct）；0＝不用 */
+    unsigned full_after_s;            /* 距離上一次整頁幾秒就整頁（spec.full_after_s）；0＝不用 */
+    int clean_fast;                   /* 1＝清殘影的整頁用快速整頁（spec.clean_fast；板子的 display_present_ex 看 node_present.fast） */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */
@@ -93,6 +97,7 @@ typedef struct {
     int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
     node_rect rect;                   /* 改變的外框（沒對齊；板子自己依面板的限制放大，例如 E1002 的 x 要 8 的倍數） */
     unsigned partial_n;               /* 這一次之後的連續局部次數（整頁＝0） */
+    int fast;                         /* 整頁時：1＝清殘影，板子可以用快速整頁（只有板子宣告 clean_fast 才會是 1）；板子沒有快速整頁就當一般整頁 */
 } node_present;
 
 /* ---- sys.clock.now 的結果（欄位語意同契約 sys.clock.now）；source 是字串常數："rtc"、"sntp"、"none" */
@@ -343,6 +348,8 @@ struct node {
     int offline;
     ew_tcal tcal;                     /* 觸控校準（store "tcal"；node_init 讀進來）：預設是板子的預設，tcal_stored＝存過 */
     int tcal_stored;
+    long partial_area;                /* 上一次整頁以來，局部刷新的外框面積總和（像素；只在 RAM，開機歸零：partial_budget_pct 的記帳） */
+    uint32_t full_ms;                 /* 上一次整頁（或開機）的 now_ms：full_after_s 的記帳 */
     unsigned partial_n;               /* 連續局部刷新次數（state 的第 11 個 byte）：整頁歸零；面板上累積了幾次局部刷新，不能只靠 RAM */
     int panel_unsure;                 /* 1＝面板上現在是什麼不確定（上次刷新失敗，或畫了離線標記但存檔沒跟上）：下一次一定整頁（state 的第 12 個 byte） */
 
