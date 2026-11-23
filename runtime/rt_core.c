@@ -38,6 +38,7 @@ struct rt {
     double turn_start;
     uint64_t instr;          /* 這一輪已用的指令數 */
     int turn_hit;            /* 這一輪是否被上限中止過 */
+    int tripped;             /* 上限已經觸發：hook 改成每條指令都丟錯，app 用 pcall 也吞不掉，這一輪一定會結束 */
     size_t mem_used, mem_peak, mem_slack;
     uint64_t instr_last_turn, instr_max_turn;
     unsigned limit_hits;
@@ -91,21 +92,34 @@ static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
 
 /* ---- 上限 hook ------------------------------------------------------------------ */
 
+/* 上限觸發之後，hook 改成每一條指令都檢查：app 在 pcall 裡吞掉錯誤、立刻又進迴圈，下一條指令照樣丟錯，這一輪一定會結束 */
+static void limit_hook(lua_State *L, lua_Debug *ar);
+static void trip(rt *r, lua_State *L)
+{
+    if (!r->tripped) {
+        r->tripped = 1;
+        lua_sethook(L, limit_hook, LUA_MASKCOUNT, 1);
+    }
+}
+
 static void limit_hook(lua_State *L, lua_Debug *ar)
 {
     rt *r = rt_of(L);
     (void)ar;
-    r->instr += HOOK_STEP;
+    r->instr += r->tripped ? 1u : HOOK_STEP;
     if (r->abort_req) {
         r->turn_hit = 1;
+        trip(r, L);
         luaL_error(L, "app 被系統中止（回到首頁）");
     }
     if (r->lim.instr_limit != 0 && r->instr > r->lim.instr_limit) {
         r->turn_hit = 1;
+        trip(r, L);
         luaL_error(L, "app 這一輪執行的指令太多（超過 %I 條上限，無窮迴圈？）", (lua_Integer)r->lim.instr_limit);
     }
     if (r->lim.time_limit_s > 0.0 && r->p.now != NULL && now_s(r) - r->turn_start > r->lim.time_limit_s) {
         r->turn_hit = 1;
+        trip(r, L);
         luaL_error(L, "app 執行太久沒有讓出（超過 CPU 時間上限，無窮迴圈？）");
     }
 }
@@ -474,6 +488,10 @@ static int call_weave(rt *r, const char *fn, int has_arg)
     lua_remove(L, -2);                       /* module 拿掉，函式在頂端 */
     if (has_arg) {
         lua_pushvalue(L, argidx);
+    }
+    if (r->tripped) {                        /* 上一輪被中止：把計數 hook 調回正常的間隔 */
+        r->tripped = 0;
+        lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
     }
     r->turn_start = now_s(r);
     r->instr = 0;

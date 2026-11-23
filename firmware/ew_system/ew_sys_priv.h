@@ -1,0 +1,181 @@
+/* ew_system 的內部結構（apphost.c、fgapp.c、prov_*.c 共用；不是對外介面）。 */
+#ifndef EW_SYS_PRIV_H
+#define EW_SYS_PRIV_H
+
+#include <stdint.h>
+#include <string.h>
+
+#include "ew_system.h"
+#include "node_cbor.h"
+
+#define EW_MAX_LCAPS 20       /* 本機能力表 */
+#define EW_MAX_HANDLES 24     /* 一個 app 最多綁幾個能力 */
+#define EW_MAX_NEEDS 16
+#define EW_MAX_SUBS 16
+#define EW_MAX_PENDING 12     /* 一輪事件裡最多排幾個還沒處理的呼叫 */
+#define EW_INBOX 48
+#define EW_REMOTE_Q 24
+#define EW_OUT_MAX 65536u     /* 本機呼叫的回覆（result map）上限 */
+#define EW_MSG_MAX (EW_OUT_MAX + 1024u)
+#define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
+#define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
+
+enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_REMOTE };
+
+typedef struct {
+    const char *id;
+    const char *kind;
+    const uint8_t *spec;                 /* CBOR map */
+    size_t spec_len;
+    const ew_kind_def *def;              /* 契約目錄（數據點與方法參數名稱） */
+    int provider;
+    int role;                            /* input.button：對應的語意（EW_ROLE_*） */
+    const char *const *methods;          /* 允許 app 呼叫的方法 */
+    unsigned nmethods;
+    int rid;                             /* 遠端能力的來源識別 */
+} ew_cap;
+
+typedef struct {
+    ew_cap *cap;
+    uint8_t online;
+    uint8_t remote;
+} ew_handle;
+
+typedef struct {
+    int handle;
+    char name[16];
+} ew_sub;
+
+typedef struct {
+    int64_t id;
+    int handle;
+    char method[40];
+    uint8_t *args;                       /* app 給的 args（CBOR map，Lua 的字串還是 bytes）；plat.alloc 配的 */
+    size_t args_len;
+} ew_pending;
+
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB };
+typedef struct {
+    uint8_t type;
+    uint8_t code;                        /* 按鍵事件碼 */
+    int8_t pkey;
+    uint8_t kind;                        /* 觸控種類 */
+    int16_t x, y;
+    uint32_t t;
+    uint8_t vlen;
+    char cap[12];
+    char name[12];
+    uint8_t val[24];
+} ew_ev;
+
+typedef struct {
+    uint8_t role;
+    uint8_t code;
+} ew_rkey;
+typedef struct {
+    uint8_t kind;
+    int16_t x, y;
+} ew_rtouch;
+
+struct ew_system {
+    ew_sysplat p;
+    node *node;
+    ew_keyroute kr;
+    uint32_t boot_ms;
+
+    ew_cap lcaps[EW_MAX_LCAPS];
+    unsigned nlcaps;
+    uint8_t *argbuf;                     /* 轉成 text 之後的 args */
+    uint8_t *outbuf;                     /* 本機呼叫的回覆 */
+    uint8_t *msgbuf;                     /* 給 app 的訊息 */
+    uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（側鍵整頁刷新用） */
+    size_t lastshow_len;
+    uint8_t *stash;                      /* 遠端 app 最後一張畫面（show 的 scene） */
+    size_t stash_len;
+
+    /* 投遞佇列（plat.lock 保護） */
+    ew_ev inbox[EW_INBOX];
+    unsigned in_head, in_tail;
+    ew_rkey rkeys[EW_REMOTE_Q];
+    unsigned rk_head, rk_tail;
+    ew_rtouch rtouches[EW_REMOTE_Q];
+    unsigned rt_head, rt_tail;
+    volatile unsigned home_posted;       /* 左鍵點過幾次（投遞當下就加一，並中止正在跑的那一輪） */
+    unsigned home_taken;                 /* 已經處理的次數 */
+    unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
+    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開 */
+    volatile int hub;
+
+    /* 前景 */
+    int fg_kind;
+    const ew_app_def *fg_def;
+    rt *rt;
+    ew_handle handles[EW_MAX_HANDLES];
+    unsigned nhandles;
+    uint8_t need_first[EW_MAX_NEEDS], need_count[EW_MAX_NEEDS];   /* 每個 need 綁到的 handle 範圍（init 訊息分組用） */
+    ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效） */
+    ew_sub subs[EW_MAX_SUBS];
+    unsigned nsubs;
+    ew_pending pend[EW_MAX_PENDING];
+    unsigned npend;
+    char fail[160];                      /* 這一輪 app 出的錯（空＝沒有） */
+    char notice[160];
+    char pending_launch[40];
+    int sample_req;
+    uint32_t last_sample;
+    uint32_t launched_ms;
+
+    /* 救援組合鍵 */
+    uint32_t vold_t;                     /* 音量－按下的時間（0＝沒按著） */
+    int vold_armed;
+    int rescue_done;
+
+    /* 觀察 */
+    unsigned launches, failures, limit_hits, full_refreshes, rescues;
+};
+
+/* ew_cbor.c */
+int ew_r_str(ncbor_r *r, const char **s, size_t *len);
+int ew_cbor_text_fix(const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *outlen);
+int ew_cbor_map_find(const uint8_t *m, size_t n, const char *key, const uint8_t **v, size_t *vlen);
+int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char *val, uint8_t *out, size_t cap, size_t *outlen);
+int ew_where_match(const uint8_t *spec, size_t spec_len, const uint8_t *where, size_t where_len);
+
+/* 小工具 */
+void *ew_alloc(ew_system *s, size_t n);
+void ew_free(ew_system *s, void *p);
+void ew_logf(ew_system *s, const char *fmt, ...);
+void ew_lock(ew_system *s);
+void ew_unlock(ew_system *s);
+
+/* prov_raster.c／prov_apps.c：寫 result map 到 s->outbuf，回傳長度（失敗時寫 {ok=false,error}） */
+size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_result_error(ew_system *s, const char *error);
+/* 把一行文字點陣化後畫成一張簡單的整頁畫面（fgapp 的備援畫面用）；回 0＝成功 */
+int ew_show_text(ew_system *s, const char *title, const char *line);
+
+/* apphost.c */
+void ew_apphost_build_caps(ew_system *s);
+int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);
+size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *notice);
+int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n);        /* rt_platform.send：app → 系統 */
+void ew_apphost_reset_app(ew_system *s);                              /* 清掉綁定、訂閱、待處理的呼叫 */
+int ew_apphost_pump(ew_system *s);                                    /* 處理排著的呼叫，回覆一一送回 app */
+void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len);
+void ew_apphost_hub_changed(ew_system *s, int connected);
+void ew_apphost_announce_offline(ew_system *s);
+const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id);
+const ew_cap *ew_apphost_role_cap(const ew_system *s, int role);
+int ew_apphost_subscribed(const ew_system *s, const char *kind);
+
+/* fgapp.c */
+const ew_app_def *ew_fg_find(const char *id);
+void ew_fg_launch(ew_system *s, const char *id, const char *notice);
+void ew_fg_go_home(ew_system *s, const char *notice);
+void ew_fg_stop(ew_system *s);
+void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
+void ew_fg_open_remote(ew_system *s);
+
+#endif

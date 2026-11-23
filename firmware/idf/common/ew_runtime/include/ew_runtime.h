@@ -31,7 +31,7 @@ rt *ew_runtime_new(const ew_rt_app_source *src, size_t heap_limit, uint64_t inst
 
 #define EW_RT_DEFAULT_HEAP_LIMIT (2u * 1024u * 1024u)       /* SPEC §4.1-5 */
 #define EW_RT_MAX_HEAP_LIMIT (4u * 1024u * 1024u)           /* 系統允許的最大值 */
-#define EW_RT_DEFAULT_INSTR_LIMIT 20000000ull               /* 每輪事件（約 2 秒，依自我測試量到的每秒指令數校正） */
+#define EW_RT_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT    /* 每輪事件（約 2 秒；見 rt_core.h） */
 
 typedef struct {
     uint64_t instr_per_s;     /* 純 Lua 迴圈每秒執行的指令數（校正每輪指令上限用） */

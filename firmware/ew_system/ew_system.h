@@ -1,0 +1,199 @@
+/* ew_system：裝置端系統層（可攜 C）。
+ *
+ * 在 node_core 之上：裝置端 app host（能力解析：本機 → Hub 來源 → 離線）、前景 app 管理（HOME 攔截）、按鍵路由、
+ * 本機專用能力（raster.text、sys.apps、sys.status）。不 include ESP-IDF、FreeRTOS、Molt；平台的事（記憶體、時鐘、鎖、字型、
+ * 電量與連線狀態）全經 ew_sysplat 這張函式表交進來，所以 Linux 上的 edgeweave-sys-host 與韌體編的是同一份原始碼。
+ *
+ * 執行緒模型（裝置上）：
+ *   ui task   呼叫 ew_system_step：唯一碰 Lua state 與 node_local_call 的執行緒。
+ *   輸入 task 呼叫 ew_system_post_key／post_touch；net task 經 node_core 的 hook 呼叫 ew_system_on_publish、scene_gate、scene_stash。
+ *   這些「投遞」函式只做很短的事（放進佇列、設旗子），經 plat.lock 互斥；不碰 Lua，也不呼叫 node_local_*。
+ *   HOME 一定回得來：左鍵點一下，投遞當下就對前景 app 的 runtime 呼叫 rt_request_abort（不用等 ui task 空下來），
+ *   這一輪事件的下一次計數 hook（最多 1000 條指令）就會丟錯結束；就算 app 吃掉這個錯，每輪事件還有指令數上限擋著。
+ *
+ * app 的寫法和 Hub 上的 app 一樣（weave.need、weave.layout、:show()）；裝置上新的東西一律是能力（contract/capabilities.toml），
+ * 不新增只有裝置能用的 Lua API。runtime 遇到不認識的方法回 not_supported，不當機。
+ */
+#ifndef EW_SYSTEM_H
+#define EW_SYSTEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ew_apps.h"
+#include "ew_font.h"
+#include "node_core.h"
+#include "rt_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- 按鍵 */
+
+/* 實體鍵（板子無關的名字）：蓋板三顆虛擬鍵由左到右、側邊兩顆音量鍵、側上鍵。電源鍵不在這裡（它只給電源政策，永遠到不了 app）。 */
+enum { EW_PKEY_LEFT = 0, EW_PKEY_MIDDLE, EW_PKEY_RIGHT, EW_PKEY_VOL_UP, EW_PKEY_VOL_DOWN, EW_PKEY_SIDE, EW_PKEY_COUNT };
+
+/* 語意（app 看到的鍵）：HOME 屬於系統，沒有任何 app 綁得到。 */
+enum { EW_ROLE_NONE = -1, EW_ROLE_HOME = 0, EW_ROLE_PREV, EW_ROLE_NEXT, EW_ROLE_VOL_UP, EW_ROLE_VOL_DOWN, EW_ROLE_SIDE, EW_ROLE_COUNT };
+
+/* 事件碼（和 node_core 的 poll_key、板子層的 keys_poll 同數字） */
+enum { EW_KEY_DOWN = 1, EW_KEY_UP = 2, EW_KEY_CLICK = 3, EW_KEY_LONG = 4 };
+
+/* 實體鍵 → 語意的對照表（資料：T9 的按鍵設定與 T10 的關機畫面都讀同一份） */
+typedef struct {
+    int8_t role[EW_PKEY_COUNT];
+} ew_keymap;
+
+/* 預設（SPEC-METALIO §11-4）：左＝首頁；中＝上一頁；右＝下一頁；音量＋／－＝下一頁／上一頁；側上＝側鍵（重新整理）。 */
+void ew_keymap_default(ew_keymap *km);
+/* 音量鍵當自己的鍵（app 綁得到 VOL+／VOL-），不再翻頁。 */
+void ew_keymap_vol_own(ew_keymap *km);
+/* 語意的名字（給 input.button 的 spec.label 對照；HOME 的名字存在，但沒有任何本機能力用它）。 */
+const char *ew_role_label(int role);
+
+/* 路由結果 */
+enum {
+    EW_KACT_NONE = 0,
+    EW_KACT_HOME,     /* 回首頁（系統攔截） */
+    EW_KACT_NOTIFY,   /* 左鍵長按：通知中心（T8 之前是空頁） */
+    EW_KACT_REFRESH,  /* 側鍵：整頁刷新一次（清殘影），之後才是 APP 那一項 */
+    EW_KACT_APP       /* 把 role 的 code 事件送給前景 app */
+};
+typedef struct {
+    int act;
+    int role;
+    int code;
+} ew_kact;
+
+#define EW_REPEAT_MS 1000u   /* 右鍵長按後自動重複 click 的間隔 */
+
+typedef struct {
+    ew_keymap map;
+    uint8_t held[EW_PKEY_COUNT];
+    uint8_t repeating;        /* 右鍵已經長按，正在自動重複 */
+    int repeat_key;
+    uint32_t repeat_at;
+} ew_keyroute;
+
+void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
+/* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
+int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, uint32_t now_ms, ew_kact out[], int max);
+/* 時間到了：右鍵長按的連續翻頁（每 EW_REPEAT_MS 一個 click，直到放開）。 */
+int ew_keyroute_tick(ew_keyroute *kr, uint32_t now_ms, ew_kact out[], int max);
+/* 距離下一次 tick 有事做還要幾毫秒；沒有回 -1。 */
+int ew_keyroute_wait_ms(const ew_keyroute *kr, uint32_t now_ms);
+
+/* ---------------------------------------------------------------- Hub 來源（骨架；M3 接上 Hub 綁定） */
+
+#define EW_REMOTE_OK 0
+#define EW_REMOTE_OFFLINE (-1)   /* 這個能力現在不在（Hub 斷線） */
+#define EW_REMOTE_ERR (-2)
+
+/* 從 Hub 借來的一個能力（bind 填；指標要活到 app 結束） */
+typedef struct {
+    int rid;                      /* 來源自己的識別，call／subscribe 帶回來 */
+    const char *node;
+    const char *id;
+    const char *kind;
+    const uint8_t *spec;          /* CBOR map */
+    size_t spec_len;
+} ew_remote_cap;
+
+typedef struct {
+    void *ctx;
+    /* 找符合 kind 與 where（CBOR map）的能力；回傳個數（沒有＝0）。這一波的實作一律回 0（SPEC §4.1-2 的 Hub 那一半是 M3）。 */
+    int (*bind)(void *ctx, const char *kind, const uint8_t *where, size_t where_len, ew_remote_cap *out, int max);
+    /* 呼叫：成功時 out 是回覆的 result map（和本機呼叫同形狀）。這一版是同步的；M3 改成非同步。 */
+    int (*call)(void *ctx, int rid, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
+    int (*subscribe)(void *ctx, int rid, const char *data);
+} ew_remote_source;
+
+/* ---------------------------------------------------------------- 平台 */
+
+typedef struct {
+    int wifi;                     /* Wi-Fi 已拿到 IP */
+    int battery;                  /* 百分比；讀不到＝-1 */
+    unsigned boots;               /* 第幾次開機；不知道＝0 */
+    const char *reset;            /* 這次開機的原因（ResetReason 名字）；不知道＝NULL */
+    int heap_free_kb;             /* 內部 RAM 剩餘；不知道＝-1 */
+} ew_status;
+
+typedef struct {
+    void *ctx;
+    uint32_t (*now_ms)(void *ctx);                           /* 單調時間（毫秒，會繞回） */
+    void *(*alloc)(void *ctx, void *ptr, size_t n);          /* realloc 語意（NULL＝配置、n＝0 釋放回 NULL）；裝置版配 PSRAM */
+    void (*log)(void *ctx, const char *line);                /* 寫遠端 log；可為 NULL。不要把金鑰或密碼寫進去 */
+    const ew_font *(*font_for_px)(void *ctx, int px);        /* 本機 raster.text 用的字型（依 px 取最接近的）；NULL 回傳＝沒有字型 */
+    void (*status)(void *ctx, ew_status *out);               /* 可為 NULL */
+    void (*lock)(void *ctx);                                 /* 保護投遞佇列與 runtime 指標的互斥鎖；可為 NULL（單執行緒的測試） */
+    void (*unlock)(void *ctx);
+    void (*wake)(void *ctx);                                 /* 投遞之後叫醒 ui task；可為 NULL */
+    const ew_remote_source *remote;                          /* NULL＝沒有 Hub 來源 */
+    uint64_t instr_limit;                                    /* 每輪事件的指令數上限；0＝EW_SYS_DEFAULT_INSTR_LIMIT */
+    size_t heap_limit;                                       /* 每個 app 的 Lua heap 上限；0＝EW_SYS_DEFAULT_HEAP_LIMIT */
+    const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
+} ew_sysplat;
+
+/* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
+#define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
+#define EW_SYS_DEFAULT_HEAP_LIMIT (2u * 1024u * 1024u)       /* SPEC §4.1-5 */
+#define EW_SYS_MAX_HEAP_LIMIT (4u * 1024u * 1024u)           /* 系統允許的最大值 */
+#define EW_RESCUE_WINDOW_MS 5000u                            /* 開機後這麼久之內按下音量－才算 */
+#define EW_RESCUE_HOLD_MS 5000u                              /* 要連續按住這麼久 */
+
+typedef struct ew_system ew_system;
+
+/* 建立。node 要先 node_init 過（本機能力表從它的板子描述來）。配不到記憶體回 NULL。 */
+ew_system *ew_system_new(const ew_sysplat *plat, node *n);
+/* 開機：開首頁。回 0；找不到首頁 app 回 -1。 */
+int ew_system_start(ew_system *s);
+void ew_system_free(ew_system *s);
+
+/* ---- 投遞（輸入 task、net task 呼叫；不碰 Lua）。code 是 EW_KEY_*；kind 是契約 TouchKind 的 1 tap、2 down、3 move、4 up。 */
+void ew_system_post_key(ew_system *s, int pkey, int code);
+void ew_system_post_touch(ew_system *s, int kind, int x, int y);
+/* light sleep 醒來之後呼叫（T4 的電源迴圈）：by_touch 為真＝叫醒的是觸控，那一下接觸被吃掉、不送給 app。 */
+void ew_system_woke(ew_system *s, int by_touch);
+/* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
+void ew_system_hub_changed(ew_system *s, int connected);
+
+/* ---- node_core 的 hook（node_platform.on_publish／scene_gate／scene_stash 的 ctx 都給 ew_system 指標） */
+void ew_system_on_publish(void *s, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
+int ew_system_scene_gate(void *s, int origin);
+void ew_system_scene_stash(void *s, const uint8_t *cbor, size_t len);
+
+/* ---- 前景是「遠端」（Hub 上的 app 借這塊螢幕）時，輸入照舊經 node_core 發給 Hub：node_platform.poll_key／poll_touch 從這裡取。
+ * poll_key 回 1 並填 role（EW_ROLE_*，不含 HOME）與 code；沒有回 0。 */
+int ew_system_poll_key(ew_system *s, int *role, int *code);
+int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
+
+/* ---- ui task */
+/* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
+void ew_system_launch(ew_system *s, const char *id);
+void ew_system_step(ew_system *s);
+/* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、右鍵連續翻頁、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
+int ew_system_wait_ms(ew_system *s);
+
+/* ---- 觀察（測試與關於頁用） */
+enum { EW_FG_NONE = 0, EW_FG_APP = 1, EW_FG_REMOTE = 2 };
+typedef struct {
+    int fg_kind;
+    const char *fg_id;            /* 前景 app 的 id（遠端＝"~remote"；沒有＝""） */
+    char notice[160];             /* 最近一次 app 停下來的說明（空＝沒有） */
+    unsigned launches;
+    unsigned failures;
+    unsigned rt_limit_hits;
+    int stash;                    /* 有遠端畫面存著 */
+    unsigned full_refreshes;      /* 側鍵觸發的整頁刷新次數 */
+    unsigned rescues;             /* 救援組合鍵觸發的次數 */
+    int hub;
+} ew_system_info;
+void ew_system_info_get(const ew_system *s, ew_system_info *out);
+/* 目前前景 app 的 runtime 統計（沒有前景 app 時全 0）。 */
+void ew_system_rt_stats(const ew_system *s, rt_stats *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
