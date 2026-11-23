@@ -7,7 +7,7 @@
  *      待機滿 deep_sleep_min 分鐘（預設 30；SPEC §4.2「再閒置 M 分鐘」）→ DEEP_SLEEP（醒來＝重開機）。先於下一條：到點就睡，不再等重連的保護時間；
  *      剛從 light sleep 醒來不到 EW_POWER_WAKE_GRACE_MS → STAY（給 Wi-Fi 重連、Hub 補推畫面的時間，有上界）；否則 LIGHT_SLEEP，計時器每 10 分鐘醒一次，
  *      最後一次被截短成剛好到深睡的時間點（睡醒就是 30 分鐘整，不會多睡到下一個 10 分鐘）。
- *   4. USB 接著永遠不深睡（規則 3 的第一句；SPEC §4.2「插 USB 時不深睡」）。原廠沒有深睡（待機 30 分鐘直接關機，[CZ] power_policy_priv.h:28-33），偏差見 SOURCE.md 33。
+ *   4. USB 接著永遠不深睡（規則 3 的第一句；SPEC §4.2「插 USB 時不深睡」）。原廠沒有深睡（待機 30 分鐘直接關機，[CZ] power_policy_priv.h:28-33），偏差見 SOURCE.md 41。
  * 低電量關機（ew_power_low_battery）照原廠 battery_uv_shutdown.cc:21-24,86-104。 */
 #ifndef EW_POWER_POLICY_H
 #define EW_POWER_POLICY_H
