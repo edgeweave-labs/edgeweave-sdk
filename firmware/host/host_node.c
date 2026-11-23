@@ -54,6 +54,9 @@ typedef struct {
     int wake_key;                 /* --wake-key N：按鍵喚醒時是第幾顆（-1＝不知道，核心當第 0 顆） */
     int pend_touch, pend_kind, pend_x, pend_y;
     int presents;
+    int present_events;         /* --present-events：每次交給面板就在 stdout 印一行 present（含模式、外框），測試靠它看「什麼時候上屏」 */
+    int present_block_ms;       /* --present-block-ms N：交給面板時阻塞 N 毫秒（模擬電子紙約 20 秒的刷新：這段時間主迴圈不收也不回任何請求） */
+    int partial_max;            /* --partial-max N：覆蓋板子宣告的 partial_max（板子 toml 把局部刷新關掉之後，局部刷新的機制仍要能測）；-1＝照板子 */
     int fail_present;           /* --fail-present N：第 N 次交給面板的刷新回傳失敗（測試「面板上是什麼不確定→下一次一定整頁」）；0＝不失敗 */
     int sleeping_cmd_quit;
     int usb;                    /* --usb：假裝 USB host 接著（有線待命測試） */
@@ -207,27 +210,44 @@ static int h_random(void *ctx, void *buf, size_t n)
 
 /* ---- 面板與持久資料 */
 
-static int h_present(void *ctx, const uint8_t *fb, int w, int hgt)
+static int h_present_common(void *ctx, const node_present *info)
 {
     host_ctx *h = (host_ctx *)ctx;
 
-    (void)fb; (void)w; (void)hgt;
     h->presents++;
     if (h->fail_present > 0 && h->presents == h->fail_present) {
         return -1;
     }
-    if (h->battery_mode) {                  /* 連線一直開著時畫面要立刻上屏：測試看這一行 */
-        printf("{\"event\":\"present\",\"n\":%d}\n", h->presents);
+    if (h->battery_mode || h->present_events) {      /* 連線一直開著時畫面要立刻上屏：測試看這一行 */
+        if (info != NULL) {
+            printf("{\"event\":\"present\",\"n\":%d,\"partial\":%d,\"rect\":[%d,%d,%d,%d]}\n", h->presents, info->partial,
+                   info->rect.x, info->rect.y, info->rect.w, info->rect.h);
+        } else {
+            printf("{\"event\":\"present\",\"n\":%d}\n", h->presents);
+        }
         fflush(stdout);
     }
+    if (h->present_block_ms > 0) {                   /* 真機的刷新就是這樣：阻塞到面板忙完，期間沒有人在收連線 */
+        struct timespec ts;
+
+        ts.tv_sec = h->present_block_ms / 1000;
+        ts.tv_nsec = (long)(h->present_block_ms % 1000) * 1000000L;
+        nanosleep(&ts, NULL);
+    }
     return 0;
+}
+
+static int h_present(void *ctx, const uint8_t *fb, int w, int hgt)
+{
+    (void)fb; (void)w; (void)hgt;
+    return h_present_common(ctx, NULL);
 }
 
 /* 帶刷新指示的版本：Linux 版沒有面板，只記帳（和 h_present 一樣）；整頁還是局部、外框在哪由核心的 node_result 在 cycle 那一行印出來。 */
 static int h_present_ex(void *ctx, const uint8_t *fb, int w, int hgt, const node_present *info)
 {
-    (void)info;
-    return h_present(ctx, fb, w, hgt);
+    (void)fb; (void)w; (void)hgt;
+    return h_present_common(ctx, info);
 }
 
 static int path_of(host_ctx *h, const char *key, char *out, size_t cap)
@@ -855,13 +875,15 @@ static void usage(const char *a0)
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
-            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n", a0);
+            "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
+            "          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--partial-max N]\n", a0);
 }
 
 int main(int argc, char **argv)
 {
     node_config cfg;
     node_platform plat;
+    static node_board board;               /* EDGEWEAVE_BOARD 的副本：--partial-max 要改它 */
     static uint8_t key[64];
     const char *name = "epaper-c";
     size_t key_len = 0;
@@ -880,6 +902,7 @@ int main(int argc, char **argv)
     G.scr_active_ms = h_now(&G);
     G.host = "127.0.0.1";
     node_config_defaults(&cfg);
+    G.partial_max = -1;
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.token = "";
     for (i = 1; i < argc; ++i) {
@@ -917,6 +940,10 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
         else if (strcmp(a, "--fail-present") == 0) { G.fail_present = atoi(v); ++i; }
+        else if (strcmp(a, "--present-events") == 0) { G.present_events = 1; }
+        else if (strcmp(a, "--present-block-ms") == 0) { G.present_block_ms = atoi(v); ++i; }
+        else if (strcmp(a, "--present-settle-ms") == 0) { cfg.present_settle_ms = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--partial-max") == 0) { G.partial_max = atoi(v); ++i; }
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
@@ -933,6 +960,11 @@ int main(int argc, char **argv)
     if (G.port <= 0 || G.port > 65535) {
         usage(argv[0]);
         return 2;
+    }
+    if (G.partial_max >= 0) {
+        board = EDGEWEAVE_BOARD;
+        board.partial_max = (unsigned)G.partial_max;
+        cfg.board = &board;
     }
     cfg.name = name;
     cfg.deep = G.deep;

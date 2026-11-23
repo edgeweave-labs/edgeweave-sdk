@@ -47,6 +47,7 @@ void node_config_defaults(node_config *c)
     c->ota_idle_ms = 180000u;
     c->standby_checkin_s = 300u;
     c->battery_idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
+    c->present_settle_ms = NODE_PRESENT_SETTLE_MS;
 }
 
 uint64_t node_id_for_name(const char *name)
@@ -1750,6 +1751,7 @@ static int handle_deliver(node *n)
     int rc = 0;
 
     n->deliver_ready = 0;
+    n->deliver_t = now(n);
     if (send_ack(n, id) != 0) {
         return -1;
     }
@@ -1921,8 +1923,10 @@ static void present_cycle(node *n)
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {
         logf_(n, "epd skip unchanged");
-        n->result.present_mode = NODE_PRESENT_SKIP;
-        n->result.partial_n = n->partial_n;
+        if (!n->result.presented) {                      /* 這一輪稍早已經真的刷過（hold 中提早上屏）：結果記那一次，不被後來的「沒變」蓋掉 */
+            n->result.present_mode = NODE_PRESENT_SKIP;
+            n->result.partial_n = n->partial_n;
+        }
         return;
     }
     if (n->fb_dirty) {
@@ -2017,6 +2021,17 @@ static int screen_hold_active(const node *n)
 {
     return n->cfg.battery_mode && n->cfg.deep && !n->cfg.awake_forever && n->plat.screen_is_on != NULL &&
            n->plat.screen_is_on(n->plat.ctx);
+}
+
+/* 會睡的螢幕：這一輪還會繼續醒著（sleep.hold 生效中、不是 OTA 中）、而且有新畫面還沒上屏，就不要等到收尾才刷——
+ * Hub 換頁時（按鍵）會對會睡的節點送 hold，連線會再開幾十秒，收尾要等到那之後，電子紙的整頁刷新（約 20 秒）才開始，
+ * 使用者就等了「hold＋刷新」那麼久（2026-11-23 真機：按鍵後將近一分鐘才換頁）。
+ * 條件不認得任何板子：只看 hold、有沒有新畫面、請求有沒有停下來（見 present_settle_ms）。螢幕亮著的 hold 另有 screen_hold_active 那一條路。
+ * 沒有 hold 的一般醒來不經過這裡：照舊在收尾時刷（show 回覆之後 linger 一下就收尾，不會多等）。 */
+static int early_present_due(node *n)
+{
+    return n->fb_dirty && !n->cfg.awake_forever && !n->ota_active && holding(n) &&
+           (uint32_t)(now(n) - n->deliver_t) >= n->cfg.present_settle_ms;
 }
 
 /* 收尾的等待（答覆之後的 linger、沒人理的 wait）從這個時間起算：螢幕剛滅的那一刻比答覆或醒來的時間新就以它為準，
@@ -2161,6 +2176,14 @@ static int node_cycle_once(node *n)
             present_full(n);                     /* 連線一直開著：app 的畫面立刻上屏，不等收尾（收尾之後螢幕早就滅了） */
             n->fb_dirty = 0;
             n->refresh_req = NODE_REFRESH_AUTO;
+        } else if (early_present_due(n)) {
+            /* 和收尾時同一套決策（和存檔比、沒變不刷、refresh 參數、局部或整頁）。這一刷會阻塞主迴圈到面板刷完：
+             * 阻塞中到的 show 留在接收緩衝，回來後處理、再等一輪 settle，所以連續的 show 只會刷最後一張；
+             * 阻塞中的按鍵由平台在等面板的時候繼續取樣、事件排隊（板子層的事，見 board_keys.cpp 的 keys_sample）。 */
+            present_cycle(n);
+            n->fb_dirty = 0;
+            n->refresh_req = NODE_REFRESH_AUTO;
+            n->offline = 0;                      /* 離線標記跟著這次刷新擦掉了（present_cycle 把它的外框併進去） */
         }
         /* 時間一定要在 handle_deliver 之後才讀：begin 會把 ota_last 設成「現在」，若 t 是更早讀的，
          * (t - ota_last) 在無號數下會繞成超大值，馬上被當成 OTA 閒置逾時而丟掉（2026-11-17 真機 begin 後 2ms

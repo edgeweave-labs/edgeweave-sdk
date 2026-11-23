@@ -30,6 +30,10 @@ enum { NODE_WAKE_FIRST_BOOT = 0, NODE_WAKE_TIMER = 1, NODE_WAKE_BUTTON = 2, NODE
 /* 電池模式（owner 裁示 R10）：螢幕亮著就不收尾這一輪、不深睡，連線一直開著（供電來源不影響：USB 與電池一樣），
  * 直到螢幕滅（閒置到時或 off）；閒置設成永不（0）時，只有靠電池（wired_present 回 0）才封頂在這個秒數，忘了關的螢幕不會把電池耗光。 */
 #define NODE_BATTERY_IDLE_CAP_S 300u
+/* 會睡的螢幕在 hold 中收到 show 之後，等多久沒有新的請求才上屏（node_config.present_settle_ms 的預設）。
+ * 要比 Hub 換頁時「show 之後的 hold」那一則晚（它在 show 回覆之後幾毫秒內就到）、也要比連按幾下鍵時 Hub 連續送 show 的間隔久一點，
+ * 又不能讓畫面等太久（相對於約 20 秒的整頁刷新，不到 1 秒可以忽略）。 */
+#define NODE_PRESENT_SETTLE_MS 800u
 /* display.backlight.idle 實際用的秒數：req_s 是 app 設的值（0＝永不）；on_battery 為真且 cap_s 不為 0 時，0 換成 cap_s，其他照舊。
  * 純函式，平台層（韌體、主機版）的閒置計時都用它，封頂規則只有這一處。 */
 static inline uint32_t node_idle_effective_s(uint32_t req_s, int on_battery, uint32_t cap_s)
@@ -200,6 +204,9 @@ typedef struct {
     uint32_t standby_checkin_s;       /* 有線待命時最久多久自己再跑一輪 check-in（預設 300；0＝不跑）。
                                        * 和深睡共用「下次醒來」的時間（result.sleep_seconds：hint／上次間隔／失敗退避），
                                        * 只是待命時被它封頂，免得 Hub 公告的 OTA 和新畫面等到有人碰才送進來。不低於 min_sleep_s */
+    uint32_t present_settle_ms;       /* 會睡的螢幕在 hold 生效中（連線確定還會開著）收到 show：等這麼久沒有新的請求進來才上屏（預設 NODE_PRESENT_SETTLE_MS）。
+                                       * 上屏會阻塞主迴圈（電子紙約 20 秒、這段時間不回 RPC），所以要讓緊接著 show 之後的 hold 等請求先處理完、
+                                       * 連續的幾張 show 也合併成最後一張，不是每張都刷。0＝收到就刷 */
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -308,6 +315,7 @@ struct node {
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, wired_again;
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
+    uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
     uint32_t hold_t;                  /* 電池模式：最近一次還看到「螢幕亮著、不該收尾」的時間（0＝沒有）；收尾的等待從它起算 */
     int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
     uint32_t ota_size, ota_received, ota_last, ota_progress;
