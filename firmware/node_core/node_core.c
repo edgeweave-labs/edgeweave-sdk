@@ -1474,6 +1474,47 @@ static int rpc_log_tail(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ sys.clock（時鐘） */
+
+static int rpc_clock_now(node *n, const rpc_req *q)
+{
+    node_clock c;
+    ncbor_w w;
+
+    if (n->plat.clock_now == NULL) {
+        return reply_error(n, q->id, "no_clock: this node has no clock");
+    }
+    memset(&c, 0, sizeof(c));
+    if (n->plat.clock_now(n->plat.ctx, &c) != 0) {
+        return reply_error(n, q->id, "clock_failed: the board could not read its clock");
+    }
+    reply_head(&w, n, q->id, 10);
+    ncbor_w_text(&w, "epoch");
+    ncbor_w_int(&w, c.epoch);
+    ncbor_w_text(&w, "tz_offset_min");
+    ncbor_w_int(&w, c.tz_offset_min);
+    ncbor_w_text(&w, "y");
+    ncbor_w_int(&w, c.y);
+    ncbor_w_text(&w, "mo");
+    ncbor_w_int(&w, c.mo);
+    ncbor_w_text(&w, "d");
+    ncbor_w_int(&w, c.d);
+    ncbor_w_text(&w, "h");
+    ncbor_w_int(&w, c.h);
+    ncbor_w_text(&w, "mi");
+    ncbor_w_int(&w, c.mi);
+    ncbor_w_text(&w, "s");
+    ncbor_w_int(&w, c.s);
+    ncbor_w_text(&w, "wday");
+    ncbor_w_int(&w, c.wday);
+    ncbor_w_text(&w, "source");
+    ncbor_w_text(&w, c.source != NULL ? c.source : "none");
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 /* ------------------------------------------------------------ display.backlight（調光） */
 
 /* 能力 spec（CBOR map）裡的 min_level；讀不到回 -1 */
@@ -1798,6 +1839,12 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "abort") == 0) { return rpc_fw_abort(n, q); }
             if (strcmp(q->method, "restart") == 0) { return rpc_fw_restart(n, q); }
             if (strcmp(q->method, "rescue") == 0) { return rpc_fw_rescue(n, q); }
+        }
+    }
+    {
+        const node_cap_desc *clock_cap = cap_of_kind(n, "sys.clock");
+        if (clock_cap != NULL && strcmp(q->cap, clock_cap->id) == 0 && strcmp(q->method, "now") == 0) {
+            return rpc_clock_now(n, q);
         }
     }
     {

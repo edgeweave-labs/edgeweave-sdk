@@ -54,6 +54,9 @@
 #   都是新名字或選用欄位，所以 contract_version 不變。
 # HA 橋接（SPEC-E1002 C 塊）：
 #   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱；權限 read）、ha.control（呼叫服務；權限 control，白名單）與型別 HaEntity：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
+# 時鐘（2026-11-24，Metalio 第二波 T4）：
+#   - 新增 sys.clock（節點或 host 提供：現在的日期時間，只讀）：新的能力種類，沒宣告它的節點照舊，所以 contract_version 不變。
+#     裝置上的來源是 RTC（PCF8563）與 SNTP；Hub 那邊（boards/host-services.toml）用主機時間。app 兩邊寫法一樣。
 #   - ha.entity 加唯讀方法 forecast（每日預報，包 HA 的 weather.get_forecasts）與型別 HaForecastDay：只是這個能力種類多了方法，沒用它的 app 照舊，所以 contract_version 不變。
 #     唯讀：寫死只對 weather.* 實體、type 只有 daily，讀取範圍照 [read] allow；ha.control 的 [call] allow 白名單一個字都沒放寬。
 #   - hub.deploy.schedule_set 加選用的 page_sound（bool?）：選用參數，舊呼叫端不帶照舊，所以 contract_version 不變。
@@ -433,6 +436,18 @@ permission = "read"
   summary = "讀一次主機狀態。很便宜，可以每幾秒問一次；不會呼叫會卡很久的命令。"
   args   = {}
   result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?", now = "int?", utc_offset_minutes = "int?" }
+
+# ---------------------------------------------------------------- 時鐘
+
+[capability."sys.clock"]
+summary = """現在的日期與時間，只讀。epoch 是 UTC 的 Unix 秒，tz_offset_min 是這個提供者的時區（東為正；裝置固定 480＝UTC+8，之後由系統設定改），
+y／mo／d／h／mi／s／wday 是已經換成該時區的本地時間（mo 1–12、d 1–31、wday 0＝星期日 … 6＝星期六），app 沒有 os.time 與時區資料，要日期、幾點靠它。
+source 說時間的來源：rtc（裝置的電池時鐘，開機時用它；斷網也走得準）、sntp（網路對時過）、host（主機時間）、none（還沒有任何可信的時間，這時數字欄位都是 0，不要拿來顯示）。"""
+permission = "read"
+  [capability."sys.clock".methods.now]
+  summary = "讀一次現在的時間。很便宜，不會碰網路；source 為 none 時不要信任數字欄位。"
+  args   = {}
+  result = { epoch = "int", tz_offset_min = "int", y = "int", mo = "int", d = "int", h = "int", mi = "int", s = "int", wday = "int", source = "text" }
 
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 

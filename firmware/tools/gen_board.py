@@ -29,6 +29,7 @@ FW_METHODS = {
     "node.sleep": ["hint", "status", "hold"],
     "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue"],
     "sys.log": ["tail"],
+    "sys.clock": ["now"],
 }
 
 
