@@ -1395,6 +1395,20 @@ static int rpc_fw_restart(node *n, const rpc_req *q)
     return reply_ota(n, q->id, 1, NULL, 0);
 }
 
+static int rpc_fw_rescue(node *n, const rpc_req *q)
+{
+    /* 從 factory 救回：先回覆，主迴圈看到旗子才把開機分區指到 factory 再重開機（順序：回覆送出 → ota_boot_factory → restart）。
+     * 進行中的 OTA 先丟掉：救援就是要離開這個映像，半份寫入沒有意義。 */
+    if (n->plat.ota_boot_factory == NULL) {
+        return reply_ota(n, q->id, 0, "not_supported: this node has no factory image to rescue into", 0);
+    }
+    ota_drop(n);
+    n->ota_rescue = 1;
+    n->ota_restart = 1;
+    logf_(n, "rescue: rebooting into the factory image");
+    return reply_ota(n, q->id, 1, NULL, 0);
+}
+
 /* ------------------------------------------------------------ sys.log（遠端 log） */
 
 static int rpc_log_tail(node *n, const rpc_req *q)
@@ -1783,6 +1797,7 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "finish") == 0) { return rpc_fw_finish(n, q); }
             if (strcmp(q->method, "abort") == 0) { return rpc_fw_abort(n, q); }
             if (strcmp(q->method, "restart") == 0) { return rpc_fw_restart(n, q); }
+            if (strcmp(q->method, "rescue") == 0) { return rpc_fw_rescue(n, q); }
         }
     }
     {
@@ -2229,7 +2244,7 @@ static int node_cycle_once(node *n)
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0;
     ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
-    n->ota_active = 0; n->ota_restart = 0; n->wired_again = 0; n->hold_t = 0u;
+    n->ota_active = 0; n->ota_restart = 0; n->ota_rescue = 0; n->wired_again = 0; n->hold_t = 0u;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
     if (n->checkin_pending) {
@@ -2396,13 +2411,23 @@ static int node_cycle_once(node *n)
     }
 
     if (n->ota_restart) {
+        int go = 1;
+
         close_session(n);
         lock_(n);
         state_save(n);
         unlock_(n);
         n->result.connected = 1;
         n->result.sleep_seconds = 1u;
-        if (n->plat.restart != NULL) {
+        if (n->ota_rescue) {
+            n->ota_rescue = 0;
+            /* 救援：回覆早就送出了，現在才切開機分區；沒切成就不重開機（重開只會回到同一個映像），留 log 讓 weave device log 看得到 */
+            if (n->plat.ota_boot_factory == NULL || n->plat.ota_boot_factory(n->plat.ctx) != 0) {
+                logf_(n, "rescue: could not point the boot partition at factory, staying on this image");
+                go = 0;
+            }
+        }
+        if (go && n->plat.restart != NULL) {
             n->plat.restart(n->plat.ctx);       /* 裝置上不返回；Linux 版返回後照 sleep_now 走 */
         }
         goto sleep_now;
