@@ -54,6 +54,9 @@
 #   都是新名字或選用欄位，所以 contract_version 不變。
 # HA 橋接（SPEC-E1002 C 塊）：
 #   - 新增 ha.entity（host 提供：Home Assistant 的實體讀取、訂閱；權限 read）、ha.control（呼叫服務；權限 control，白名單）與型別 HaEntity：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
+#   - ha.entity 加唯讀方法 forecast（每日預報，包 HA 的 weather.get_forecasts）與型別 HaForecastDay：只是這個能力種類多了方法，沒用它的 app 照舊，所以 contract_version 不變。
+#     唯讀：寫死只對 weather.* 實體、type 只有 daily，讀取範圍照 [read] allow；ha.control 的 [call] allow 白名單一個字都沒放寬。
+#   - hub.deploy.schedule_set 加選用的 page_sound（bool?）：選用參數，舊呼叫端不帶照舊，所以 contract_version 不變。
 # 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
@@ -471,6 +474,14 @@ permission = "read"
   args   = { entity_ids = "list<text>" }
   result = { entities = "list<HaEntity>", now = "int" }
 
+  [capability."ha.entity".methods.forecast]
+  summary = """某個天氣實體（weather.*）的每日預報（唯讀）：提供者透過 HA 的 weather.get_forecasts（type＝daily，一個只回傳資料、不改變任何東西的服務）讀取，每天一項，今天在最前面，最多 16 天。\
+這是 ha.entity 的讀取，不是 ha.control 的 call：權限是 read，範圍照 [read] allow（名單外回 ok＝false、error＝not_allowed），不看也不放寬 [call] allow。\
+type 省略＝daily，目前只支援 daily。entity 不存在或沒有預報 ok＝false、error＝not_found。now 與 utc_offset_minutes 是提供者的現在與時區（app 用來算「今天」是哪一天）。\
+RPC 錯誤同 get：not_configured、ha_auth、unreachable、timeout、bad_args（entity_id 不是 weather.*、type 不支援）。"""
+  args   = { entity_id = "text", type = "text?" }
+  result = { ok = "bool", entity_id = "text", type = "text", now = "int", utc_offset_minutes = "int", days = "list<HaForecastDay>?", error = "text?" }
+
   [capability."ha.entity".methods.subscribe]
   summary = """訂閱這幾個實體的變化：之後每次變動，提供者發布 changed。累加的（不會取消先前訂閱的）；提供者第一次被訂閱時才連 HA 的 WebSocket，斷線會自己重連，重連後把期間的差異補發。\
 watching 是目前一共訂了幾個。有實體被 [read] allow 擋下時 ok＝false，其餘照訂。"""
@@ -503,6 +514,13 @@ name       = "text?"         # friendly_name（最多 64 字）
 attributes = "any?"          # 只留短的純量屬性（字串 ≤ 80 字、數字、布林，最多 24 個）；圖片網址、token、巢狀內容都不傳
 changed_at = "int?"          # last_changed（epoch 秒）
 error      = "text?"         # ok＝false 時：not_found、not_allowed、removed、unreachable、timeout、ha_error
+
+[types.HaForecastDay]
+datetime      = "text"       # HA 給的 ISO 時間（"2026-11-23T00:00:00+08:00"），前 10 個字是那一天的日期
+condition     = "text?"      # HA 的天氣狀況代碼（sunny、cloudy、partlycloudy、rainy…）
+temperature   = "float?"     # 當天高溫
+templow       = "float?"     # 當天低溫
+precipitation = "float?"     # 當天預估雨量（毫米）；HA 沒有降雨機率
 
 # ---------------------------------------------------------------- 韌體 OTA（B：雲端醒來檢查）
 
@@ -693,8 +711,8 @@ permission = "control"
   result = { ok = "bool", message = "text", schedules = "list<any>", now = "float" }
 
   [capability."hub.deploy".methods.schedule_set]
-  summary = "設定一個螢幕的排程：slots 是 [{start, end, pages}]（本地時間 HH:MM，終點不含，可以跨午夜；所有時段合起來要剛好蓋滿 24 小時，有縫或重疊整份拒絕；每頁是一個 app，還沒上線到這個節點的會一起上線）。一個時段有兩頁以上時，平台借這個節點的兩顆鍵當上一頁／下一頁：prev_key／next_key 指定按鍵的能力 id，沒給就用板子宣告的第一組 LEFT／RIGHT。replace＝允許取代別的小專案；confirm＝同意新增的權限類別。只有一個時段一頁＝現在的行為（單一 app）。"
-  args   = { node = "text", cap = "text?", slots = "list<any>", prev_key = "text?", next_key = "text?", replace = "bool?", confirm = "list<text>?" }
+  summary = "設定一個螢幕的排程：slots 是 [{start, end, pages}]（本地時間 HH:MM，終點不含，可以跨午夜；所有時段合起來要剛好蓋滿 24 小時，有縫或重疊整份拒絕；每頁是一個 app，還沒上線到這個節點的會一起上線）。一個時段有兩頁以上時，平台借這個節點的兩顆鍵當上一頁／下一頁：prev_key／next_key 指定按鍵的能力 id，沒給就用板子宣告的第一組 LEFT／RIGHT。replace＝允許取代別的小專案；confirm＝同意新增的權限類別。只有一個時段一頁＝現在的行為（單一 app）。page_sound＝按鍵換頁時要不要先對同一個節點的 audio.tone 響一個短音（上一頁低、下一頁高）：沒給＝節點有 audio.tone 就響，節點沒有就略過；只有一頁或凍結時段按鍵不會換頁，也不響。"
+  args   = { node = "text", cap = "text?", slots = "list<any>", prev_key = "text?", next_key = "text?", replace = "bool?", confirm = "list<text>?", page_sound = "bool?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?", schedule = "any?", deployed = "list<text>?" }
 
   [capability."hub.deploy".methods.schedule_clear]
