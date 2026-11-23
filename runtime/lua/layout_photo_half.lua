@@ -1,12 +1,12 @@
 -- weave.layout 的「半照片＋資訊」整頁版面（大螢幕、白天相框、晚上 dashboard 共用一個畫面）：
 --   photo_cards  照片 ＋ 一排／一疊卡片。edge="left"（預設）：左半照片、右半 2×2 大卡；edge="top"：上方照片條、下方一排卡。
 --   photo_list   左半偏大的照片（約 3/5）＋ 右側直排清單（日期、再來每列一個項目）。
---   photo_hero   左半照片 ＋ 右側狀態摘要（一個大數字加幾列狀態），給 host 之類的「幾件事」畫面。
+--   photo_hero   左半照片 ＋ 右側狀態摘要（一個大數字加幾列狀態），給伺服器、家裡現況之類的「幾件事」畫面。
 --   photo_overlay 整頁照片 ＋ 一個實心白底黑框的小浮窗（角落或底部窄條）：日期、今天預報、低電量小標；浮窗是獨立矩形，info.box 給確切位置，方便只刷新這一塊。
 -- 規則（owner 2026-11-23）：字大（最小約 20 px）；顏色只有中性黑白加一個強調色（紅），強調色只給資料狀態
 -- （level 是 warn／bad 才用，正常的就是黑字）；照片和資訊之間有一條黑色粗分界線；放不下的尾端項目丟掉，不縮到看不見。
 -- 接在 layout_panels.lua 後面載入；文字由呼叫端給字串，版面自己決定字高（render 沒有就退回 ASCII）；時間不讀時鐘。
--- 卡片、清單項目的欄位沿用 home-panel／status board 現成的資料形狀：
+-- 卡片、清單項目的欄位沿用儀表板類 app 的資料形狀：
 --   卡片 { title, value, unit, level, word }（card_grid 同一份）；hero_list 的 { title, hero = { title, value, unit, level, word, lines }, rows = { { label, state, level } } }。
 -- 照片先用 weave.layout.photo_half_area(spec, kind) 取得大小（kind 是 "cards_left"、"cards_top"、"list"、"hero"）再向 photo.library 要。
 -- 螢幕太小（寬 < 640 或高 < 400）時退回 photo_full（照片滿版，右下角一條資訊列），info.degraded = "photo_full"。
@@ -277,7 +277,7 @@ end
 
 -- ================================================================ D：照片＋狀態摘要
 
--- opts：image、title（例如「host 現況」）、hero = { title, value, unit, level, word, lines }、rows = { { label, state, level } }、render
+-- opts：image、title（例如「主機現況」）、hero = { title, value, unit, level, word, lines }、rows = { { label, state, level } }、render
 -- hero.level 是 warn／bad 時，主標題（hero.word 或 hero.title）畫成強調色塊；列的 level 是 warn／bad 時，前面的點和狀態字是強調色。
 function L.photo_hero(spec, o)
   o = o or {}

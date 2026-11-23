@@ -20,19 +20,10 @@ sys.path.insert(0, str(ROOT))
 from contract import types as T  # noqa: E402
 
 
-def load_source(path=SRC):
-    with open(path, "rb") as f:
-        raw = tomllib.load(f)
-    c = {
-        "version": raw["contract_version"],
-        "topics": dict(raw["topics"]),
-        "permissions": dict(raw["permissions"]),
-        "enums": {k: list(v) for k, v in raw["enums"].items()},
-        "colors": dict(raw["colors"]),
-        "types": {k: dict(v) for k, v in raw["types"].items()},
-        "capabilities": {},
-    }
-    for kind, cap in raw["capability"].items():
+def parse_capabilities(raw_caps):
+    """capability 表（toml 的 [capability.<kind>]）→ 契約內部的字典。本體與外掛的 contract.toml 共用。"""
+    out = {}
+    for kind, cap in raw_caps.items():
         data = {}
         for dn, d in cap.get("data", {}).items():
             data[dn] = {"type": d["type"], "unit": d.get("unit", "")}
@@ -43,18 +34,39 @@ def load_source(path=SRC):
                 "args": dict(m.get("args", {})),
                 "result": dict(m.get("result", {})),
             }
-        c["capabilities"][kind] = {
+        out[kind] = {
             "summary": cap.get("summary", ""),
+            "label": cap.get("label", ""),
             "permission": cap["permission"],
             "spec": dict(cap.get("spec", {})),
             "data": data,
             "methods": methods,
         }
-    return c
+    return out
+
+
+def load_source(path=SRC):
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+    return {
+        "version": raw["contract_version"],
+        "topics": dict(raw["topics"]),
+        "permissions": dict(raw["permissions"]),
+        "enums": {k: list(v) for k, v in raw["enums"].items()},
+        "colors": dict(raw["colors"]),
+        "types": {k: dict(v) for k, v in raw["types"].items()},
+        "capabilities": parse_capabilities(raw["capability"]),
+    }
 
 
 def verify(c):
     """型別參照都存在、permission 是四類之一、topic 不重疊。"""
+    problems = find_problems(c)
+    if problems:
+        raise SystemExit("契約有問題：\n  " + "\n  ".join(problems))
+
+
+def find_problems(c):
     known = set(c["types"]) | set(c["enums"]) | {"Color"}
     problems = []
 
@@ -83,8 +95,7 @@ def verify(c):
     vals = [v for k, v in c["topics"].items() if k != "data_first"]
     if len(set(vals)) != len(vals) or any(v >= c["topics"]["data_first"] for v in vals):
         problems.append("topics：保留 topic 重複，或不在 data_first 之前")
-    if problems:
-        raise SystemExit("契約有問題：\n  " + "\n  ".join(problems))
+    return problems
 
 
 # ---------------------------------------------------------------- Python

@@ -22,7 +22,6 @@
 #   - 新增保留 topic auth（0x0005）與 AuthHello／AuthChallenge／AuthResponse：區網節點的 HMAC 挑戰—回應認證（docs/auth.md）。
 # ai-quota 加的（P1 之後）：
 #   - display.scene.show 加選用的 next_wake_seconds；新增 node.sleep（通用的「下次什麼時候再來」）。
-#   - 新增 usage.ai（host 提供：AI 用量）與型別 UsageItem。
 # host.actions 加的（touch-bar 的鍵改向主機要動作清單）：
 #   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 SPEC-HOST-ACTIONS.md）。
 # node.sleep 的 woke 加選用的 reset／boot（診斷：節點為什麼開機、第幾次開機；Hub 的 weave device timeline 讀它）：
@@ -36,10 +35,11 @@
 #   - 新增 display.backlight（背光調光，set／get）：新的能力種類，不改既有的；沒宣告它的節點照舊，所以 contract_version 不變。
 #   - display.backlight 再加螢幕亮滅（off、idle 兩個方法與 state 數據點）和型別 ScreenState、列舉 ScreenWhy：只是這個新能力種類多了東西，
 #     沒宣告 display.backlight 的節點照舊，所以 contract_version 不變。
-# 主機資料（touch bar v2 的 HOST 功能）：
+# 主機資料：
+#   - host.status.read 的結果加選用的 now、utc_offset_minutes（int?）：主機的現在與時區，app 算日期用；選用欄位，舊提供者不帶照舊通過，所以 contract_version 不變。
 #   - 新增 host.status（host 提供：CPU、記憶體、功耗、溫度、Hub 已上線多久）；
 #     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
-#   - host.actions 的動作目錄不改契約：重啟 Hub 只是設定檔裡多一個 confirm＝true 的動作（config/host-actions.local.toml 的 hub-restart）。
+#   - host.actions 的動作目錄不改契約：重啟 Hub 只是設定檔裡多一個 confirm＝true 的動作（host-actions 設定檔裡的 hub-restart 範例）。
 # 三級通知（touch bar v2 的鈴鐺、橫幅、通知中心）：
 #   - display.backlight 加 wake 方法（app 要螢幕亮：緊急通知關屏時點亮）和 ScreenWhy 的 app：只是這個能力種類多了東西，沒宣告 display.backlight 的節點照舊，所以 contract_version 不變。
 #     方法不叫 on：app 端的能力物件已經有 :on(數據點, 函式)，同名的方法會被略過。
@@ -338,7 +338,7 @@ web 斷網、API 錯誤或沒有可用的照片時自動退回本機資料夾：
   result = { ok = "bool", error = "text?", name = "text?", total = "int?", w = "int?", h = "int?", bpp = "int?", bits = "bytes?", source = "text?", credit = "text?", note = "text?" }
 
 [capability."ai.llm"]
-summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。（P1 沒有提供者）"
+summary = " LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。（P1 沒有提供者）"
 permission = "network"
   [capability."ai.llm".methods.complete]
   args   = { prompt = "text", max_tokens = "int" }
@@ -389,35 +389,6 @@ offline  = "bool"         # 畫面上目前有沒有離線標記
 reset    = "ResetReason?" # 這次「開機」的原因；每一輪都帶（同一次開機裡的待命 check-in 都是同一個值）。省略＝這台韌體不回報（舊版）或不知道
 boot     = "int?"         # 第幾次開機：裝置上有保存 log 的記憶體斷電後歸 1，之後每開機一次加 1；兩輪之間跳號＝中間重開機過。省略＝不回報
 
-# ---------------------------------------------------------------- host 提供：AI 用量
-
-[capability."usage.ai"]
-summary = """各個 AI 額度的用量（來源 usage tool，由提供者呼叫並快取；app 不自己跑指令）。每個額度一項。\
-不含 email、帳號 id、組織名稱；多帳號用設定檔裡的代稱區分。逾時或讀不到的項目 ok=false，\
-並保留上次成功的值（used_percent、resets_at）與它的年紀（age_seconds）；從沒成功過的沒有這幾個欄位。\
-ok=false 時 used_percent 只是舊資料，不可以當成現在的數字顯示。"""
-permission = "read"
-  [capability."usage.ai".spec]
-  cache_seconds = "int"      # 提供者向 usage tool 詢問的最短間隔（秒）；比這更頻繁地呼叫 snapshot 也只會拿到快取
-
-  [capability."usage.ai".methods.snapshot]
-  summary = """now 是提供者的現在（epoch 秒）、utc_offset_minutes 是它的時區，app 用來算「更新於 HH:MM」與重置倒數。\
-loading＝true 表示還有來源的第一次讀取沒結束（提供者剛啟動、usage tool 還在跑）：items 不完整、不代表讀取失敗，app 不該畫成錯誤，稍等再問；\
-讀過但失敗是 loading＝false、對應項目 ok＝false。沒有這個欄位等於 false。"""
-  args   = {}
-  result = { now = "int", utc_offset_minutes = "int", items = "list<UsageItem>", loading = "bool?" }
-
-[types.UsageItem]
-label          = "text"      # 短標籤只含 ASCII例如 "CLAUDE 5H"
-short          = "text"      # 格子顯示用的超短代號只含 ASCII例如 "CLWK"（代稱前兩字＋視窗；沒視窗取前四字；撞名加 2、3…）
-ok             = "bool"
-used_percent   = "float?"    # 0–100；ok=false 時是上次成功的值
-resets_at      = "int?"      # 重置時間（epoch 秒）
-window_minutes = "int?"
-age_seconds    = "int?"      # used_percent 是多久以前讀到的
-account        = "text?"     # 帳號代稱（label 的前綴；九宮格按它分組；沒給時调用端用 label 代替）
-provider       = "text?"     # 供應商種類（codex／claude／antigravity／grok／muse／kimi；決定格子圖示）
-
 # ---------------------------------------------------------------- host 提供：主機動作目錄
 
 [capability."host.actions"]
@@ -453,19 +424,20 @@ confirm  = "bool?"    # 要不要長按或二次點擊才執行（v1 只是旗�
 # ---------------------------------------------------------------- host 提供：主機狀態
 
 [capability."host.status"]
-summary = """host 主機現在的狀態，只讀。cpu_pct 是 CPU 整體使用率（0–100，兩次取樣之間的平均）；mem_used_gb／mem_total_gb 是記憶體已用／總量（GiB，已用＝總量減可用）；\
+summary = """主機現在的狀態，只讀。cpu_pct 是 CPU 整體使用率（0–100，兩次取樣之間的平均）；mem_used_gb／mem_total_gb 是記憶體已用／總量（GiB，已用＝總量減可用）；\
 power_w 是處理器（含內顯）的功耗（瓦，不是牆上總功耗）；temp_c 是 CPU 與內顯中比較熱的那一個（°C）；hub_up_s 是 Hub 服務已經連續執行多少秒。\
-讀不到的欄位省略（沒有該感測器、服務沒在執行），不用 0 代替。"""
+讀不到的欄位省略（沒有該感測器、服務沒在執行），不用 0 代替。\
+now（epoch 秒）與 utc_offset_minutes 是主機的現在與時區：app 沒有 os.time，「今天幾月幾日」靠它。"""
 permission = "read"
   [capability."host.status".methods.read]
   summary = "讀一次主機狀態。很便宜，可以每幾秒問一次；不會呼叫會卡很久的命令。"
   args   = {}
-  result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?" }
+  result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?", now = "int?", utc_offset_minutes = "int?" }
 
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
 [capability."ha.entity"]
-summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、edgeweave/edgeweave-ha.env），app 拿不到 token。\
+summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、ha.env（見 sim/ha.py）），app 拿不到 token。\
 權限是 read：「控制輸出」設成先問我或拒絕時，這個能力照樣讀得到（控制在另一個能力 ha.control）。\
 設定了 [read] allow 時，名單外的實體回 ok＝false、error＝not_allowed，也不會被訂閱。\
 提供者端的錯誤用 RPC 錯誤：not_configured（沒設定 HA）、ha_auth（HA 拒絕憑證）、unreachable、timeout、bad_args。"""
