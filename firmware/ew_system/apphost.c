@@ -17,6 +17,7 @@ static const char *const M_STATUS[] = {"status"};
 static const char *const M_RENDER[] = {"render"};
 static const char *const M_APPS[] = {"list", "launch", "stop"};
 static const char *const M_GET[] = {"get"};
+static const char *const M_NOW[] = {"now"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
 /* ---- 小工具 */
@@ -131,6 +132,8 @@ void ew_apphost_build_caps(ew_system *s)
             if (role != EW_ROLE_NONE) {
                 add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, role, NULL, 0);
             }
+        } else if (strcmp(d->kind, "sys.clock") == 0) {
+            add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_NOW, 1);   /* 唯讀的時鐘（T4）：系統 app 的狀態列用 */
         } else if (strcmp(d->kind, "sys.firmware") == 0) {
             add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_STATUS, 1);   /* 只讀 status：寫入與重開機不給 app */
         }
