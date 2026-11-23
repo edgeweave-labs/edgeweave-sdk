@@ -78,6 +78,10 @@ typedef struct {
     uint32_t boot_n;
     const char *reset_sim;
     int no_fb_scratch;          /* --no-fb-scratch：framebuffer 只給 width*height（像 lcd349：沒有存檔打包用的暫存區），打包後放不進收訊緩衝的畫面就存不起來 */
+    /* 本機入口（node_local_call 等）的測試鉤子：鎖的記帳（天天裝著，跟真機一樣有 lock／unlock）、on_publish／scene_gate 的記錄 */
+    int lock_depth, lock_max_depth, lock_count, unlock_count, lock_in_recv, lock_nested;
+    int on_publish_events;      /* --on-publish-events：on_publish 收到的每個數據點印一行 on_publish（含 cbor 十六進位） */
+    int gate_stash_remote;      /* --scene-gate stash：Hub 送來的 show 一律暫存不渲染（模擬「這個 app 不是前景」）；本機呼叫照常渲染 */
     int no_fb_store;            /* --no-fb-store：像 lcd349 那樣不存畫面（"fb" 的 get／put 一律失敗）；沒存檔時 node_core 靠 RAM 裡的畫面（fb_live） */
 } host_ctx;
 
@@ -149,6 +153,10 @@ static int h_recv(void *ctx, uint8_t *buf, size_t cap, int timeout_ms)
     struct pollfd p;
     int r;
     ssize_t n;
+
+    if (h->lock_depth != 0) {                /* 持鎖等網路：UI 會跟著網路卡住，記一筆讓測試抓 */
+        h->lock_in_recv++;
+    }
 
     p.fd = h->fd;
     p.events = POLLIN;
@@ -467,6 +475,112 @@ static int h_log_tail(void *ctx, int has_after, uint32_t after, uint32_t epoch, 
     return 0;
 }
 
+/* ---- 本機入口的鉤子（node_core 的 plat.lock／on_publish／scene_gate；Linux 版單執行緒，鎖只記帳：測試靠它看「配對、不巢狀、不在收訊時持有」） */
+
+static void h_lock(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    if (h->lock_depth != 0) {
+        h->lock_nested++;                    /* 非遞迴鎖：node_core 不該在持鎖時又取鎖（真機的 FreeRTOS mutex 會死鎖） */
+    }
+    h->lock_depth++;
+    if (h->lock_depth > h->lock_max_depth) {
+        h->lock_max_depth = h->lock_depth;
+    }
+    h->lock_count++;
+}
+
+static void h_unlock(void *ctx)
+{
+    host_ctx *h = (host_ctx *)ctx;
+
+    h->lock_depth--;
+    h->unlock_count++;
+}
+
+static void print_hex(const uint8_t *b, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        printf("%02x", b[i]);
+    }
+}
+
+static void h_on_publish(void *ctx, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
+{
+    if (!((host_ctx *)ctx)->on_publish_events) {
+        return;
+    }
+    printf("{\"event\":\"on_publish\",\"cap\":\"%s\",\"data\":\"%s\",\"cbor\":\"", cap_id, data_name);
+    print_hex(cbor, len);
+    printf("\"}\n");
+    fflush(stdout);
+}
+
+static int h_scene_gate(void *ctx, int origin)
+{
+    return ((host_ctx *)ctx)->gate_stash_remote && origin == NODE_ORIGIN_REMOTE ? NODE_GATE_STASH : NODE_GATE_PASS;
+}
+
+static void h_scene_stash(void *ctx, const uint8_t *cbor, size_t len)
+{
+    (void)ctx;
+    printf("{\"event\":\"stash\",\"cbor\":\"");
+    print_hex(cbor, len);
+    printf("\"}\n");
+    fflush(stdout);
+}
+
+/* stdin 的本機入口指令（只在 awake 模式、一輪進行中收）：
+ *   local <cap> <method> <args 檔案路徑|->   經 node_local_call 呼叫，印一行 local（rc 與 result 的十六進位）
+ *   sample                                    node_local_sample，印一行 sample
+ *   stats                                     印鎖的記帳 */
+static int host_cmd(host_ctx *h, const char *l)
+{
+    static uint8_t args[NODE_RPC_MAX], out[8192];
+
+    if (strncmp(l, "local ", 6) == 0) {
+        char cap[48], method[48], path[160];
+        size_t alen = 0u, olen = 0u;
+        int rc;
+
+        if (sscanf(l + 6, "%47s %47s %159s", cap, method, path) != 3) {
+            return 1;
+        }
+        if (strcmp(path, "-") != 0) {
+            FILE *f = fopen(path, "rb");
+
+            if (f == NULL) {
+                printf("{\"event\":\"local\",\"rc\":-2}\n");
+                fflush(stdout);
+                return 1;
+            }
+            alen = fread(args, 1, sizeof(args), f);
+            fclose(f);
+        }
+        rc = node_local_call(&N, cap, method, alen != 0u ? args : NULL, alen, out, sizeof(out), &olen);
+        printf("{\"event\":\"local\",\"rc\":%d,\"result\":\"", rc);
+        print_hex(out, olen);
+        printf("\"}\n");
+        fflush(stdout);
+        return 1;
+    }
+    if (strcmp(l, "sample") == 0) {
+        printf("{\"event\":\"sample\",\"rc\":%d}\n", node_local_sample(&N));
+        fflush(stdout);
+        return 1;
+    }
+    if (strcmp(l, "stats") == 0) {
+        printf("{\"event\":\"stats\",\"locks\":%d,\"unlocks\":%d,\"depth\":%d,\"max_depth\":%d,\"in_recv\":%d,\"nested\":%d}\n",
+               h->lock_count, h->unlock_count, h->lock_depth, h->lock_max_depth, h->lock_in_recv, h->lock_nested);
+        fflush(stdout);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---- stdin 的控制行 */
 
 /* 讀一行（blocking 為真時等到有為止）。回傳 1 有一行、0 沒有、-1 EOF。 */
@@ -546,7 +660,7 @@ static int parse_touch(const char *s, int *kind, int *x, int *y)
 static int h_button(void *ctx)
 {
     host_ctx *h = (host_ctx *)ctx;
-    char l[64];
+    char l[200];
     int r;
 
     if (h->deep && !h->battery_mode) {
@@ -572,6 +686,9 @@ static int h_button(void *ctx)
             h->sleeping_cmd_quit = 1;
             raise(SIGTERM);
             return 0;
+        }
+        if (host_cmd(h, l)) {
+            continue;
         }
         if (strncmp(l, "press ", 6) == 0 && (code = parse_press(l + 6, &key)) != 0) {
             h->press_key = key;
@@ -624,7 +741,7 @@ static int h_tone(void *ctx, int hz, int ms)
 static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
 {
     host_ctx *h = (host_ctx *)ctx;
-    char l[64];
+    char l[200];
     int r;
 
     if (h->deep && !h->battery_mode) {
@@ -643,6 +760,9 @@ static int h_touch_raw(void *ctx, int *kind, int *x, int *y)
         r = read_line(h, l, sizeof(l), 0);
         if (r != 1) {
             return 0;
+        }
+        if (host_cmd(h, l)) {
+            continue;
         }
         if (strncmp(l, "touch ", 6) == 0 && parse_touch(l + 6, kind, x, y)) {
             return 1;
@@ -918,6 +1038,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--sim-boot") == 0) { G.sim_boot = 1; }
         else if (strcmp(a, "--no-fb-store") == 0) { G.no_fb_store = 1; }
         else if (strcmp(a, "--no-fb-scratch") == 0) { G.no_fb_scratch = 1; }
+        else if (strcmp(a, "--on-publish-events") == 0) { G.on_publish_events = 1; }
         else if (strcmp(a, "--fw-version") == 0 && v != NULL) { cfg.fw_version = v; ++i; }
         else if (v == NULL) { usage(argv[0]); return 2; }
         else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }
@@ -942,6 +1063,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--battery-mv") == 0) { G.battery_mv = atof(v); G.have_battery_mv = 1; ++i; }
         else if (strcmp(a, "--wake") == 0) { G.wake = wake_from_name(v); ++i; }
         else if (strcmp(a, "--fail-present") == 0) { G.fail_present = atoi(v); ++i; }
+        else if (strcmp(a, "--scene-gate") == 0) { G.gate_stash_remote = strcmp(v, "stash") == 0; ++i; }
         else if (strcmp(a, "--present-events") == 0) { G.present_events = 1; }
         else if (strcmp(a, "--present-block-ms") == 0) { G.present_block_ms = atoi(v); ++i; }
         else if (strcmp(a, "--present-settle-ms") == 0) { cfg.present_settle_ms = (uint32_t)atoi(v); ++i; }
@@ -998,6 +1120,8 @@ int main(int argc, char **argv)
     plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
     plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll; plat.screen_wake = h_screen_wake;
     plat.screen_is_on = h_screen_is_on;
+    plat.lock = h_lock; plat.unlock = h_unlock; plat.on_publish = h_on_publish;
+    plat.scene_gate = h_scene_gate; plat.scene_stash = h_scene_stash;
     if (G.sim_boot) { boot_sim(&G, G.wake == NODE_WAKE_FIRST_BOOT ? "first_boot" : G.wake == NODE_WAKE_TIMER ? "timer" : "other"); }
     if (G.sim_boot || G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {

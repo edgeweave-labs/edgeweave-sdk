@@ -69,6 +69,22 @@ uint64_t node_id_for_name(const char *name)
 }
 
 static uint32_t now(node *n) { return n->plat.now_ms(n->plat.ctx); }
+
+/* 兩個 task 共用 node 的工作區（out、els、pool、fb、狀態）：只在「不等網路」的短區段持鎖，pump／net_recv／等 ACK 絕不持鎖。
+ * 不是遞迴鎖：持鎖的函式不會呼叫另一個要鎖的入口（見 node_core.h 的 plat.lock 說明）。 */
+static void lock_(node *n)
+{
+    if (n->plat.lock != NULL) {
+        n->plat.lock(n->plat.ctx);
+    }
+}
+
+static void unlock_(node *n)
+{
+    if (n->plat.unlock != NULL) {
+        n->plat.unlock(n->plat.ctx);
+    }
+}
 static uint32_t since(node *n, uint32_t t) { return now(n) - t; }
 
 static const node_cap_desc *cap_of_kind(node *n, const char *kind)
@@ -83,8 +99,8 @@ static const node_cap_desc *cap_of_kind(node *n, const char *kind)
     return NULL;
 }
 
-/* kind 的某個數據點被分配到的 topic；沒有回 0 */
-static uint16_t topic_of(node *n, const char *kind, const char *data)
+/* kind 的某個數據點在板子描述裡的位置（第 *ci 個能力的第 *di 個數據點）；沒有回 -1 */
+static int find_point(node *n, const char *kind, const char *data, unsigned *ci, unsigned *di)
 {
     unsigned i, j;
 
@@ -95,11 +111,26 @@ static uint16_t topic_of(node *n, const char *kind, const char *data)
         }
         for (j = 0; j < c->ndata; ++j) {
             if (strcmp(c->data[j], data) == 0) {
-                return (uint16_t)(n->topic_base[i] + j);
+                *ci = i;
+                *di = j;
+                return 0;
             }
         }
     }
-    return 0;
+    return -1;
+}
+
+static int publish(node *n, uint16_t topic, const uint8_t *a, size_t al, const uint8_t *b, size_t bl, uint16_t *id);
+
+/* 發布一個數據點：先交給 plat.on_publish（本機的訂閱者，持鎖中），再送給 Hub。所有數據點都走這裡，payload 和送給 Hub 的完全相同。 */
+static int publish_point(node *n, unsigned ci, unsigned di, const uint8_t *p, size_t len)
+{
+    const node_cap_desc *c = &n->cfg.board->caps[ci];
+
+    if (n->plat.on_publish != NULL) {
+        n->plat.on_publish(n->plat.ctx, c->id, c->data[di], p, len);
+    }
+    return publish(n, (uint16_t)(n->topic_base[ci] + di), p, len, NULL, 0u, NULL);
 }
 
 static void hex_of(const uint8_t *b, size_t len, char *out)
@@ -119,6 +150,7 @@ static void state_load(node *n)
 {
     uint8_t b[STATE_LEN];
 
+    n->state_valid = 1;
     n->failures = 0; n->missed = 0; n->last_interval = n->cfg.default_interval_s; n->offline = 0;
     n->partial_n = 0u; n->panel_unsure = 0;
     if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)STATE_LEN && b[0] == 1) {
@@ -460,6 +492,22 @@ static int publish(node *n, uint16_t topic, const uint8_t *a, size_t al, const u
 {
     bl_msg_header h;
 
+    if (n->cap_buf != NULL) {             /* 本機呼叫（node_local_call）：回覆不送出，寫進呼叫端的緩衝；網路 task 的 publish 一定在鎖內，看不到這個旗標 */
+        if (topic == WEAVE_TOPIC_RPC_REPLY) {
+            if (n->cap_len + al + bl > n->cap_cap) {
+                n->cap_overflow = 1;
+                return -1;
+            }
+            memcpy(n->cap_buf + n->cap_len, a, al);
+            n->cap_len += al;
+            if (bl != 0u) {
+                memcpy(n->cap_buf + n->cap_len, b, bl);
+                n->cap_len += bl;
+            }
+        }
+        return 0;
+    }
+
     memset(&h, 0, sizeof(h));
     h.cmd = BORROWLINK_MSG_PUBLISH;
     h.topic = topic;
@@ -483,7 +531,8 @@ static int none_pending(const node *n) { return n->client.count == 0u; }
 static int is_open(const node *n) { return n->opened; }
 static int has_challenge(const node *n) { return n->auth_chal_ready; }
 
-static int publish_wait(node *n, uint16_t topic, const uint8_t *a, size_t al, int timeout_ms)
+/* 送出（呼叫端要持鎖：a 可能是共用的 n->out）；之後不持鎖地等 ACK（publish_finish）。 */
+static int publish_begin(node *n, uint16_t topic, const uint8_t *a, size_t al)
 {
     uint16_t id = 0u;
 
@@ -492,10 +541,25 @@ static int publish_wait(node *n, uint16_t topic, const uint8_t *a, size_t al, in
         return -1;
     }
     g_wait_id = id;
+    return 0;
+}
+
+static int publish_finish(node *n, int timeout_ms)
+{
     if (wait_until(n, id_acked, timeout_ms) != 0) {
         return -1;
     }
     return n->ack_rejected ? -1 : 0;
+}
+
+static int publish_wait(node *n, uint16_t topic, const uint8_t *a, size_t al, int timeout_ms)
+{
+    int rc;
+
+    lock_(n);
+    rc = publish_begin(n, topic, a, al);
+    unlock_(n);
+    return rc != 0 ? -1 : publish_finish(n, timeout_ms);
 }
 
 /* ------------------------------------------------------------ 認證（docs/auth.md） */
@@ -640,8 +704,9 @@ static const char *const WAKE_NAMES[] = {"first_boot", "timer", "button", "other
 
 static int publish_data(node *n, const char *kind, const char *data, const uint8_t *p, size_t len)
 {
-    uint16_t t = topic_of(n, kind, data);
-    return t == 0u ? 0 : publish(n, t, p, len, NULL, 0u, NULL);
+    unsigned ci, di;
+
+    return find_point(n, kind, data, &ci, &di) != 0 ? 0 : publish_point(n, ci, di, p, len);
 }
 
 static int publish_woke(node *n, int reason)
@@ -695,7 +760,7 @@ static int publish_button_at(node *n, int key, int code)
             if (strcmp(c->data[j], "event") == 0) {
                 ncbor_w_init(&w, n->out, sizeof(n->out));
                 ncbor_w_text(&w, names[code]);
-                return publish(n, (uint16_t)(n->topic_base[i] + j), n->out, w.len, NULL, 0u, NULL);
+                return publish_point(n, i, j, n->out, w.len);
             }
         }
     }
@@ -761,12 +826,14 @@ static int publish_screen_state(node *n, int on, int why)
     return publish_data(n, "display.backlight", "state", n->out, w.len);
 }
 
-static int publish_sensors(node *n)
+/* 讀一輪感測器。send＝1：發布給 Hub（同時交給 on_publish）；send＝0：只交給 on_publish（沒有連線時的本機取樣）。回傳交出的數據點數，送失敗回 -1。 */
+static int sample_sensors(node *n, int send)
 {
     static const struct { int which; const char *kind; const char *data; } S[] = {
         {NODE_SENSOR_TEMP, "sense.temperature", "value"}, {NODE_SENSOR_HUMIDITY, "sense.humidity", "value"},
         {NODE_SENSOR_BATTERY, "sense.battery", "value"}, {NODE_SENSOR_BATTERY_MV, "sense.battery", "voltage"}};
-    unsigned i;
+    unsigned i, ci, di;
+    int count = 0;
 
     for (i = 0; i < 4; ++i) {
         double v;
@@ -778,12 +845,20 @@ static int publish_sensors(node *n)
         }
         ncbor_w_init(&w, n->out, sizeof(n->out));
         ncbor_w_f64(&w, v);
-        if (publish_data(n, S[i].kind, S[i].data, n->out, w.len) != 0) {
-            return -1;
+        if (send) {
+            if (publish_data(n, S[i].kind, S[i].data, n->out, w.len) != 0) {
+                return -1;
+            }
+            ++count;
+        } else if (find_point(n, S[i].kind, S[i].data, &ci, &di) == 0 && n->plat.on_publish != NULL) {
+            n->plat.on_publish(n->plat.ctx, n->cfg.board->caps[ci].id, n->cfg.board->caps[ci].data[di], n->out, w.len);
+            ++count;
         }
     }
-    return 0;
+    return send ? 0 : count;
 }
+
+static int publish_sensors(node *n) { return sample_sensors(n, 1); }
 
 /* ------------------------------------------------------------ RPC */
 
@@ -917,6 +992,9 @@ static int rpc_show(node *n, const rpc_req *q)
     int refresh = NODE_REFRESH_AUTO;
     char err[96];
     weave_status st;
+    const uint8_t *scene_raw = NULL;
+    size_t scene_raw_len = 0u;
+    const int local = n->call_origin == NODE_ORIGIN_LOCAL;
 
     ncbor_r_init(&r, q->args, q->args_len);
     if (ncbor_r_map(&r, &pairs) != 0) {
@@ -937,9 +1015,13 @@ static int rpc_show(node *n, const rpc_req *q)
             else if (ncbor_text_is(v, vl, "partial")) { refresh = NODE_REFRESH_PARTIAL; }
             else { return reply_ok_flag(n, q->id, 0, "bad_refresh: refresh must be auto, full or partial"); }
         } else if (ncbor_text_is(k, kl, "scene")) {
+            size_t s0 = r.pos;
+
             if (node_scene_decode(n, &r, &scene, err, sizeof(err)) != 0) {
                 return reply_ok_flag(n, q->id, 0, err);
             }
+            scene_raw = q->args + s0;
+            scene_raw_len = r.pos - s0;
             have_scene = 1;
         } else if (ncbor_text_is(k, kl, "next_wake_seconds")) {
             if (ncbor_r_int(&r, &hint) != 0) { return reply_error(n, q->id, "bad_next_wake: not an integer"); }
@@ -954,17 +1036,31 @@ static int rpc_show(node *n, const rpc_req *q)
     if (have_hint && check_next_wake(hint, err, sizeof(err)) != 0) {
         return reply_error(n, q->id, err);
     }
-    st = weave_render(&n->cfg.board->scene, &scene, n->fb, n->fb_size);
-    if (st.code != WEAVE_OK) {
-        snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
-        return reply_ok_flag(n, q->id, 0, err);
+    if (n->plat.scene_gate != NULL && n->plat.scene_gate(n->plat.ctx, n->call_origin) == NODE_GATE_STASH) {
+        /* 不是前景的 app：照常驗證、回覆成功，但不渲染，原始場景交給平台存起來（之後點開它才顯示） */
+        st = weave_validate(&n->cfg.board->scene, &scene);
+        if (st.code != WEAVE_OK) {
+            snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
+            return reply_ok_flag(n, q->id, 0, err);
+        }
+        if (n->plat.scene_stash != NULL) {
+            n->plat.scene_stash(n->plat.ctx, scene_raw, scene_raw_len);
+        }
+    } else {
+        st = weave_render(&n->cfg.board->scene, &scene, n->fb, n->fb_size);
+        if (st.code != WEAVE_OK) {
+            snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
+            return reply_ok_flag(n, q->id, 0, err);
+        }
+        n->fb_dirty = 1;
+        n->refresh_req = refresh_stronger(n->refresh_req, refresh);
     }
-    n->fb_dirty = 1;
-    n->refresh_req = refresh_stronger(n->refresh_req, refresh);
-    n->answered = 1;
-    n->answer_sleep_s = 0u;
-    if (have_hint) {
-        note_hint(n, (uint32_t)hint);
+    if (!local) {                       /* 本機呼叫不是「Hub 的 app 回覆了」：不影響睡眠週期，hint 也不採用 */
+        n->answered = 1;
+        n->answer_sleep_s = 0u;
+        if (have_hint) {
+            note_hint(n, (uint32_t)hint);
+        }
     }
     return reply_ok_flag(n, q->id, 1, NULL);
 }
@@ -1671,13 +1767,71 @@ static int rpc_tone_play(node *n, const rpc_req *q)
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
-static int dispatch_rpc(node *n)
+/* 網路 RPC 與本機呼叫共用的 dispatch：q 已解好。本機呼叫（call_origin＝LOCAL）遇到不認識的能力或方法回 not_supported，遠端照舊 no_such_method。 */
+static int dispatch_req(node *n, const rpc_req *q)
 {
-    rpc_req q;
     const node_board *b = n->cfg.board;
     const node_cap_desc *sleep_cap = cap_of_kind(n, "node.sleep");
     char msg[100];
 
+    {
+        const node_cap_desc *fw_cap = cap_of_kind(n, "sys.firmware");
+        if (fw_cap != NULL && strcmp(q->cap, fw_cap->id) == 0) {
+            if (strcmp(q->method, "status") == 0) { return rpc_fw_status(n, q); }
+            if (strcmp(q->method, "begin") == 0) { return rpc_fw_begin(n, q); }
+            if (strcmp(q->method, "chunk") == 0) { return rpc_fw_chunk(n, q); }
+            if (strcmp(q->method, "finish") == 0) { return rpc_fw_finish(n, q); }
+            if (strcmp(q->method, "abort") == 0) { return rpc_fw_abort(n, q); }
+            if (strcmp(q->method, "restart") == 0) { return rpc_fw_restart(n, q); }
+        }
+    }
+    {
+        const node_cap_desc *log_cap = cap_of_kind(n, "sys.log");
+        if (log_cap != NULL && strcmp(q->cap, log_cap->id) == 0 && strcmp(q->method, "tail") == 0) {
+            return rpc_log_tail(n, q);
+        }
+    }
+    {
+        const node_cap_desc *bl_cap = cap_of_kind(n, "display.backlight");
+        if (bl_cap != NULL && strcmp(q->cap, bl_cap->id) == 0) {
+            if (strcmp(q->method, "set") == 0) { return rpc_backlight_set(n, q, bl_cap); }
+            if (strcmp(q->method, "get") == 0) { return rpc_backlight_get(n, q); }
+            if (strcmp(q->method, "off") == 0) { return rpc_backlight_off(n, q); }
+            if (strcmp(q->method, "wake") == 0) { return rpc_backlight_wake(n, q); }
+            if (strcmp(q->method, "idle") == 0) { return rpc_backlight_idle(n, q); }
+        }
+    }
+    {
+        const node_cap_desc *led_cap = cap_of_kind(n, "actuator.led");
+        const node_cap_desc *tone_cap = cap_of_kind(n, "audio.tone");
+        if (led_cap != NULL && strcmp(q->cap, led_cap->id) == 0 && strcmp(q->method, "set") == 0) { return rpc_led_set(n, q, led_cap); }
+        if (tone_cap != NULL && strcmp(q->cap, tone_cap->id) == 0 && strcmp(q->method, "play") == 0) { return rpc_tone_play(n, q); }
+    }
+    {
+        const node_cap_desc *touch_cap = cap_of_kind(n, "input.touch");
+        if (touch_cap != NULL && strcmp(q->cap, touch_cap->id) == 0) {
+            if (strcmp(q->method, "calibration_get") == 0) { return rpc_calibration_get(n, q); }
+            if (strcmp(q->method, "calibration_set") == 0) { return rpc_calibration_set(n, q); }
+            if (strcmp(q->method, "calibration_reset") == 0) { return rpc_calibration_reset(n, q); }
+        }
+    }
+    if (strcmp(q->cap, b->screen_cap_id) == 0) {
+        if (strcmp(q->method, "show") == 0) { return rpc_show(n, q); }
+        if (strcmp(q->method, "snapshot") == 0) { return rpc_snapshot(n, q); }
+    } else if (sleep_cap != NULL && strcmp(q->cap, sleep_cap->id) == 0) {
+        if (strcmp(q->method, "hint") == 0) { return rpc_hint(n, q); }
+        if (strcmp(q->method, "status") == 0) { return rpc_status(n, q); }
+        if (strcmp(q->method, "hold") == 0) { return rpc_hold(n, q); }
+    }
+    snprintf(msg, sizeof(msg), "%s: %.30s.%.30s", n->call_origin == NODE_ORIGIN_LOCAL ? "not_supported" : "no_such_method", q->cap, q->method);
+    return reply_error(n, q->id, msg);
+}
+
+static int dispatch_rpc(node *n)
+{
+    rpc_req q;
+
+    n->call_origin = NODE_ORIGIN_REMOTE;
     if (n->cur_overflow) {
         if (parse_rpc(n->cur_payload, n->cur_len, &q, 1) == 0) {
             return reply_error(n, q.id, "too_large: request does not fit in this node's receive buffer");
@@ -1690,57 +1844,7 @@ static int dispatch_rpc(node *n)
         }
         return 0;
     }
-    {
-        const node_cap_desc *fw_cap = cap_of_kind(n, "sys.firmware");
-        if (fw_cap != NULL && strcmp(q.cap, fw_cap->id) == 0) {
-            if (strcmp(q.method, "status") == 0) { return rpc_fw_status(n, &q); }
-            if (strcmp(q.method, "begin") == 0) { return rpc_fw_begin(n, &q); }
-            if (strcmp(q.method, "chunk") == 0) { return rpc_fw_chunk(n, &q); }
-            if (strcmp(q.method, "finish") == 0) { return rpc_fw_finish(n, &q); }
-            if (strcmp(q.method, "abort") == 0) { return rpc_fw_abort(n, &q); }
-            if (strcmp(q.method, "restart") == 0) { return rpc_fw_restart(n, &q); }
-        }
-    }
-    {
-        const node_cap_desc *log_cap = cap_of_kind(n, "sys.log");
-        if (log_cap != NULL && strcmp(q.cap, log_cap->id) == 0 && strcmp(q.method, "tail") == 0) {
-            return rpc_log_tail(n, &q);
-        }
-    }
-    {
-        const node_cap_desc *bl_cap = cap_of_kind(n, "display.backlight");
-        if (bl_cap != NULL && strcmp(q.cap, bl_cap->id) == 0) {
-            if (strcmp(q.method, "set") == 0) { return rpc_backlight_set(n, &q, bl_cap); }
-            if (strcmp(q.method, "get") == 0) { return rpc_backlight_get(n, &q); }
-            if (strcmp(q.method, "off") == 0) { return rpc_backlight_off(n, &q); }
-            if (strcmp(q.method, "wake") == 0) { return rpc_backlight_wake(n, &q); }
-            if (strcmp(q.method, "idle") == 0) { return rpc_backlight_idle(n, &q); }
-        }
-    }
-    {
-        const node_cap_desc *led_cap = cap_of_kind(n, "actuator.led");
-        const node_cap_desc *tone_cap = cap_of_kind(n, "audio.tone");
-        if (led_cap != NULL && strcmp(q.cap, led_cap->id) == 0 && strcmp(q.method, "set") == 0) { return rpc_led_set(n, &q, led_cap); }
-        if (tone_cap != NULL && strcmp(q.cap, tone_cap->id) == 0 && strcmp(q.method, "play") == 0) { return rpc_tone_play(n, &q); }
-    }
-    {
-        const node_cap_desc *touch_cap = cap_of_kind(n, "input.touch");
-        if (touch_cap != NULL && strcmp(q.cap, touch_cap->id) == 0) {
-            if (strcmp(q.method, "calibration_get") == 0) { return rpc_calibration_get(n, &q); }
-            if (strcmp(q.method, "calibration_set") == 0) { return rpc_calibration_set(n, &q); }
-            if (strcmp(q.method, "calibration_reset") == 0) { return rpc_calibration_reset(n, &q); }
-        }
-    }
-    if (strcmp(q.cap, b->screen_cap_id) == 0) {
-        if (strcmp(q.method, "show") == 0) { return rpc_show(n, &q); }
-        if (strcmp(q.method, "snapshot") == 0) { return rpc_snapshot(n, &q); }
-    } else if (sleep_cap != NULL && strcmp(q.cap, sleep_cap->id) == 0) {
-        if (strcmp(q.method, "hint") == 0) { return rpc_hint(n, &q); }
-        if (strcmp(q.method, "status") == 0) { return rpc_status(n, &q); }
-        if (strcmp(q.method, "hold") == 0) { return rpc_hold(n, &q); }
-    }
-    snprintf(msg, sizeof(msg), "no_such_method: %.30s.%.30s", q.cap, q.method);
-    return reply_error(n, q.id, msg);
+    return dispatch_req(n, &q);
 }
 
 /* 處理剛收完的一則 DELIVER（先 ACK 它）。回傳 0 或 -1（送不出去＝連線有問題）。 */
@@ -1752,7 +1856,9 @@ static int handle_deliver(node *n)
 
     n->deliver_ready = 0;
     n->deliver_t = now(n);
+    lock_(n);                                /* 處理一則收到的訊息全程持鎖（回覆用到共用的 n->out）；收訊本身（pump）不在鎖內 */
     if (send_ack(n, id) != 0) {
+        unlock_(n);
         return -1;
     }
     if (topic == WEAVE_TOPIC_AUTH) {
@@ -1764,6 +1870,7 @@ static int handle_deliver(node *n)
     } else if (topic == WEAVE_TOPIC_RPC_REQUEST && n->opened && !n->finished) {
         rc = dispatch_rpc(n);
     }
+    unlock_(n);
     return rc;
 }
 
@@ -1952,7 +2059,7 @@ static void link_down(node *n)
 }
 
 /* 連不上（或認證、宣告失敗）：失敗次數加一、指數退避；畫面保留，超過門檻才畫一次離線標記。 */
-static void finish_failed(node *n)
+static void finish_failed_locked(node *n)
 {
     link_down(n);
     n->failures = n->failures < 65535u ? n->failures + 1u : 65535u;
@@ -1963,6 +2070,13 @@ static void finish_failed(node *n)
     n->result.sleep_seconds = backoff_seconds(n);
     n->result.connected = 0;
     state_save(n);
+}
+
+static void finish_failed(node *n)
+{
+    lock_(n);
+    finish_failed_locked(n);
+    unlock_(n);
 }
 
 static int session_start(node *n)
@@ -2109,7 +2223,9 @@ static int node_cycle_once(node *n)
     uint8_t rnd[8];
     int reason;
     size_t mlen;
+    int mrc;
 
+    lock_(n);                                /* 一輪開頭：重設結果與狀態、從存檔還原畫面（和 node_local_call 共用這些） */
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0;
     ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
@@ -2127,10 +2243,12 @@ static int node_cycle_once(node *n)
         n->fb_live = 1;
     }
     if (n->plat.random(n->plat.ctx, rnd, sizeof(rnd)) != 0) {
+        unlock_(n);
         return -1;
     }
     hex_of(rnd, 8, n->boot_id);
     memcpy(n->result.boot_id, n->boot_id, sizeof(n->boot_id));
+    unlock_(n);
 
     if (n->plat.net_connect(n->plat.ctx) != 0) {
         logf_(n, "cycle: cannot reach the hub (failure %u)", (unsigned)(n->failures + 1u));
@@ -2146,8 +2264,11 @@ static int node_cycle_once(node *n)
         finish_failed(n);
         goto sleep_now;
     }
+    lock_(n);                                /* manifest 建在共用的 n->out：建好與送出在同一把鎖內，等 ACK 才放掉 */
     mlen = build_manifest(n, n->out, sizeof(n->out));
-    if (mlen == 0u || publish_wait(n, WEAVE_TOPIC_MANIFEST, n->out, mlen, 5000) != 0) {
+    mrc = mlen == 0u ? -1 : publish_begin(n, WEAVE_TOPIC_MANIFEST, n->out, mlen);
+    unlock_(n);
+    if (mrc != 0 || publish_finish(n, 5000) != 0) {
         logf_(n, "cycle: manifest was not accepted");
         finish_failed(n);
         goto sleep_now;
@@ -2156,17 +2277,21 @@ static int node_cycle_once(node *n)
     if (n->plat.ota_mark_valid != NULL) {
         n->plat.ota_mark_valid(n->plat.ctx);   /* 新版第一次連上並宣告成功：取消 bootloader 回滾 */
     }
+    lock_(n);
     if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
+        unlock_(n);
         finish_failed(n);
         goto sleep_now;
     }
     n->failures = 0u;                        /* 連上了 */
     if (publish_sensors(n) != 0 ||
         (reason == NODE_WAKE_BUTTON && publish_wake_button(n))) {
+        unlock_(n);
         finish_failed(n);
         goto sleep_now;
     }
     n->t_wake = now(n);
+    unlock_(n);
 
     /* ---- 等 app：show 或 hint 到了就答覆、睡；awake_forever 則一直服務到連線結束 */
     for (;;) {
@@ -2178,10 +2303,12 @@ static int node_cycle_once(node *n)
             break;
         }
         hold = screen_hold_active(n);
+        lock_(n);
         if (hold && n->fb_dirty) {
             present_full(n);                     /* 連線一直開著：app 的畫面立刻上屏，不等收尾（收尾之後螢幕早就滅了） */
             n->fb_dirty = 0;
             n->refresh_req = NODE_REFRESH_AUTO;
+            unlock_(n);
         } else if (early_present_due(n)) {
             /* 和收尾時同一套決策（和存檔比、沒變不刷、refresh 參數、局部或整頁）。這一刷會阻塞主迴圈到面板刷完：
              * 阻塞中到的 show 留在接收緩衝，回來後處理、再等一輪 settle，所以連續的 show 只會刷最後一張；
@@ -2190,6 +2317,9 @@ static int node_cycle_once(node *n)
             n->fb_dirty = 0;
             n->refresh_req = NODE_REFRESH_AUTO;
             n->offline = 0;                      /* 離線標記跟著這次刷新擦掉了（present_cycle 把它的外框併進去） */
+            unlock_(n);
+        } else {
+            unlock_(n);
         }
         /* 時間一定要在 handle_deliver 之後才讀：begin 會把 ota_last 設成「現在」，若 t 是更早讀的，
          * (t - ota_last) 在無號數下會繞成超大值，馬上被當成 OTA 閒置逾時而丟掉（2026-11-17 真機 begin 後 2ms
@@ -2232,21 +2362,29 @@ static int node_cycle_once(node *n)
             int key = 0;
 
             if (n->plat.poll_key(n->plat.ctx, &key, &b) != 0) {
+                lock_(n);
                 (void)publish_button_at(n, key, b);
+                unlock_(n);
             }
         } else if (!n->ota_active && n->plat.poll_button != NULL && (b = n->plat.poll_button(n->plat.ctx)) != 0) {
+            lock_(n);
             (void)publish_button(n, b);
+            unlock_(n);
         }
         if (!n->ota_active && n->plat.poll_touch != NULL) {
             int kind = 0, x = 0, y = 0;
             if (n->plat.poll_touch(n->plat.ctx, &kind, &x, &y) != 0 && kind != 0) {
+                lock_(n);
                 (void)publish_touch(n, kind, x, y);
+                unlock_(n);
             }
         }
         if (n->plat.screen_poll != NULL) {
             int on = 0, why = 0;
             if (n->plat.screen_poll(n->plat.ctx, &on, &why) != 0) {
+                lock_(n);
                 (void)publish_screen_state(n, on, why);
+                unlock_(n);
             }
         }
         pr = pump(n, 50);
@@ -2259,7 +2397,9 @@ static int node_cycle_once(node *n)
 
     if (n->ota_restart) {
         close_session(n);
+        lock_(n);
         state_save(n);
+        unlock_(n);
         n->result.connected = 1;
         n->result.sleep_seconds = 1u;
         if (n->plat.restart != NULL) {
@@ -2287,12 +2427,16 @@ static int node_cycle_once(node *n)
         n->last_interval = want;
         n->result.sleep_seconds = want;
         close_session(n);
+        lock_(n);
         present_cycle(n);                        /* 新場景：和存檔比，沒變就不刷新；回來了但畫面沒變而面板上有離線標記：把它擦掉 */
         n->offline = 0;
         n->result.sleep_seconds = clamp_sleep(n, want);
+        unlock_(n);
     }
+    lock_(n);
     n->result.connected = 1;
     state_save(n);
+    unlock_(n);
 
 sleep_now:
     n->result.missed = n->missed;
@@ -2384,4 +2528,133 @@ int node_run_cycle(node *n)
         }
         n->wired_again = 0;                     /* 有線喚醒：在同一次開機裡再跑一輪完整循環 */
     }
+}
+
+/* ------------------------------------------------------------ 本機入口（node_local_call／node_local_sample） */
+
+/* 攔截到的回覆 {id, ok, result|error} → 呼叫端要的 result map（失敗時 {ok=false, error=text}）。在 buf 原地改寫。 */
+static int local_reply_to_result(uint8_t *buf, size_t len, size_t cap, size_t *out_len)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int ok = 0;
+    size_t res_off = 0u, res_len = 0u;
+    char err[128];
+
+    err[0] = '\0';
+    ncbor_r_init(&r, buf, len);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return -1;
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return -1; }
+        if (ncbor_text_is(k, kl, "ok")) {
+            if (ncbor_r_bool(&r, &ok) != 0) { return -1; }
+        } else if (ncbor_text_is(k, kl, "result")) {
+            res_off = r.pos;
+            if (ncbor_r_skip(&r) != 0) { return -1; }
+            res_len = r.pos - res_off;
+        } else if (ncbor_text_is(k, kl, "error")) {
+            const char *v;
+            size_t vl;
+
+            if (ncbor_r_text(&r, &v, &vl) != 0) { return -1; }
+            copy_trunc(err, sizeof(err), v, vl);
+        } else if (ncbor_r_skip(&r) != 0) {
+            return -1;
+        }
+    }
+    if (ok && res_len != 0u) {
+        memmove(buf, buf + res_off, res_len);
+        *out_len = res_len;
+        return 0;
+    }
+    {
+        ncbor_w w;
+
+        ncbor_w_init(&w, buf, cap);
+        ncbor_w_map(&w, 2);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 0);
+        ncbor_w_text(&w, "error");
+        ncbor_w_text(&w, err[0] != '\0' ? err : "internal: no result");
+        if (w.overflow) {
+            return -1;
+        }
+        *out_len = w.len;
+    }
+    return 0;
+}
+
+int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
+                    uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    static const uint8_t EMPTY_MAP[] = {0xA0};
+    rpc_req q;
+    int rc;
+    int bad;
+
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
+    if (n == NULL || n->fb == NULL || cap_id == NULL || method == NULL || out == NULL || out_len == NULL ||
+        strlen(cap_id) >= sizeof(q.cap) || strlen(method) >= sizeof(q.method)) {
+        return -1;
+    }
+    if (args == NULL || args_len == 0u) {
+        args = EMPTY_MAP;
+        args_len = sizeof(EMPTY_MAP);
+    }
+    memset(&q, 0, sizeof(q));
+    q.id = 0u;
+    copy_trunc(q.cap, sizeof(q.cap), cap_id, strlen(cap_id));
+    copy_trunc(q.method, sizeof(q.method), method, strlen(method));
+    q.args = args;
+    q.args_len = args_len;
+
+    lock_(n);
+    if (!n->fb_live) {
+        fb_restore(n);                       /* 和一輪開頭一樣：新開機先把面板上的畫面還原回 framebuffer（比對與局部刷新要靠它） */
+        n->fb_live = 1;
+    }
+    n->call_origin = NODE_ORIGIN_LOCAL;
+    n->cap_buf = out;
+    n->cap_cap = out_cap;
+    n->cap_len = 0u;
+    n->cap_overflow = 0;
+    rc = dispatch_req(n, &q);
+    bad = rc != 0 || n->cap_overflow || n->cap_len == 0u;
+    n->cap_buf = NULL;
+    n->call_origin = NODE_ORIGIN_REMOTE;
+    if (n->fb_dirty) {                       /* 本機的 show：當場上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束 */
+        if (!n->state_valid) {
+            state_load(n);                   /* 之後要 state_save：不能把沒讀過的零值寫回去 */
+        }
+        present_cycle(n);
+        n->fb_dirty = 0;
+        n->refresh_req = NODE_REFRESH_AUTO;
+        n->offline = 0;
+        state_save(n);
+    }
+    if (!bad) {
+        bad = local_reply_to_result(out, n->cap_len, out_cap, out_len) != 0;
+    }
+    unlock_(n);
+    return bad ? -1 : 0;
+}
+
+int node_local_sample(node *n)
+{
+    int rc;
+
+    if (n == NULL || n->plat.on_publish == NULL) {
+        return -1;
+    }
+    lock_(n);
+    rc = sample_sensors(n, 0);
+    unlock_(n);
+    return rc;
 }

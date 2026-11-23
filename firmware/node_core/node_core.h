@@ -41,6 +41,11 @@ static inline uint32_t node_idle_effective_s(uint32_t req_s, int on_battery, uin
     return (req_s == 0u && on_battery && cap_s != 0u) ? cap_s : req_s;
 }
 
+/* 場景的來源與閘門（scene_gate）：REMOTE＝Hub 經網路送來的 display.scene.show；LOCAL＝本機經 node_local_call 呼叫 */
+enum { NODE_ORIGIN_REMOTE = 0, NODE_ORIGIN_LOCAL = 1 };
+/* scene_gate 的回傳：PASS＝照常渲染；STASH＝照常驗證、回覆成功，但不渲染，原始場景交給 scene_stash */
+enum { NODE_GATE_PASS = 0, NODE_GATE_STASH = 1 };
+
 /* 感測器種類（BATTERY_MV 是同一個電池能力的原始毫伏數給校準用） */
 enum { NODE_SENSOR_TEMP = 0, NODE_SENSOR_HUMIDITY = 1, NODE_SENSOR_BATTERY = 2, NODE_SENSOR_BATTERY_MV = 3 };
 
@@ -177,6 +182,19 @@ typedef struct {
      * 參數與結果的語意見契約 sys.log.tail；成功回 0。text 區放各行文字（以 NUL 結尾），lines[i] 指出序號與位置。 */
     int (*log_tail)(void *ctx, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines,
                     char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res);
+    /* ---- 本機入口（系統層用；全部可為 NULL＝行為和以前完全一樣）
+     * lock／unlock：兩個 task（網路 task 跑 node_run_cycle、UI task 呼叫 node_local_call）共用 node 的工作區（out、els、pool、fb…）時的互斥。
+     *   node_core 在「處理一則收到的訊息、發布、node_local_call、node_local_sample、狀態存取與上屏」全程持鎖；
+     *   在 net_recv 等待期間、等 ACK 期間絕不持鎖（持鎖等網路，UI 會跟著網路卡住）。不是遞迴鎖：node_core 不會巢狀取鎖。 */
+    void (*lock)(void *ctx);
+    void (*unlock)(void *ctx);
+    /* on_publish：node_core 每發布一個數據點（連線中）就同時交給它；node_local_sample 在沒有連線時也交。
+     * cap_id 是板子宣告的能力 id、data_name 是數據點名稱、cbor 是和送給 Hub 的完全相同的 payload。在持鎖狀態下被呼叫：不要在裡面呼叫 node_local_*。 */
+    void (*on_publish)(void *ctx, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
+    /* scene_gate：每一份通過解碼的 display.scene.show 要渲染之前問一次（origin＝NODE_ORIGIN_*）；回 NODE_GATE_STASH 就不渲染。 */
+    int (*scene_gate)(void *ctx, int origin);
+    /* scene_stash：gate 回 STASH 時，把原始場景的 CBOR（show 的 args 裡 scene 的那一段，已通過驗證）交出；位元組只在呼叫期間有效，要自己複製。 */
+    void (*scene_stash)(void *ctx, const uint8_t *cbor, size_t len);
 } node_platform;
 
 /* ---- 設定 */
@@ -323,6 +341,13 @@ struct node {
     node_sha256 ota_sha;
     uint8_t ota_expect[32];
 
+    /* 本機入口（node_local_call）的狀態：origin 是目前這次 dispatch 的來源；cap_* 是回覆的攔截緩衝（非 NULL 時 publish 不送出，改寫進它） */
+    int call_origin;
+    uint8_t *cap_buf;
+    size_t cap_cap, cap_len;
+    int cap_overflow;
+    int state_valid;                  /* state_load 做過了（node_local_call 要在 state_save 之前確保，免得把沒讀過的零值寫回去） */
+
     /* sys.log.tail 的工作區（不放 stack：ESP-IDF 的 main task 堆疊不大） */
     char log_text[NODE_LOG_TEXT_BYTES];
     node_logline log_lines[NODE_LOG_TAIL_MAX];
@@ -339,6 +364,19 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
 /* 做一次完整的醒來。回傳 0（結果在 n->result）；平台出錯（例如沒有 fb 空間）回 -1。
  * 結束時呼叫 plat.deep_sleep（awake_forever 時除外）。 */
 int node_run_cycle(node *n);
+
+/* ---- 本機入口（T2）：同一個進程裡的呼叫端（裝置端 app host、系統層）不經網路用本機的能力。
+ * 走和網路 RPC 同一個 dispatch，所以行為與回覆形狀完全一樣；不需要連線（node_init 之後就能呼叫）。可以從任何 task 呼叫（內部持 plat.lock）。
+ *
+ * node_local_call：args 是 CBOR map（NULL／0＝空 map）。out 收「回覆的 result map」（和遠端回覆裡的 result 一樣的位元組）；
+ *   失敗時 out 是 {ok=false, error=text}（錯誤字串和遠端回覆的 error 一樣，只有「不認識的能力或方法」不同：本機回 "not_supported: <cap>.<method>"）。
+ *   回傳 0＝out 有內容（成功或失敗都看 out 裡的 ok）；-1＝呼叫本身出錯（參數不對、out 放不下、node 沒初始化）。
+ *   display.scene.show 當場渲染並上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束；來源是 NODE_ORIGIN_LOCAL，
+ *   不會記成「Hub 的 app 回覆了」（不影響睡眠週期），hint 也不採用。
+ * node_local_sample：沒有連線時取一次感測器並經 plat.on_publish 交出（不送給 Hub）。回傳交出的數據點數；沒有 on_publish 回 -1。 */
+int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
+                    uint8_t *out, size_t out_cap, size_t *out_len);
+int node_local_sample(node *n);
 
 /* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
 uint64_t node_id_for_name(const char *name);
