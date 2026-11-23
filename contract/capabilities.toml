@@ -36,6 +36,7 @@
 #   - display.backlight 再加螢幕亮滅（off、idle 兩個方法與 state 數據點）和型別 ScreenState、列舉 ScreenWhy：只是這個新能力種類多了東西，
 #     沒宣告 display.backlight 的節點照舊，所以 contract_version 不變。
 # 主機資料：
+#   - host.status.read 的結果加選用的 now、utc_offset_minutes（int?）：主機的現在與時區，app 算日期用；選用欄位，舊提供者不帶照舊通過，所以 contract_version 不變。
 #   - 新增 host.status（host 提供：CPU、記憶體、功耗、溫度、Hub 已上線多久）；
 #     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
 #   - host.actions 的動作目錄不改契約：重啟 Hub 只是設定檔裡多一個 confirm＝true 的動作（host-actions 設定檔裡的 hub-restart 範例）。
@@ -425,12 +426,13 @@ confirm  = "bool?"    # 要不要長按或二次點擊才執行（v1 只是旗�
 [capability."host.status"]
 summary = """主機現在的狀態，只讀。cpu_pct 是 CPU 整體使用率（0–100，兩次取樣之間的平均）；mem_used_gb／mem_total_gb 是記憶體已用／總量（GiB，已用＝總量減可用）；\
 power_w 是處理器（含內顯）的功耗（瓦，不是牆上總功耗）；temp_c 是 CPU 與內顯中比較熱的那一個（°C）；hub_up_s 是 Hub 服務已經連續執行多少秒。\
-讀不到的欄位省略（沒有該感測器、服務沒在執行），不用 0 代替。"""
+讀不到的欄位省略（沒有該感測器、服務沒在執行），不用 0 代替。\
+now（epoch 秒）與 utc_offset_minutes 是主機的現在與時區：app 沒有 os.time，「今天幾月幾日」靠它。"""
 permission = "read"
   [capability."host.status".methods.read]
   summary = "讀一次主機狀態。很便宜，可以每幾秒問一次；不會呼叫會卡很久的命令。"
   args   = {}
-  result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?" }
+  result = { cpu_pct = "int", mem_used_gb = "int", mem_total_gb = "int", power_w = "int?", temp_c = "int?", hub_up_s = "int?", now = "int?", utc_offset_minutes = "int?" }
 
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
