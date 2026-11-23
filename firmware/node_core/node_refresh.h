@@ -12,10 +12,15 @@
  *      連續局部次數歸零；洗完之後再沒變就照常跳過。沒宣告 partial_clean 的板子完全不受影響。
  *   4. 板子不支援局部（partial_max＝0）：整頁。
  *   5. refresh="partial"：局部，不看上限也不看面積（實驗用）。
- *   6. 改變的外框面積超過整頁的一半：整頁，歸零。
- *   7. 連續局部次數已到 partial_max：整頁，歸零。
- *   8. 其他：局部，次數加一。
- * 連續局部刷新會讓白色逐次偏藍（Spectra 6 沒有快速波形、局部刷新只是只驅動一個視窗），所以要靠 6、7 和每天一次的 full 洗掉。
+ *   6. 改變的外框面積超過 partial_area_pct（預設 50）％的整頁：整頁，歸零。
+ *   7. （板子宣告 full_after_s）距離上一次整頁已經 full_after_s 秒：整頁，歸零（why＝aged，定時洗掉；用一般整頁，不用快速）。
+ *   8. 連續局部次數已到 partial_max：整頁，歸零。
+ *   9. （板子宣告 partial_budget_pct）局部累積改變的面積（每次局部的外框面積相加，整頁歸零）已到 partial_budget_pct％的整頁：整頁，歸零（why＝budget）。
+ *  10. 其他：局部，次數加一。
+ * 第 8、9 條與 partial_clean（第 3 條的例外）是「清殘影」：板子宣告 clean_fast 時，這幾次整頁的 plan.fast＝1，平台可以用快速整頁（電子紙的 FULL_FAST）；
+ * 第 1、6、7 條（呼叫端要求、內容大改、定時）一律一般整頁（fast＝0）。
+ * 連續局部刷新會讓白色逐次偏藍（Spectra 6 沒有快速波形、局部刷新只是只驅動一個視窗；SSD1677 則是殘影），所以要靠 6–9 和每天一次的 full 洗掉。
+ * 新增的欄位全是 0＝照舊（沒宣告的板子行為完全不變）。
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -35,7 +40,8 @@ enum { NODE_PRESENT_NONE = 0, NODE_PRESENT_SKIP = 1, NODE_PRESENT_FULL = 2, NODE
 /* 為什麼（log 與測試看的；順序不要改，Python 端依數字對名字） */
 enum {
     NODE_WHY_FORCED_FULL = 0, NODE_WHY_NO_BASELINE = 1, NODE_WHY_UNCHANGED = 2, NODE_WHY_NO_PARTIAL = 3,
-    NODE_WHY_FORCED_PARTIAL = 4, NODE_WHY_OVER_HALF = 5, NODE_WHY_CAP = 6, NODE_WHY_PARTIAL = 7, NODE_WHY_CLEAN = 8
+    NODE_WHY_FORCED_PARTIAL = 4, NODE_WHY_OVER_HALF = 5, NODE_WHY_CAP = 6, NODE_WHY_PARTIAL = 7, NODE_WHY_CLEAN = 8,
+    NODE_WHY_BUDGET = 9, NODE_WHY_AGED = 10
 };
 
 typedef struct {
@@ -46,6 +52,12 @@ typedef struct {
     unsigned partial_max;             /* 0＝這塊板子不支援局部刷新 */
     unsigned partial_n;               /* 目前連續局部次數（跨深睡保存） */
     int partial_clean;                /* 1＝上一次是局部（partial_n > 0）時，內容沒變也整頁一次洗掉殘色（板子 toml 的 spec.partial_clean）；0＝沒變就跳過 */
+    unsigned partial_area_pct;        /* 單次局部的改變外框最多佔整頁幾％（spec.partial_area_pct）；0＝預設 50；100 以上＝不限（改變再大也局部） */
+    unsigned partial_budget_pct;      /* 局部累積改變的面積到整頁幾％就整頁（spec.partial_budget_pct）；0＝不用 */
+    long area_acc;                    /* 上一次整頁以來，局部刷新的外框面積總和（像素） */
+    unsigned full_after_s;            /* 距離上一次整頁幾秒就整頁（spec.full_after_s）；0＝不用 */
+    unsigned since_full_s;            /* 距離上一次整頁已經幾秒（開機算起；開機那一次一定整頁） */
+    int clean_fast;                   /* 1＝清殘影的整頁（cap、budget、clean）用快速整頁（spec.clean_fast） */
 } node_refresh_in;
 
 typedef struct {
@@ -53,6 +65,7 @@ typedef struct {
     node_rect rect;                   /* 局部時是要驅動的外框；整頁時是整頁；跳過時是空的 */
     unsigned partial_n;               /* 這一次之後的連續局部次數（整頁歸零、跳過不變） */
     int why;                          /* NODE_WHY_* */
+    int fast;                         /* 整頁時：1＝清殘影用快速整頁（板子宣告 clean_fast 而且原因是 cap、budget、clean）；局部、跳過時是 0 */
 } node_refresh_plan;
 
 node_refresh_plan node_refresh_decide(const node_refresh_in *in);

@@ -64,6 +64,8 @@
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
 #   - 2026-11-23 加選用的 display.scene.spec.partial_clean（bool?，省略或 false＝照舊）：局部刷新會留殘色（偏藍）的面板，局部之後的下一次醒來就算沒變也整頁一次。
+#   - 2026-11-24 加選用的 display.scene.spec.partial_area_pct、partial_budget_pct、full_after_s（int?）與 clean_fast（bool?）（Metalio 顯示優化）：單次局部的面積上限、累積面積、定時整頁、清殘影用快速整頁；
+#     省略或 0／false＝照舊，所以 contract_version 不變。show 的 refresh 參數不變（app 不選波形，只有 auto／full／partial 三種提示）。
 #   - 「沒變就不刷新」不需要契約：節點核心在一輪結束時拿新畫面和存的舊畫面比，完全一樣就不刷面板，所有電子紙節點都適用。
 # 相框的網路照片來源（2026-11-23）：
 #   - photo.library.next 加選用的 source、query（text?）與結果的選用欄位 source、credit、note（text?）：省略 source＝local，行為照舊，所以 contract_version 不變。
@@ -152,11 +154,15 @@ permission = "control"
   panel_rgb    = "map<text>?"   # 色名 → 面板實拍色 "#rrggbb"（palette 每個色名都要有；轉圖時當抖動目標，比理想 RGB 好看）；省略＝用 [colors] 的理想色
   partial_max  = "int?"         # 電子紙：連續局部刷新幾次之後，下一次改整頁（Spectra 6 局部刷新會讓白色逐次偏藍，要定期整頁洗掉）；省略或 0＝不支援局部刷新，一律整頁
   partial_clean = "bool?"       # 電子紙：true＝上一次刷新是局部時，下一次醒來就算內容沒變也整頁刷一次洗掉殘色（連續局部次數歸零，洗完沒變再回到跳過）；省略或 false＝沒變就不刷
+  partial_area_pct = "int?"     # 電子紙：單次局部刷新的改變外框最多佔整頁幾％，超過就整頁；省略或 0＝50（照舊：過半就整頁）；100 以上＝不限（面板的局部刷新時間和面積無關時用，例如 SSD1677）
+  partial_budget_pct = "int?"   # 電子紙：局部刷新累積改變的面積（每次外框面積相加，整頁歸零）到整頁的幾％，下一次改整頁（清殘影）；省略或 0＝不用
+  full_after_s = "int?"         # 電子紙：距離上一次整頁已經這麼多秒，下一次要刷新的就整頁（定時洗掉殘影；從開機算起）；省略或 0＝不用
+  clean_fast   = "bool?"        # 電子紙：true＝因為連續局部次數、累積面積、partial_clean 而整頁的那幾次，平台可以用快速整頁（SSD1677 的 FULL_FAST）；省略或 false＝照舊
   emissive     = "bool?"        # true＝螢幕自己發光（LCD／OLED，白底很刺眼）；省略或 false＝反射式（電子紙）。只是事實宣告，配色由 app 選
 
   [capability."display.scene".methods.show]
   summary = """next_wake_seconds（選用）：呼叫方預計這麼多秒之後才會再找這個節點；會睡覺的節點可以睡這麼久（見 node.sleep）。只有場景被接受時才記下。
-refresh（選用，預設 auto）：電子紙怎麼刷新。auto＝節點自己決定：新畫面和面板上的舊畫面完全一樣就不刷新（也不重存畫面）；改變的外框不到整頁一半、而且連續局部刷新還沒到 spec.partial_max 次就只刷那一塊；否則整頁（連續局部次數歸零）。
+refresh（選用，預設 auto）：電子紙怎麼刷新。auto＝節點自己決定：新畫面和面板上的舊畫面完全一樣就不刷新（也不重存畫面）；改變的外框不超過 spec.partial_area_pct（預設整頁一半）、而且連續局部刷新還沒到 spec.partial_max 次、累積面積還沒到 spec.partial_budget_pct、距離上一次整頁還沒到 spec.full_after_s 秒，就只刷那一塊；否則整頁（連續局部次數歸零）。
 full＝一定整頁（歸零），畫面沒變也刷，用來洗掉局部刷新累積的偏色（Hub 每天夜間對支援局部刷新的螢幕送一次）。
 partial＝強制局部、不受 partial_max 與面積限制，只給實驗用（沒有人替你洗白，白色會逐次偏藍）；沒有舊畫面可比對、或這塊螢幕不支援局部刷新時當 auto。
 一輪裡 show 好幾次時取最強的（full 勝過 partial 勝過 auto）。發光螢幕（LCD／OLED）沒有這回事，refresh 被接受但不影響行為。"""
