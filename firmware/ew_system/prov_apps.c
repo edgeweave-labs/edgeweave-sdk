@@ -38,9 +38,7 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             }
         }
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-        ncbor_w_map(&w, 2);
-        ncbor_w_text(&w, "ok");
-        ncbor_w_bool(&w, 1);
+        ncbor_w_map(&w, 1);
         ncbor_w_text(&w, "apps");
         ncbor_w_array(&w, count + (has_stash ? 1u : 0u));
         for (i = 0; i < ew_sysapps_count; ++i) {
@@ -136,9 +134,7 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     }
     up_s = (s->p.now_ms(s->p.ctx) - s->boot_ms) / 1000u;
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 10);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 1);
+    ncbor_w_map(&w, 9);
     ncbor_w_text(&w, "name");
     ncbor_w_text(&w, s->node->cfg.name != NULL ? s->node->cfg.name : "");
     ncbor_w_text(&w, "version");

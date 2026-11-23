@@ -22,9 +22,7 @@ static size_t pack_result(ew_system *s, int w, int h, const uint8_t *bits, size_
 {
     ncbor_w out;
     ncbor_w_init(&out, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&out, 4);
-    ncbor_w_text(&out, "ok");
-    ncbor_w_bool(&out, 1);
+    ncbor_w_map(&out, 3);                   /* 契約的 result 只有 w、h、bits（和 Hub 版同形狀；weave.lua 會補 ok） */
     ncbor_w_text(&out, "w");
     ncbor_w_int(&out, w);
     ncbor_w_text(&out, "h");
