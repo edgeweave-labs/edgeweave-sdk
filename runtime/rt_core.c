@@ -24,7 +24,7 @@ extern const char rt_forecast_src[];
 extern const size_t rt_forecast_len;
 
 #define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
-#define OOM_SLACK (64u * 1024u) /* 回報「記憶體超過上限」時暫時多給的空間，讓錯誤訊息配得出來 */
+#define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
 #define REL_MAX 256
 
 struct rt {
@@ -123,10 +123,8 @@ static int p_send(lua_State *L)
     if (lua_isstring(L, -1) && strcmp(lua_tostring(L, -1), "error") == 0) {
         lua_getfield(L, 1, "msg");
         if (lua_isstring(L, -1) && strstr(lua_tostring(L, -1), "not enough memory") != NULL) {
-            r->mem_slack = OOM_SLACK;
             lua_pushfstring(L, "%s（記憶體超過上限，這個 app 最多 %I 位元組）", lua_tostring(L, -1), (lua_Integer)r->lim.mem_limit);
             lua_setfield(L, 1, "msg");
-            r->mem_slack = 0;
         }
         lua_pop(L, 1);
     }
@@ -452,6 +450,20 @@ void rt_emit_error(rt *r, const char *where, const char *msg)
     lua_pop(L, 1);
 }
 
+/* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。記憶體超過上限時暫時多給一點空間讓訊息配得出來，並補上是哪個上限。 */
+static void emit_failure(rt *r)
+{
+    lua_State *L = r->L;
+    const char *msg = lua_tostring(L, -1);
+    r->mem_slack = OOM_SLACK;
+    if (msg != NULL && strstr(msg, "not enough memory") != NULL) {
+        lua_pushfstring(L, "%s（記憶體超過上限，這個 app 最多 %I 位元組）", msg, (lua_Integer)r->lim.mem_limit);
+        msg = lua_tostring(L, -1);
+    }
+    rt_emit_error(r, "runtime", msg != NULL ? msg : "未知的錯誤");
+    r->mem_slack = 0;
+}
+
 /* 呼叫 weave.<fn>(arg？)；回傳 pcall 狀態，錯誤訊息或結果留在堆疊頂。這一輪的上限從這裡重新計。 */
 static int call_weave(rt *r, const char *fn, int has_arg)
 {
@@ -466,6 +478,7 @@ static int call_weave(rt *r, const char *fn, int has_arg)
     r->turn_start = now_s(r);
     r->instr = 0;
     r->turn_hit = 0;
+    r->mem_slack = 0;
     st = lua_pcall(L, has_arg ? 1 : 0, 1, 0);
     r->instr_last_turn = r->instr;
     if (r->instr > r->instr_max_turn) {
@@ -491,7 +504,7 @@ int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
         return -1;
     }
     if (call_weave(r, "_on_message", 1) != LUA_OK) {
-        rt_emit_error(r, "runtime", lua_tostring(L, -1));
+        emit_failure(r);
     }
     lua_settop(L, top);
     return 0;
@@ -502,7 +515,7 @@ void rt_tick(rt *r)
     lua_State *L = r->L;
     int top = lua_gettop(L);
     if (call_weave(r, "_tick", 0) != LUA_OK) {
-        rt_emit_error(r, "runtime", lua_tostring(L, -1));
+        emit_failure(r);
     }
     lua_settop(L, top);
 }
