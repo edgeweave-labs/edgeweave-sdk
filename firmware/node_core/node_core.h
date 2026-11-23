@@ -298,6 +298,7 @@ struct node {
     node_platform plat;
     uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
     size_t fb_size;
+    volatile unsigned partial_override;   /* node_set_partial_max：0＝用板子的 partial_max */
     int fb_scratch_warned;            /* 存檔沒有暫存區的警告已經印過（每次開機一次） */
     size_t fb_spare;                  /* fb 後面多給的位元組數（node_init 的 fb_size 超過 width*height 的部分）：存檔／還原畫面時當打包用的暫存區 */
     node_result result;
@@ -408,6 +409,11 @@ int node_local_sample(node *n);
  * 丟掉進行中的 OTA、把開機分區指到 factory（plat.ota_boot_factory）、重開機（plat.restart）。成功時裝置上不返回；
  * 回 -1＝這台沒有救援映像或切不過去（留 log，維持原狀）。 */
 int node_request_rescue(node *n);
+
+/* 連續局部刷新的上限換成 max（系統設定「殘影清除」：少／平衡／多＝8／4／2）；0＝用板子宣告的預設。
+ * 這只是 node_refresh_decide 輸入的 partial_max 的覆寫（沒有第二份決策）：板子宣告的 partial_budget_pct 也按比例跟著放大縮小（max 等於板子的 partial_max 時完全不變）。
+ * 板子不支援局部刷新（partial_max＝0）時沒有作用；比板子的預設大也照給（使用者選的）。可以從任何 task 呼叫（只是一個整數）。 */
+void node_set_partial_max(node *n, unsigned max);
 
 /* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
 uint64_t node_id_for_name(const char *name);

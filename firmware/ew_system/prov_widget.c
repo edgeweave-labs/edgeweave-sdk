@@ -887,6 +887,35 @@ static size_t do_place(ew_system *s, const uint8_t *args, size_t n)
     }
 }
 
+int ew_widget_shown(ew_system *s, const char *app)
+{
+    const ew_widget *e;
+    int r;
+
+    ew_lock(s);
+    e = w_find(s, app);
+    r = e == NULL ? -1 : (e->shown ? 1 : 0);
+    ew_unlock(s);
+    return r;
+}
+
+int ew_widget_set_shown(ew_system *s, const char *app, int shown)
+{
+    ew_widget *e;
+
+    ew_lock(s);
+    e = w_find(s, app);
+    if (e != NULL) {
+        e->shown = shown != 0;
+    }
+    ew_unlock(s);
+    if (e == NULL) {
+        return -1;
+    }
+    layout_save(s);
+    return 0;
+}
+
 static size_t do_reset(ew_system *s)
 {
     unsigned i, j;
