@@ -8,6 +8,8 @@
  *   1. refresh="full"：整頁，連續局部次數歸零；就算畫面沒變也刷（夜間洗白就是靠這個）。
  *   2. 沒有可信的舊畫面（沒存過、讀不回來、上次刷新失敗）：整頁（沒辦法比，也不知道面板上是什麼）。
  *   3. 沒有任何像素變了：跳過（不刷新、呼叫端也不寫存檔），連續局部次數不變。
+ *      例外（板子宣告 partial_clean）：上一次刷新是局部（partial_n > 0），這一次就算沒變也整頁一次（why＝clean），把局部刷新留下的殘色洗掉，
+ *      連續局部次數歸零；洗完之後再沒變就照常跳過。沒宣告 partial_clean 的板子完全不受影響。
  *   4. 板子不支援局部（partial_max＝0）：整頁。
  *   5. refresh="partial"：局部，不看上限也不看面積（實驗用）。
  *   6. 改變的外框面積超過整頁的一半：整頁，歸零。
@@ -33,7 +35,7 @@ enum { NODE_PRESENT_NONE = 0, NODE_PRESENT_SKIP = 1, NODE_PRESENT_FULL = 2, NODE
 /* 為什麼（log 與測試看的；順序不要改，Python 端依數字對名字） */
 enum {
     NODE_WHY_FORCED_FULL = 0, NODE_WHY_NO_BASELINE = 1, NODE_WHY_UNCHANGED = 2, NODE_WHY_NO_PARTIAL = 3,
-    NODE_WHY_FORCED_PARTIAL = 4, NODE_WHY_OVER_HALF = 5, NODE_WHY_CAP = 6, NODE_WHY_PARTIAL = 7
+    NODE_WHY_FORCED_PARTIAL = 4, NODE_WHY_OVER_HALF = 5, NODE_WHY_CAP = 6, NODE_WHY_PARTIAL = 7, NODE_WHY_CLEAN = 8
 };
 
 typedef struct {
@@ -43,6 +45,7 @@ typedef struct {
     int width, height;
     unsigned partial_max;             /* 0＝這塊板子不支援局部刷新 */
     unsigned partial_n;               /* 目前連續局部次數（跨深睡保存） */
+    int partial_clean;                /* 1＝上一次是局部（partial_n > 0）時，內容沒變也整頁一次洗掉殘色（板子 toml 的 spec.partial_clean）；0＝沒變就跳過 */
 } node_refresh_in;
 
 typedef struct {

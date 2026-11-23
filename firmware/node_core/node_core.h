@@ -64,6 +64,7 @@ typedef struct {
     const char *screen_cap_id;
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
     unsigned partial_max;             /* 連續局部刷新的上限；0＝這塊板子不支援局部刷新（boards toml 的 spec.partial_max，契約 display.scene.spec.partial_max） */
+    int partial_clean;                /* 1＝上一次刷新是局部，下一次醒來就算內容沒變也整頁一次洗掉殘色（boards toml 的 spec.partial_clean，契約 display.scene.spec.partial_clean）；0＝沒變就不刷 */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */

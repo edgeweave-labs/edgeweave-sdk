@@ -1876,6 +1876,7 @@ static void present_offline_marker(node *n)
     in.width = b->scene.width; in.height = b->scene.height;
     in.partial_max = partial_cap(n);
     in.partial_n = n->partial_n;
+    in.partial_clean = 0;                               /* 標記本來就是局部、而且不是新內容：不在這裡洗白（洗白留給下一次有場景的醒來） */
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
         return;
@@ -1896,8 +1897,12 @@ static void present_cycle(node *n)
     size_t sz = packed_size(b);
     uint8_t *tmp = fb_scratch(n, sz);
     node_rect none;
+    /* partial_clean：上一次是局部（partial_n > 0），這一輪還沒刷過面板（提早上屏那一刷若是局部，不能馬上又整頁），
+     * 面板上的內容可信：就算這一輪沒有新場景（或新場景沒變），也要走一次決策，讓它整頁洗掉殘色。 */
+    int clean_ok = b->partial_clean && !n->result.presented;
+    int clean_due = clean_ok && n->partial_n > 0u && !b->emissive && !n->panel_unsure;
 
-    if (!n->fb_dirty && !n->offline) {
+    if (!n->fb_dirty && !n->offline && !clean_due) {
         return;
     }
     none.x = 0; none.y = 0; none.w = 0; none.h = 0;
@@ -1907,6 +1912,7 @@ static void present_cycle(node *n)
     in.width = b->scene.width; in.height = b->scene.height;
     in.partial_max = partial_cap(n);
     in.partial_n = n->partial_n;
+    in.partial_clean = clean_ok;
     if (!b->emissive && !n->panel_unsure) {              /* 發光螢幕不比對（沒有「舊畫面不用重畫」的需要，也沒有可信的存檔）；不確定時整頁 */
         if (!n->fb_dirty) {
             in.have_baseline = 1;                        /* 沒有新場景（只是回來上線了）：RAM 裡的畫面就是面板上的畫面 */

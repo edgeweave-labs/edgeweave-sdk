@@ -225,7 +225,7 @@ local scene, shown = weave.layout.bar_list(spec, {
 - `display.scene.show` 的選用參數 `next_wake_seconds`：告訴節點「我大概這麼多秒之後才會再找你」，會睡覺的節點可以睡這麼久。
   沒有東西要畫、只想告訴節點下次什麼時候再來，呼叫它的 `node.sleep` 的 `hint`。
 - 電子紙的刷新：內容沒變不必自己省——節點核心會拿新畫面和面板上的舊畫面比，完全一樣就不刷新（不耗電、不閃）；改變的範圍小就只刷那一塊
-  （螢幕 `spec.partial_max` 宣告連續局部幾次後整頁一次；沒宣告＝不支援局部，一律整頁）。`show` 的第三個參數 `refresh`（`auto`、`full`、`partial`，預設 `auto`）：
+  （螢幕 `spec.partial_max` 宣告連續局部幾次後整頁一次；沒宣告＝不支援局部，一律整頁；`spec.partial_clean`＝true 時，局部之後下一次醒來內容沒變也整頁一次洗掉殘色）。`show` 的第三個參數 `refresh`（`auto`、`full`、`partial`，預設 `auto`）：
   一般 app 不要傳。`full` 是「一定整頁、局部次數歸零」，Hub 每天夜間（預設 03:00–05:00）自己對支援局部刷新的螢幕送一次，app 不用管；
   `partial` 是強制局部、不受上限，只給實驗用（沒人替你洗白，白色會逐次偏藍）。
 - 測試 app 的時間邏輯不用真的等：`AppHost(..., virtual_clock=True)` 之後 `host.advance(秒)`（見 `tests/support_aiq.py`），

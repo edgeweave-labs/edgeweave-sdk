@@ -32,7 +32,7 @@ node_rect node_rect_union(const node_rect *a, const node_rect *b)
 
 const char *node_refresh_why_name(int why)
 {
-    static const char *const N[] = {"forced_full", "no_baseline", "unchanged", "no_partial", "forced_partial", "over_half", "cap", "partial"};
+    static const char *const N[] = {"forced_full", "no_baseline", "unchanged", "no_partial", "forced_partial", "over_half", "cap", "partial", "clean"};
 
     return why >= 0 && why < (int)(sizeof(N) / sizeof(N[0])) ? N[why] : "unknown";
 }
@@ -55,6 +55,10 @@ node_refresh_plan node_refresh_decide(const node_refresh_in *in)
         return p;
     }
     if (node_rect_is_empty(&in->changed)) {
+        if (in->partial_clean && in->partial_n > 0u) {     /* 上一次是局部：沒變也整頁洗一次，偏色只停留一輪 */
+            p.why = NODE_WHY_CLEAN;
+            return p;
+        }
         p.mode = NODE_PRESENT_SKIP;
         p.rect.x = 0; p.rect.y = 0; p.rect.w = 0; p.rect.h = 0;
         p.partial_n = in->partial_n;
