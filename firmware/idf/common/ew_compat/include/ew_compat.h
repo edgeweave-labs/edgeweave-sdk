@@ -14,3 +14,5 @@ constexpr size_t kEwLogRingBytes = 4096;
 
 void ew_compat_init();
 void ew_compat_attach(node_platform *plat);
+// OTA 寫入進行中嗎（Molt 的 PushUpdate::active）。電源政策用它：寫 flash 的時候不進待機、不睡。
+bool ew_compat_ota_active();
