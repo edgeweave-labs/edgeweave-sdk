@@ -2016,7 +2016,17 @@ static node_rect marker_rect(const node_board *b)
 /* 板子能做局部刷新：宣告了 partial_max，而且平台給了帶指示的 display_present_ex。 */
 static unsigned partial_cap(const node *n)
 {
-    return n->plat.display_present_ex != NULL ? n->cfg.board->partial_max : 0u;
+    if (n->plat.display_present_ex == NULL || n->cfg.board->partial_max == 0u) {
+        return 0u;
+    }
+    return n->partial_override != 0u ? n->partial_override : n->cfg.board->partial_max;
+}
+
+void node_set_partial_max(node *n, unsigned max)
+{
+    if (n != NULL) {
+        n->partial_override = max;
+    }
 }
 
 /* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：成功＝更新連續局部次數；失敗＝面板上是什麼不確定，下一次一定整頁。
@@ -2081,6 +2091,13 @@ static void refresh_in_board(node *n, node_refresh_in *in)
 
     in->partial_area_pct = b->partial_area_pct;
     in->partial_budget_pct = b->partial_budget_pct;
+    if (n->partial_override != 0u && b->partial_max != 0u && b->partial_budget_pct != 0u) {
+        /* 使用者選的「殘影清除」（node_set_partial_max）也按比例放大或縮小累積面積的門檻：選的次數就是板子預設的 partial_max 時，剛好還是板子的值 */
+        in->partial_budget_pct = (unsigned)(((unsigned long)b->partial_budget_pct * n->partial_override + b->partial_max / 2u) / b->partial_max);
+        if (in->partial_budget_pct == 0u) {
+            in->partial_budget_pct = 1u;
+        }
+    }
     in->area_acc = n->partial_area;
     in->full_after_s = b->full_after_s;
     in->since_full_s = (now(n) - n->full_ms) / 1000u;

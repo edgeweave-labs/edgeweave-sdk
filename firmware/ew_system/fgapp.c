@@ -317,6 +317,11 @@ void ew_fg_after_turn(ew_system *s)
             return;
         }
         (void)ew_apphost_pump(s);
+        if (s->settings_event && s->rt != NULL) {      /* 這個 app 的設定剛被改了（回覆已經送出）：通知它；它可能又發出新的呼叫，下面照常處理 */
+            s->settings_event = 0;
+            ew_settings_deliver(s);
+            (void)ew_apphost_pump(s);
+        }
         if (s->home_posted != s->home_taken) {       /* 左鍵點過了（可能正在中止一個忙的 app）：回首頁，不算 app 的錯 */
             ++s->home_taken;
             ++s->home_skip;

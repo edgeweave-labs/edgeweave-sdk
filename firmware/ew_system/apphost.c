@@ -20,6 +20,7 @@ static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
 static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post"};
 static const char *const M_NOW[] = {"now"};
+static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
 /* ---- 小工具 */
@@ -145,6 +146,7 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "status", "sys.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_STATUS, EW_ROLE_NONE, M_GET, 1);
     add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
     add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 4);
+    add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 8);
 }
 
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id)
@@ -282,21 +284,41 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
     static const char *const tiers[] = {"small", "medium", "large"};
     ncbor_w w;
     unsigned i, k;
-    size_t slen = def->settings_len;
-    const uint8_t *sbytes = def->settings;
+    size_t slen;
+    uint8_t *cur = s->outbuf, *spare = s->argbuf;          /* 兩個緩衝輪流當來源與目的（argbuf 只有 4 KB，設定很小） */
+    const uint8_t *sbytes;
+    const int deep_link = s->open_arg[0] != '\0' && strcmp(def->id, "settings") == 0;
 
+    slen = ew_settings_effective(s, def, cur, EW_OUT_MAX);   /* 宣告的預設疊上使用者改過的值（預設值＝app.toml 寫的） */
+    if (slen == 0) {
+        return 0;
+    }
     if (notice != NULL && notice[0] != '\0') {
-        if (ew_cbor_map_set_text(def->settings, def->settings_len, "notice", notice, s->argbuf, 4096, &slen) != 0) {
+        uint8_t *t;
+        if (ew_cbor_map_set_text(cur, slen, "notice", notice, spare, 4096, &slen) != 0) {
             return 0;
         }
-        sbytes = s->argbuf;
+        t = cur;
+        cur = spare;
+        spare = t;
     }
+    if (deep_link) {                                        /* 設定 app 直接停在某個 App 的設定頁（只用一次） */
+        uint8_t *t;
+        if (ew_cbor_map_set_text(cur, slen, "open", s->open_arg, spare, 4096, &slen) != 0) {
+            return 0;
+        }
+        t = cur;
+        cur = spare;
+        spare = t;
+        s->open_arg[0] = '\0';
+    }
+    sbytes = cur;
     if (s->launch_pass) {                    /* 首頁之前的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
         size_t plen = 0;
-        if (ew_cbor_map_set_text(sbytes, slen, "pass", "1", s->outbuf, 4096, &plen) != 0) {
+        if (ew_cbor_map_set_text(cur, slen, "pass", "1", spare, 4096, &plen) != 0) {
             return 0;
         }
-        sbytes = s->outbuf;
+        sbytes = spare;
         slen = plen;
     }
     ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
@@ -602,6 +624,14 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_NOTIFY:
         rlen = ew_prov_notify(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_SETTINGS:
+        if (!method_allowed(cap, c->method)) {
+            snprintf(err, sizeof(err), "not_supported: %s.%.32s", cap->kind, c->method);
+            rlen = ew_result_error(s, err);
+        } else {
+            rlen = ew_prov_settings(s, c->method, c->args, c->args_len);
+        }
         break;
     default: {                              /* 遠端（向 Hub 借的） */
         size_t alen = 0;

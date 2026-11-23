@@ -43,10 +43,13 @@ enum { EW_KEY_DOWN = 1, EW_KEY_UP = 2, EW_KEY_CLICK = 3, EW_KEY_LONG = 4 };
 /* 實體鍵 → 語意的對照表（資料：T9 的按鍵設定與 T10 的關機畫面都讀同一份） */
 typedef struct {
     int8_t role[EW_PKEY_COUNT];
+    uint8_t side_notify;          /* 1＝側上鍵打開通知（系統設定「側上鍵」）；0＝重新整理（預設） */
 } ew_keymap;
 
 /* 預設（SPEC-METALIO §11-4）：左＝首頁；中＝上一頁；右＝下一頁；音量＋／－＝下一頁／上一頁；側上＝側鍵（重新整理）。 */
 void ew_keymap_default(ew_keymap *km);
+/* 系統設定的兩個鍵設定轉成對照表：vol_own＝音量鍵當自己的鍵、side_notify＝側上鍵打開通知。 */
+void ew_keymap_from_settings(ew_keymap *km, int vol_own, int side_notify);
 /* 音量鍵當自己的鍵（app 綁得到 VOL+／VOL-），不再翻頁。 */
 void ew_keymap_vol_own(ew_keymap *km);
 /* 語意的名字（給 input.button 的 spec.label 對照；HOME 的名字存在，但沒有任何本機能力用它）。 */
@@ -77,6 +80,8 @@ typedef struct {
 } ew_keyroute;
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
+/* 換對照表（設定改了）：按著的鍵與連續翻頁的狀態保留；左鍵還是永遠屬於系統。 */
+void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
 int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, uint32_t now_ms, ew_kact out[], int max);
 /* 時間到了：右鍵長按的連續翻頁（每 EW_REPEAT_MS 一個 click，直到放開）。 */
@@ -133,12 +138,14 @@ typedef struct {
     uint64_t instr_limit;                                    /* 每輪事件的指令數上限；0＝EW_SYS_DEFAULT_INSTR_LIMIT */
     size_t heap_limit;                                       /* 每個 app 的 Lua heap 上限；0＝EW_SYS_DEFAULT_HEAP_LIMIT */
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
-    /* ---- 小工具快照的持久化與時間（T8；全部可為 NULL＝快照只活到重開機、時間不知道） */
+    /* ---- 小工具快照的持久化與時間（T8 的小工具快照與 T9 的設定共用；全部可為 NULL＝只活到重開機、時間不知道。T9 的鍵：set.sys、set.boots、set.app.<app id>；一筆最多 EW_KV_MAX 位元組） */
     int (*kv_get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);   /* 0＝讀到；其他＝沒有（或放不下） */
     int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
     int (*kv_del)(void *ctx, const char *key);
     int (*epoch)(void *ctx, int64_t *epoch_s);               /* 現在的 UTC 秒；時間還不可信回非 0 */
 } ew_sysplat;
+
+#define EW_KV_MAX 1024u
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
 #define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
@@ -193,6 +200,22 @@ void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
 /* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、右鍵連續翻頁、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
 int ew_system_wait_ms(ew_system *s);
+
+/* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
+ * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
+enum { EW_SYSSET_VOL = 0, EW_SYSSET_SIDE, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
+/* 某項系統設定目前選的選項編號（任何 task 都可以呼叫：一個位元組）。 */
+int ew_system_setting(const ew_system *s, int which);
+/* 待機分鐘（1、3、10）：電源政策（power_policy）的 standby_min。 */
+unsigned ew_system_standby_min(const ew_system *s);
+/* 連續局部刷新的上限（殘影清除 少／平衡／多＝8／4／2）：開機與改設定時已經交給 node_core，這裡只給測試與顯示用。 */
+unsigned ew_system_partial_max(const ew_system *s);
+/* 某個 app 放在首頁的大小：0 不放、1 小格、2 整排。沒有設過或 app 沒有小工具＝0（小工具首頁照它排）。 */
+int ew_system_home_slot(ew_system *s, const char *app_id);
+
+/* 關機畫面上方的裝置名稱：節點的顯示名稱（cfg.name，Hub 上看到的那個）；沒有名稱時 "PDA"。平台不寫死任何人的稱呼；
+ * 太長畫不下的由關機畫面自己退回 "PDA"。指標活到 ew_system_free。 */
+const char *ew_system_device_title(const ew_system *s);
 
 /* ---- 觀察（測試與關於頁用） */
 enum { EW_FG_NONE = 0, EW_FG_APP = 1, EW_FG_REMOTE = 2 };

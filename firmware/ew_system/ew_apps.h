@@ -25,6 +25,25 @@ typedef struct {
     size_t where_len;
 } ew_app_need;
 
+/* app.toml 的 [settings.<鍵>] 宣告（規則在 hub/settingsdecl.py，這裡是它的 C 版本；兩邊用 tests/data/settings_vectors.json 比對） */
+enum { EW_SET_CHOICE = 0, EW_SET_TOGGLE = 1, EW_SET_NUMBER = 2, EW_SET_TEXT = 3 };
+typedef struct {
+    const char *key;
+    const char *label;
+    const char *unit;            /* number 的單位（沒有＝""） */
+    uint8_t kind;                /* EW_SET_* */
+    uint8_t nopts;               /* choice 的選項數 */
+    uint8_t max_len;             /* text 的字數上限 */
+    const char *const *opts;     /* choice 的選項 */
+    int32_t def_i;               /* choice：預設選項的編號；toggle：0 或 1；number：預設值 */
+    int32_t min_i, max_i, step_i;   /* number */
+    const char *def_s;           /* text 的預設值 */
+} ew_setting_decl;
+
+/* app 宣告的小工具大小（[widget] sizes）：位元 */
+#define EW_WIDGET_SMALL 1u
+#define EW_WIDGET_WIDE 2u
+
 typedef struct {
     const char *id;
     const char *name;            /* 顯示名稱（繁體中文） */
@@ -41,6 +60,8 @@ typedef struct {
     unsigned nfiles;
     uint8_t widget_sizes;        /* app.toml 的 [widget] sizes：EW_WSIZE_* 的位元組合；0＝沒有小工具 */
     uint8_t widget_pass;         /* [widget] pass：系統在回首頁之前可以讓它安靜地跑一下、只發布快照不畫整頁 */
+    const ew_setting_decl *decls;   /* 宣告式設定（設定頁依它畫）；值的預設在 settings 裡 */
+    unsigned ndecls;
 } ew_app_def;
 
 #define EW_WSIZE_SMALL 1u        /* 半寬 214×120 */
@@ -59,6 +80,7 @@ typedef struct {
     unsigned ndata;
     const ew_method_def *methods;
     unsigned nmethods;
+    const char *permission;      /* 契約的 permission（read／control／capture／network） */
 } ew_kind_def;
 
 extern const ew_kind_def ew_catalog[];

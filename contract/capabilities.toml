@@ -76,6 +76,10 @@
 #   - 新增 ui.widget（裝置的系統層提供：App 發布一張「小工具快照」給首頁；Hub 上的 app 也能發）、sys.notify（裝置本機：通知中心的清單與未讀數）
 #     與型別 WidgetEntry、NotifyItem：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
 #     app.toml 另有選用的 [widget] sizes = ["small", "wide"]（宣告這個 app 會發哪幾種大小），沒寫的 app 照舊。
+# 設定（2026-11-24，Metalio 第二波 T9）：
+#   - 新增 sys.settings（裝置本機提供：系統設定的讀寫、App 設定的讀寫與恢復預設、放在首頁與否）與型別 SettingItem、PermEntry：新的能力種類與型別，
+#     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
+#     app.toml 的 [settings.<鍵>] 宣告格式（choice／toggle／number／text）不是契約的一部分，規則在 hub/settingsdecl.py（weave-app skill 有說明）。
 
 contract_version = 0
 
@@ -711,6 +715,65 @@ title  = "text"
 detail = "text"
 at     = "int"     # Unix 秒（不知道＝0）
 unread = "bool"
+[capability."sys.settings"]
+summary = "裝置的設定（設定 app 用）。系統設定只管整台機器的事（按鍵、顯示、省電、通知）；App 設定是 App 在 app.toml 宣告的選項，系統統一畫、統一存。每項只有幾個大選項。系統 app 可以讀寫任何 App 的設定；一般 App 只能讀寫自己的。"
+permission = "control"
+  [capability."sys.settings".methods.system]
+  summary = "系統設定的每一項與目前的值。value 是選項的字（不是編號）。"
+  args   = {}
+  result = { items = "list<SettingItem>" }
+
+  [capability."sys.settings".methods.set]
+  summary = "改一項系統設定。value 要是這一項的選項之一，否則 ok=false 與原因。改完立刻生效並存起來（斷電、更新韌體都還在）。"
+  args   = { key = "text", value = "any" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app]
+  summary = "某個 App 的設定頁內容：宣告的選項與目前的值、是否放在首頁（App 宣告了小工具才有）、權限（唯讀，由系統管）。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?", id = "text?", name = "text?", tag = "text?", items = "list<SettingItem>?", home = "bool?", perms = "list<PermEntry>?" }
+
+  [capability."sys.settings".methods.app_set]
+  summary = "改某個 App 宣告過的一項設定。值照宣告驗證（choice 要在選項裡、number 要在範圍內…），不合 ok=false 與原因。那個 App 正在前景時，改完立刻收到 settings 事件。"
+  args   = { id = "text", key = "text", value = "any" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app_reset]
+  summary = "把某個 App 的設定恢復成它宣告的預設值。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app_home]
+  summary = "某個 App 要不要放在首頁（就是 ui.widget.place 的 shown：同一份首頁版面）。只有宣告了小工具的 App 能設；小工具是小格還是整排由 App 發布時決定。"
+  args   = { id = "text", shown = "bool" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.open]
+  summary = "打開設定 app，直接停在某個 App 的設定頁（App 標題列的齒輪、全部 App 清單長按一個 App 都走這裡）。這一輪事件處理完才會換；設定 app 在 init 的 settings.open 讀到那個 App 的 id。只有系統 app 可以呼叫。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.info]
+  summary = "系統與更新頁要的數字：最近 24 小時重開機幾次（時鐘還沒校準、算不出來時 -1）。"
+  args   = {}
+  result = { reboots_24h = "int" }
+
+[types.SettingItem]
+key     = "text"
+label   = "text"
+kind    = "text"      # choice、toggle、number、text
+value   = "any"
+default = "any"
+options = "list<text>?"   # choice
+min     = "int?"          # number
+max     = "int?"
+step    = "int?"
+unit    = "text?"
+max_len = "int?"          # text
+
+[types.PermEntry]
+label = "text"     # 連網路、發通知、控制其他裝置
+value = "text"     # 自動、用不到（先問我 由 Hub 管；這一版唯讀）
 
 # ---------------------------------------------------------------- 只有假節點才有
 

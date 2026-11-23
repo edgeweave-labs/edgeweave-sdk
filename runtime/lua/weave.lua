@@ -85,6 +85,18 @@ function weave.every(period, fn)
   end, "every")
 end
 
+-- ---------------------------------------------------------------- 設定變了（weave.on_settings）
+
+-- app 的設定（weave.settings）在 app 跑著的時候被改了（裝置上的設定頁、Hub 的 weave deploy set）：系統送一則 settings 訊息，
+-- weave.settings 原地換成新的整份值（手上拿著它的 app 不用重新取），再依註冊的順序呼叫 fn(新值)。Hub 目前改設定是重啟 app，不送這則；
+-- 裝置上的 app 兩個入口都用同一個函式，所以寫法一樣。fn 是一般的回呼（可以呼叫能力、可以睡）。
+local settings_handlers = {}
+
+function weave.on_settings(fn)
+  if type(fn) ~= "function" then error("weave.on_settings(fn)：fn 要是函式", 2) end
+  settings_handlers[#settings_handlers + 1] = fn
+end
+
 -- ---------------------------------------------------------------- 持久化（weave.store）
 
 -- app 自己的小設定，Hub 重啟之後還在：Hub 端每個 app 一個 JSON 檔（見 hub/apphost.py）。get 讀的是啟動時 Hub 送來的快取，不等 Hub；
@@ -225,6 +237,11 @@ function weave._on_message(msg)
       return
     end
     spawn(main, "main")
+  elseif op == "settings" then
+    local cur = weave.settings
+    for k in pairs(cur) do cur[k] = nil end
+    for k, v in pairs(msg.settings or {}) do cur[k] = v end
+    for _, fn in ipairs(settings_handlers) do spawn(fn, "on_settings", cur) end
   elseif op == "data" then
     local list = subs[tostring(msg.handle) .. ":" .. tostring(msg.name)]
     if list then
