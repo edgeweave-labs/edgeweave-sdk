@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "board-profile.schema.json",
+  "title": "EdgeWeave board profile (one model per .toml file)",
+  "description": "Read by contract/boardprofile.py (stdlib only; it supports the keywords used here: type, required, properties, patternProperties, additionalProperties, items, enum, minimum, maximum, minLength, maxLength, minItems, pattern, anyOf, $ref). Rules a schema cannot say (unique capability ids, capability kinds and specs against the contract, `verified` needs an empty `todo`) are in boardprofile.py and listed in docs/reference/board-profile.md.",
+  "type": "object",
+  "required": ["id", "name", "chip", "capability"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64,
+           "description": "Model id; also the file name (<id>.toml). Lower case letters, digits, dot, dash, underscore."},
+    "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Name shown to people."},
+    "chip": {"type": "string", "pattern": "^[a-z0-9_-]+$", "description": "Chip family: esp32s3, esp32c6, ... `host` for a service node on the computer, `none` for a made-up simulated board."},
+    "flash_mb": {"type": "integer", "minimum": 0, "maximum": 4096, "description": "Flash size in MB (0 when not applicable)."},
+    "psram_mb": {"type": "integer", "minimum": 0, "maximum": 4096, "description": "PSRAM size in MB (0 when none)."},
+    "source": {"type": "string", "description": "Free text: where the data comes from (document, hardware revision). The structured form is `sources`."},
+    "revision": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Hardware revision the data is about (for example V1.2). Data of different revisions is never mixed."},
+    "homepage": {"type": "string", "pattern": "^https?://", "description": "Product or documentation page."},
+    "status": {"enum": ["draft", "verified"], "description": "draft: not tried on a physical device (or something is still to confirm). verified: tried on a physical device and nothing left in `todo`."},
+    "todo": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Field paths that nobody has confirmed against the official document, for example \"pins.epd.busy\"."},
+    "sources": {"type": "object", "additionalProperties": {"$ref": "#/$defs/source_entry"}, "description": "Field path -> where the value comes from."},
+    "pins": {"type": "object", "additionalProperties": {"$ref": "#/$defs/pin_group"}, "description": "Pins and on-board parts, grouped by what they belong to."},
+    "i2c_scan": {"type": "array", "items": {"$ref": "#/$defs/i2c_scan_entry"}, "description": "I2C pin pairs the firmware scans at boot."},
+    "capability": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
+  },
+  "patternProperties": {
+    "^x_": {"description": "Free area for your own notes and tools: any key starting with x_ is ignored by the platform."}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "source_entry": {
+      "type": "object",
+      "required": ["doc"],
+      "properties": {
+        "doc": {"type": "string", "minLength": 1, "description": "Document: a URL, or a file name with its version."},
+        "where": {"type": "string", "description": "Page, section or file and line inside the document."},
+        "confidence": {"enum": ["official", "tested", "inferred", "unknown"], "description": "official: stated in the maker's own document. tested: measured on the real board. inferred: worked out from other facts. unknown: nobody checked."}
+      },
+      "additionalProperties": false
+    },
+    "pin_value": {"anyOf": [{"type": "integer", "minimum": -1}, {"type": "string"}]},
+    "pin_group": {
+      "type": "object",
+      "additionalProperties": {"anyOf": [{"type": "integer", "minimum": -1}, {"type": "string"},
+                                          {"type": "object", "additionalProperties": {"$ref": "#/$defs/pin_value"}}]}
+    },
+    "i2c_scan_entry": {
+      "type": "object",
+      "required": ["name", "sda", "scl"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "sda": {"type": "integer", "minimum": 0},
+        "scl": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "capability": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$", "maxLength": 64, "description": "Unique inside the board; an app asks for a capability by kind, never by this id."},
+        "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", "description": "Capability kind from contract/capabilities.toml (or a loaded plugin), for example display.scene."},
+        "spec": {"type": "object", "description": "The kind's own fields (contract: [capability.\"<kind>\".spec]); checked against the contract."}
+      },
+      "additionalProperties": false
+    }
+  }
+}
