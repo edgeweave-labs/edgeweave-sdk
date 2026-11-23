@@ -1,0 +1,86 @@
+/* rt_core：app 執行器的可攜核心（Lua 5.4 沙箱＋ weave 模組）。
+ *
+ * 核心不碰任何平台：沒有檔案系統、stdin／stdout、poll、時間函式、記憶體配置器、ESP-IDF。這些都由呼叫的平台經 rt_platform 提供：
+ *   Linux（runtime/rt_linux.c）  Hub 上跑 app：stdin／stdout 的行式訊息，也就是現在的 weave-rt。
+ *   ESP-IDF（firmware/idf/common/ew_runtime）  裝置上跑 app：heap 配在 PSRAM、指令數上限。
+ * 所有狀態都在 rt 結構裡（沒有檔案層級的可變變數），同一個行程可以同時有多個實例。
+ *
+ * 訊息格式（和 Hub 的溝通；CBOR map）：Hub→app：init、data、reply、lost、found、advance、quit；
+ * app→Hub：call、subscribe、log、error、store_set。細節見 runtime/lua/weave.lua。
+ * 沙箱：不開 io、os、package、debug、utf8；移除 dofile／loadfile／load／collectgarbage，print 改成 weave.log；
+ * require 是沙箱自己的版本：weave 之外，點分名稱對應 app 目錄裡的 <a/b>.lua，檔案由平台的 load 提供。
+ * 每一輪事件處理有三種上限（任一為 0＝不限）：CPU 時間、指令數、整個 state 的記憶體；超過就丟錯結束這一輪，runtime 繼續活著。
+ */
+#ifndef EW_RT_CORE_H
+#define EW_RT_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct rt rt;
+
+/* platform.load 的回傳值 */
+enum {
+    RT_LOAD_OK = 0,
+    RT_LOAD_NOT_FOUND = 1, /* 找不到這個檔案 */
+    RT_LOAD_OUTSIDE = 2,   /* 解析後在 app 目錄之外 */
+    RT_LOAD_NOT_FILE = 3,  /* 不是一般檔案 */
+    RT_LOAD_TOO_LONG = 4,  /* 路徑太長 */
+    RT_LOAD_FAIL = 5,      /* 其他失敗，原因（繁體中文）放進 *why */
+};
+
+typedef struct {
+    void *ctx;
+    /* 現在的單調時間（秒）。只用來量「這一輪用了多久」與（非虛擬時鐘時）回給 app 的 weave.now()。可為 NULL（時間上限與真實時鐘就不能用）。 */
+    double (*now)(void *ctx);
+    /* 送一則 app→Hub 的訊息（CBOR）。buffer 只在呼叫期間有效。 */
+    int (*send)(void *ctx, const uint8_t *cbor, size_t n);
+    /* 讀 app 目錄裡的檔案（relpath 例如 "main.lua"、"ui/keys.lua"）。成功回 RT_LOAD_OK，*buf／*len 是內容（核心用完呼叫 unload）。 */
+    int (*load)(void *ctx, const char *relpath, const char **buf, size_t *len, const char **why);
+    void (*unload)(void *ctx, const char *buf);
+    /* 底層配置器（realloc 語意：ptr 為 NULL＝配置；n 為 0＝釋放，回 NULL）。裝置版配在 PSRAM。 */
+    void *(*raw_alloc)(void *ctx, void *ptr, size_t n);
+} rt_platform;
+
+typedef struct {
+    size_t mem_limit;       /* Lua state 的記憶體上限（位元組） */
+    uint64_t instr_limit;   /* 每一輪事件處理的指令數上限（計數 hook 每 1000 條指令檢查一次，所以有 1000 條以內的誤差） */
+    double time_limit_s;    /* 每一輪事件處理的時間上限（秒），要有 platform.now */
+} rt_limits;
+
+typedef struct {
+    size_t mem_used;           /* 現在 Lua 用掉的位元組 */
+    size_t mem_peak;           /* 歷來最高 */
+    uint64_t instr_last_turn;  /* 上一輪事件處理用掉的指令數（1000 條為單位的估計） */
+    uint64_t instr_max_turn;   /* 歷來最大的一輪 */
+    unsigned limit_hits;       /* 被上限或 rt_request_abort 中止的輪數 */
+} rt_stats;
+
+/* 建立一個實例；配不到記憶體回 NULL。內建 Lua 檔載入失敗時仍回實例，但 rt_init_error 非 NULL（呼叫端應該丟掉它）。
+ * virtual_clock：時間只在 Hub 送 advance 時前進（測試用，不等真的時間）。 */
+rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock);
+const char *rt_init_error(const rt *r);
+
+/* 處理一則 Hub→app 訊息（CBOR）。解不開回 -1（已經送出一則 error 給 Hub）。 */
+int rt_deliver(rt *r, const uint8_t *cbor, size_t n);
+/* 處理到期的睡眠。 */
+void rt_tick(rt *r);
+/* 下一個睡眠到期還要多久（毫秒）；沒有睡眠或虛擬時鐘回 -1。 */
+int rt_timeout_ms(rt *r);
+/* app 呼叫了 quit。 */
+int rt_quit_requested(const rt *r);
+/* 任何 task 都可以呼叫：下一次計數 hook 起就丟錯結束這一輪（HOME 鍵用）。 */
+void rt_request_abort(rt *r);
+/* 送一則 error 給 Hub（where：哪裡出的事）。 */
+void rt_emit_error(rt *r, const char *where, const char *msg);
+void rt_stats_get(const rt *r, rt_stats *out);
+void rt_free(rt *r);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

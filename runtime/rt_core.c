@@ -1,0 +1,555 @@
+/* rt_core：app 執行器的可攜核心。介面與規矩見 rt_core.h。
+ *
+ * 這個檔案不 include 任何平台標頭、不用 malloc／free／檔案／時間函式：全部經 rt_platform。
+ * 所有狀態在 rt 結構裡；沒有檔案層級的可變變數。
+ */
+#include <lauxlib.h>
+#include <lua.h>
+#include <lualib.h>
+#include <string.h>
+
+#include "rt_core.h"
+#include "wcbor.h"
+
+/* 編進來的內建 Lua 檔（runtime/lua 底下的 .lua，由 runtime/embed.py 產生；一份來源，Hub 與裝置共用） */
+extern const char rt_weave_src[];
+extern const size_t rt_weave_len;
+extern const char rt_layout_src[];
+extern const size_t rt_layout_len;
+extern const char rt_layout_panels_src[];
+extern const size_t rt_layout_panels_len;
+extern const char rt_layout_photo_half_src[];
+extern const size_t rt_layout_photo_half_len;
+extern const char rt_forecast_src[];
+extern const size_t rt_forecast_len;
+
+#define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
+#define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
+#define REL_MAX 256
+
+struct rt {
+    rt_platform p;
+    rt_limits lim;
+    lua_State *L;
+    int virtual_clock;
+    double vnow;
+    int quit;
+    volatile int abort_req;
+    double turn_start;
+    uint64_t instr;          /* 這一輪已用的指令數 */
+    int turn_hit;            /* 這一輪是否被上限中止過 */
+    size_t mem_used, mem_peak, mem_slack;
+    uint64_t instr_last_turn, instr_max_turn;
+    unsigned limit_hits;
+    const char *init_error;
+    char init_error_buf[160];
+};
+
+static rt *rt_of(lua_State *L)
+{
+    void *ud = NULL;
+    lua_getallocf(L, &ud);
+    return (rt *)ud;
+}
+
+static double now_s(const rt *r)
+{
+    return r->p.now != NULL ? r->p.now(r->p.ctx) : 0.0;
+}
+
+/* ---- 記憶體 -------------------------------------------------------------------- */
+
+static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+    rt *r = (rt *)ud;
+    void *np;
+    if (nsize == 0) {
+        if (ptr != NULL) {
+            r->mem_used -= osize;
+            r->p.raw_alloc(r->p.ctx, ptr, 0);
+        }
+        return NULL;
+    }
+    if (ptr == NULL) {
+        osize = 0;
+    }
+    if (nsize > osize && r->lim.mem_limit != 0 && r->mem_used + (nsize - osize) > r->lim.mem_limit + r->mem_slack) {
+        r->turn_hit = 1;
+        return NULL;
+    }
+    np = r->p.raw_alloc(r->p.ctx, ptr, nsize);
+    if (np == NULL) {
+        r->turn_hit = nsize > osize ? 1 : r->turn_hit;
+        return nsize <= osize ? ptr : NULL;      /* 縮小失敗：保留原區塊（Lua 要求縮小不能失敗） */
+    }
+    r->mem_used = r->mem_used - osize + nsize;
+    if (r->mem_used > r->mem_peak) {
+        r->mem_peak = r->mem_used;
+    }
+    return np;
+}
+
+/* ---- 上限 hook ------------------------------------------------------------------ */
+
+static void limit_hook(lua_State *L, lua_Debug *ar)
+{
+    rt *r = rt_of(L);
+    (void)ar;
+    r->instr += HOOK_STEP;
+    if (r->abort_req) {
+        r->turn_hit = 1;
+        luaL_error(L, "app 被系統中止（回到首頁）");
+    }
+    if (r->lim.instr_limit != 0 && r->instr > r->lim.instr_limit) {
+        r->turn_hit = 1;
+        luaL_error(L, "app 這一輪執行的指令太多（超過 %I 條上限，無窮迴圈？）", (lua_Integer)r->lim.instr_limit);
+    }
+    if (r->lim.time_limit_s > 0.0 && r->p.now != NULL && now_s(r) - r->turn_start > r->lim.time_limit_s) {
+        r->turn_hit = 1;
+        luaL_error(L, "app 執行太久沒有讓出（超過 CPU 時間上限，無窮迴圈？）");
+    }
+}
+
+/* ---- P 原語（weave.lua 用） ------------------------------------------------------ */
+
+static int p_send(lua_State *L)
+{
+    rt *r = rt_of(L);
+    wbuf b = {NULL, 0, 0};
+    const char *err;
+    luaL_checktype(L, 1, LUA_TTABLE);
+    /* 記憶體超過上限的錯誤，Lua 的訊息只有 "not enough memory"：補上是哪個上限，讓人看得懂 */
+    lua_getfield(L, 1, "op");
+    if (lua_isstring(L, -1) && strcmp(lua_tostring(L, -1), "error") == 0) {
+        lua_getfield(L, 1, "msg");
+        if (lua_isstring(L, -1) && strstr(lua_tostring(L, -1), "not enough memory") != NULL) {
+            lua_pushfstring(L, "%s（記憶體超過上限，這個 app 最多 %I 位元組）", lua_tostring(L, -1), (lua_Integer)r->lim.mem_limit);
+            lua_setfield(L, 1, "msg");
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    err = wcbor_encode(L, 1, &b);
+    if (err == NULL) {
+        wbuf_free(&b);
+        return luaL_error(L, "記憶體不足");
+    }
+    if (*err != '\0') {
+        wbuf_free(&b);
+        return luaL_error(L, "不能送出：%s", err);
+    }
+    r->p.send(r->p.ctx, b.p, b.n);
+    wbuf_free(&b);
+    return 0;
+}
+
+static int p_now(lua_State *L)
+{
+    rt *r = rt_of(L);
+    lua_pushnumber(L, r->virtual_clock ? r->vnow : now_s(r));
+    return 1;
+}
+
+/* P.set_now(t)：只有虛擬時鐘有效；時間只能往前 */
+static int p_set_now(lua_State *L)
+{
+    rt *r = rt_of(L);
+    double t = luaL_checknumber(L, 1);
+    if (!r->virtual_clock) {
+        return luaL_error(L, "不是 --virtual-clock 模式，不能撥時鐘");
+    }
+    if (t < r->vnow) {
+        return luaL_error(L, "時鐘不能倒退");
+    }
+    r->vnow = t;
+    return 0;
+}
+
+static int p_is_virtual(lua_State *L)
+{
+    lua_pushboolean(L, rt_of(L)->virtual_clock);
+    return 1;
+}
+
+static int p_quit(lua_State *L)
+{
+    rt_of(L)->quit = 1;
+    return 0;
+}
+
+/* P.app()：把 main.lua 編譯成函式（只收文字，不收 bytecode） */
+static int p_app(lua_State *L)
+{
+    rt *r = rt_of(L);
+    const char *buf = NULL, *why = NULL;
+    size_t n = 0;
+    int rc;
+    if (r->p.load(r->p.ctx, "main.lua", &buf, &n, &why) != RT_LOAD_OK) {
+        lua_pushnil(L);
+        lua_pushstring(L, why != NULL ? why : "讀不到 main.lua");
+        return 2;
+    }
+    rc = luaL_loadbufferx(L, buf, n, "=main.lua", "t");
+    r->p.unload(r->p.ctx, buf);
+    if (rc != LUA_OK) {
+        lua_pushnil(L);
+        lua_insert(L, -2);
+        return 2;
+    }
+    return 1;
+}
+
+/* 模組名稱只收「用點分隔的英數字、底線、減號」：點對應目錄分隔，所以空段（.. 或頭尾的點）、斜線、冒號都不合法 */
+static int module_name_ok(const char *name)
+{
+    const char *p;
+    int seg = 0;
+    if (*name == '\0') {
+        return 0;
+    }
+    for (p = name; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '.') {
+            if (seg == 0) {
+                return 0;
+            }
+            seg = 0;
+        } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            ++seg;
+        } else {
+            return 0;
+        }
+    }
+    return seg > 0;
+}
+
+/* require：weave 回內建模組；其餘依 app 目錄找 <a/b>.lua（名稱 a.b），每個 app（每個實例）只載入一次並快取。
+ * 模組用和 main.lua 同一個沙箱環境（同一份全域表）。檔案由平台的 load 提供（平台負責「一定要在 app 目錄裡面」）。
+ * 模組載入時不能等待（weave.sleep、呼叫能力方法會暫停協程）：請把這類事放進函式，載入後再由 main.lua 呼叫。 */
+static int sandbox_require(lua_State *L)
+{
+    rt *r = rt_of(L);
+    const char *name = luaL_checkstring(L, 1);
+    char rel[REL_MAX];
+    size_t i, n = 0;
+    const char *why = NULL, *buf = NULL;
+    int rc, st;
+
+    if (strcmp(name, "weave") == 0) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+        return 1;
+    }
+    if (!module_name_ok(name) || strlen(name) + 5 >= sizeof rel) {
+        return luaL_error(L, "不合法的模組名稱 %s（只能用英數字、底線、減號，以點分隔目錄）", name);
+    }
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.modules");
+    lua_getfield(L, -1, name);
+    if (!lua_isnil(L, -1)) {
+        if (lua_islightuserdata(L, -1)) {
+            return luaL_error(L, "模組 %s 循環 require", name);
+        }
+        return 1;
+    }
+    lua_pop(L, 1);
+
+    for (i = 0; name[i] != '\0'; ++i) {
+        rel[i] = name[i] == '.' ? '/' : name[i];
+    }
+    memcpy(rel + i, ".lua", 5);
+    st = r->p.load(r->p.ctx, rel, &buf, &n, &why);
+    if (st == RT_LOAD_NOT_FOUND) {
+        return luaL_error(L, "找不到模組 %s（%s）", name, rel);
+    }
+    if (st == RT_LOAD_OUTSIDE) {
+        return luaL_error(L, "模組 %s 在 app 目錄之外，不能載入", name);
+    }
+    if (st == RT_LOAD_NOT_FILE) {
+        return luaL_error(L, "模組 %s 不是一般檔案", name);
+    }
+    if (st == RT_LOAD_TOO_LONG) {
+        return luaL_error(L, "模組路徑太長：%s", name);
+    }
+    if (st != RT_LOAD_OK) {
+        return luaL_error(L, "模組 %s %s", name, why != NULL ? why : "讀取失敗");
+    }
+    lua_pushfstring(L, "=%s", rel);
+    rc = luaL_loadbufferx(L, buf, n, lua_tostring(L, -1), "t");
+    r->p.unload(r->p.ctx, buf);
+    lua_remove(L, -2);                                   /* 拿掉 chunk 名稱，函式（或錯誤訊息）在頂端 */
+    if (rc != LUA_OK) {
+        return lua_error(L);
+    }
+    lua_pushlightuserdata(L, (void *)r);                 /* 載入中的標記，偵測循環 require */
+    lua_setfield(L, -3, name);
+    lua_pushstring(L, name);
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pushnil(L);                                  /* 失敗就清掉載入中標記，之後還能重試 */
+        lua_setfield(L, -3, name);
+        return lua_error(L);
+    }
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushboolean(L, 1);
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -3, name);
+    return 1;
+}
+
+static void open_sandbox_libs(lua_State *L)
+{
+    static const luaL_Reg libs[] = {
+        {"_G", luaopen_base}, {LUA_TABLIBNAME, luaopen_table}, {LUA_STRLIBNAME, luaopen_string},
+        {LUA_MATHLIBNAME, luaopen_math}, {LUA_COLIBNAME, luaopen_coroutine}, {NULL, NULL},
+    };
+    static const char *const removed[] = {"dofile", "loadfile", "load", "loadstring", "collectgarbage", "print", NULL};
+    const luaL_Reg *l;
+    int i;
+    for (l = libs; l->func; ++l) {
+        luaL_requiref(L, l->name, l->func, 1);
+        lua_pop(L, 1);
+    }
+    for (i = 0; removed[i] != NULL; ++i) {
+        lua_pushnil(L);
+        lua_setglobal(L, removed[i]);
+    }
+    lua_pushcfunction(L, sandbox_require);
+    lua_setglobal(L, "require");
+}
+
+/* 載入內建的 Lua 檔並呼叫，回傳值留在堆疊上 */
+static int run_embedded(lua_State *L, const char *src, size_t len, const char *name, int nargs)
+{
+    int base = lua_gettop(L) - nargs;
+    if (luaL_loadbufferx(L, src, len, name, "t") != LUA_OK) {
+        return 0;
+    }
+    lua_insert(L, base + 1);
+    return lua_pcall(L, nargs, 1, 0) == LUA_OK;
+}
+
+static void set_init_error(rt *r, const char *what, const char *msg)
+{
+    size_t i = 0, j;
+    const char *tail = " 載入失敗：";
+    for (j = 0; what[j] != '\0' && i < sizeof r->init_error_buf - 1; ++j) {
+        r->init_error_buf[i++] = what[j];
+    }
+    for (j = 0; tail[j] != '\0' && i < sizeof r->init_error_buf - 1; ++j) {
+        r->init_error_buf[i++] = tail[j];
+    }
+    for (j = 0; msg != NULL && msg[j] != '\0' && i < sizeof r->init_error_buf - 1; ++j) {
+        r->init_error_buf[i++] = msg[j];
+    }
+    r->init_error_buf[i] = '\0';
+    r->init_error = r->init_error_buf;
+}
+
+rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
+{
+    rt *r = (rt *)p->raw_alloc(p->ctx, NULL, sizeof *r);
+    lua_State *L;
+    if (r == NULL) {
+        return NULL;
+    }
+    memset(r, 0, sizeof *r);
+    r->p = *p;
+    if (lim != NULL) {
+        r->lim = *lim;
+    }
+    r->virtual_clock = virtual_clock != 0;
+    L = lua_newstate(limited_alloc, r);
+    if (L == NULL) {
+        p->raw_alloc(p->ctx, r, 0);
+        return NULL;
+    }
+    r->L = L;
+    open_sandbox_libs(L);
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, "weave.modules");
+
+    lua_createtable(L, 0, 6);
+    lua_pushcfunction(L, p_set_now);
+    lua_setfield(L, -2, "set_now");
+    lua_pushcfunction(L, p_is_virtual);
+    lua_setfield(L, -2, "is_virtual");
+    lua_pushcfunction(L, p_send);
+    lua_setfield(L, -2, "send");
+    lua_pushcfunction(L, p_now);
+    lua_setfield(L, -2, "now");
+    lua_pushcfunction(L, p_app);
+    lua_setfield(L, -2, "app");
+    lua_pushcfunction(L, p_quit);
+    lua_setfield(L, -2, "quit");
+    if (!run_embedded(L, rt_weave_src, rt_weave_len, "=weave", 1)) {
+        set_init_error(r, "weave.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_layout_src, rt_layout_len, "=layout", 1)) {
+        set_init_error(r, "layout.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_layout_panels_src, rt_layout_panels_len, "=layout_panels", 1)) {
+        set_init_error(r, "layout_panels.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_layout_photo_half_src, rt_layout_photo_half_len, "=layout_photo_half", 1)) {
+        set_init_error(r, "layout_photo_half.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_forecast_src, rt_forecast_len, "=forecast", 1)) {
+        set_init_error(r, "forecast.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pop(L, 1);
+    lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
+    return r;
+}
+
+const char *rt_init_error(const rt *r)
+{
+    return r->init_error;
+}
+
+void rt_free(rt *r)
+{
+    rt_platform p;
+    if (r == NULL) {
+        return;
+    }
+    p = r->p;
+    lua_close(r->L);
+    p.raw_alloc(p.ctx, r, 0);
+}
+
+/* ---- 事件處理 ------------------------------------------------------------------- */
+
+void rt_emit_error(rt *r, const char *where, const char *msg)
+{
+    lua_State *L = r->L;
+    wbuf b = {NULL, 0, 0};
+    lua_createtable(L, 0, 3);
+    lua_pushstring(L, "error");
+    lua_setfield(L, -2, "op");
+    lua_pushstring(L, where);
+    lua_setfield(L, -2, "where");
+    lua_pushstring(L, msg);
+    lua_setfield(L, -2, "msg");
+    if (wcbor_encode(L, -1, &b) != NULL) {
+        r->p.send(r->p.ctx, b.p, b.n);
+    }
+    wbuf_free(&b);
+    lua_pop(L, 1);
+}
+
+/* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。記憶體超過上限時暫時多給一點空間讓訊息配得出來，並補上是哪個上限。 */
+static void emit_failure(rt *r)
+{
+    lua_State *L = r->L;
+    const char *msg = lua_tostring(L, -1);
+    r->mem_slack = OOM_SLACK;
+    if (msg != NULL && strstr(msg, "not enough memory") != NULL) {
+        lua_pushfstring(L, "%s（記憶體超過上限，這個 app 最多 %I 位元組）", msg, (lua_Integer)r->lim.mem_limit);
+        msg = lua_tostring(L, -1);
+    }
+    rt_emit_error(r, "runtime", msg != NULL ? msg : "未知的錯誤");
+    r->mem_slack = 0;
+}
+
+/* 呼叫 weave.<fn>(arg？)；回傳 pcall 狀態，錯誤訊息或結果留在堆疊頂。這一輪的上限從這裡重新計。 */
+static int call_weave(rt *r, const char *fn, int has_arg)
+{
+    lua_State *L = r->L;
+    int argidx = has_arg ? lua_gettop(L) : 0, st;
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    lua_getfield(L, -1, fn);
+    lua_remove(L, -2);                       /* module 拿掉，函式在頂端 */
+    if (has_arg) {
+        lua_pushvalue(L, argidx);
+    }
+    r->turn_start = now_s(r);
+    r->instr = 0;
+    r->turn_hit = 0;
+    r->mem_slack = 0;
+    st = lua_pcall(L, has_arg ? 1 : 0, 1, 0);
+    r->instr_last_turn = r->instr;
+    if (r->instr > r->instr_max_turn) {
+        r->instr_max_turn = r->instr;
+    }
+    if (r->turn_hit) {
+        ++r->limit_hits;
+    }
+    r->abort_req = 0;
+    return st;
+}
+
+int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
+{
+    lua_State *L = r->L;
+    const char *err;
+    size_t used;
+    int top = lua_gettop(L);
+    err = wcbor_decode(L, cbor, n, &used);
+    if (err != NULL) {
+        rt_emit_error(r, "runtime", err);
+        lua_settop(L, top);
+        return -1;
+    }
+    if (call_weave(r, "_on_message", 1) != LUA_OK) {
+        emit_failure(r);
+    }
+    lua_settop(L, top);
+    return 0;
+}
+
+void rt_tick(rt *r)
+{
+    lua_State *L = r->L;
+    int top = lua_gettop(L);
+    if (call_weave(r, "_tick", 0) != LUA_OK) {
+        emit_failure(r);
+    }
+    lua_settop(L, top);
+}
+
+int rt_timeout_ms(rt *r)
+{
+    lua_State *L = r->L;
+    int top = lua_gettop(L), ms = -1;
+    if (r->virtual_clock) {
+        return -1;                 /* 虛擬時鐘：只在 advance 時才有睡眠到期 */
+    }
+    if (call_weave(r, "_timeout", 0) == LUA_OK && lua_isnumber(L, -1)) {
+        double d = lua_tonumber(L, -1) * 1000.0;
+        ms = d > 3600000.0 ? 3600000 : (int)(d + 0.999);
+    }
+    lua_settop(L, top);
+    return ms;
+}
+
+int rt_quit_requested(const rt *r)
+{
+    return r->quit;
+}
+
+void rt_request_abort(rt *r)
+{
+    r->abort_req = 1;
+}
+
+void rt_stats_get(const rt *r, rt_stats *out)
+{
+    out->mem_used = r->mem_used;
+    out->mem_peak = r->mem_peak;
+    out->instr_last_turn = r->instr_last_turn;
+    out->instr_max_turn = r->instr_max_turn;
+    out->limit_hits = r->limit_hits;
+}
