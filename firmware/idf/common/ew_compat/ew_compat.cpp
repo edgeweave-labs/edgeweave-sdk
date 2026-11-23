@@ -67,6 +67,7 @@ void ew_compat_init() {
   ota::PushUpdate::report_boot();
 }
 
+bool ew_compat_ota_active() { return g_push.active(); }
 void ew_compat_attach(node_platform *plat) {
   plat->ota_begin = ota_begin;
   plat->ota_write = ota_write;

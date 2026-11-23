@@ -95,6 +95,15 @@ typedef struct {
     unsigned partial_n;               /* 這一次之後的連續局部次數（整頁＝0） */
 } node_present;
 
+/* ---- sys.clock.now 的結果（欄位語意同契約 sys.clock.now）；source 是字串常數："rtc"、"sntp"、"none" */
+typedef struct {
+    int64_t epoch;                    /* UTC 的 Unix 秒 */
+    int tz_offset_min;                /* 時區，東為正 */
+    int y, mo, d, h, mi, s;           /* 換成該時區的本地時間（mo 1–12、d 1–31） */
+    int wday;                         /* 0＝星期日 … 6＝星期六 */
+    const char *source;
+} node_clock;
+
 /* ---- 平台函式表 */
 typedef struct {
     void *ctx;
@@ -198,6 +207,9 @@ typedef struct {
     int (*scene_gate)(void *ctx, int origin);
     /* scene_stash：gate 回 STASH 時，把原始場景的 CBOR（show 的 args 裡 scene 的那一段，已通過驗證）交出；位元組只在呼叫期間有效，要自己複製。 */
     void (*scene_stash)(void *ctx, const uint8_t *cbor, size_t len);
+    /* sys.clock（可為 NULL＝這台沒有時鐘；宣告了 sys.clock 卻沒給，now 回 no_clock）：填 *out 並回 0。
+     * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
+    int (*clock_now)(void *ctx, node_clock *out);
 } node_platform;
 
 /* ---- 設定 */
