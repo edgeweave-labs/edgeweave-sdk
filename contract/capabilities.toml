@@ -683,7 +683,7 @@ permission = "control"
 #   message（一句白話）、reasons（逐項原因）、conflicts（[{node, cap, kind, label, used_by}]：這台的這個能力現在是誰在用，要帶 replace 才換）、
 #   needs_confirm（要再確認的權限類別）、check（上線前檢查的完整結果，同 check 方法）、deployment（上線後的狀態，同 status 的一項）。
 # deployment／status 的一項：
-#   app、summary、version、short、subject、deployed_at、state（running／applying／waiting_wake／faulted／stopped）、headline（一句白話）、
+#   app、summary、app_version（app.toml 的 version：給人看的版號，沒寫是 null）、version（commit）、short、subject、deployed_at、state（running／applying／waiting_wake／faulted／stopped）、headline（一句白話）、
 #   targets[{node、kind（sim／fw-host／device／unknown）、kind_label、real_device、board、state（running／applying／waiting_wake／offline／faulted／stopped）、
 #     online、sleepy、asleep、link（online／sleeping／overdue／lost／offline）、next_wake_at、wake_in_seconds、last_update、evidence}]、
 #   evidence{source、node、node_id、boot_id、sha256、sha256_verified、width、height、png、at、node_kind、real_device}：
@@ -762,6 +762,41 @@ permission = "control"
   summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment，外加還沒上線的小專案（available：repo 裡有、正式場沒跑，附最新可上線版本、沒有就是還沒 commit）。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
   args   = { app = "text?", readback = "bool?" }
   result = { deployments = "list<any>", available = "list<any>", now = "float", state_dir = "text" }
+
+# ---------------------------------------------------------------- 我的裝置（hub/devices.py）
+
+# 只有正式場 Hub（有狀態目錄）提供；呼叫方式同 hub.deploy：RPC 的 to 是 Hub 的 node_id、cap 固定寫 devices。
+# 工作台的「裝置」頁和 `weave device list|show|rename|remove|restore` 用同一組方法。
+# 改名只改「給人看的名字」（label）；裝置自己的 id（它宣告的名字）不變，因為綁定、排程、上線紀錄都用它。
+# 移除＝把這台裝置的紀錄（宣告、上次看到的時間、睡眠提示、穩定度紀錄）收進「已移除」區，保留 RETENTION_DAYS 天，期間可以 restore；
+# 過期就真的刪掉。現在在線上、或還是某個 app 的安裝目標、或有螢幕排程的裝置不能移除（ok＝false，code 說明原因）。
+# 會改變狀態的方法（rename、remove、restore）的回覆是 {ok、code?、message、reasons、device?}。
+# list 的一項 device：name（裝置自己的 id）、label（改過的名字，沒改過是 null）、board、kind（sim／fw-host／device／unknown）、
+#   added（kind 不是 unknown）、online、sleepy、asleep、link（online／sleeping／overdue／lost／offline）、last_seen_at、next_wake_at、
+#   battery{value、at}?（最近一次發布的電量）、firmware{version、at}?、caps[{id、kind}]、apps[{app、app_version、deployed_at、version（commit）、short、state}]（裝在它上面的 app）、removable、why_not（不能移除的原因清單）。
+
+[capability."hub.devices"]
+summary = "我的裝置：列出 Hub 知道的所有裝置、改名、移除（可復原一段時間）、復原。"
+permission = "control"
+  [capability."hub.devices".methods.list]
+  summary = "Hub 知道的所有裝置（含睡覺中、離線的）與最近移除、還能復原的裝置（removed：name、label、board、removed_at、restorable_until）。唯讀。"
+  args   = {}
+  result = { devices = "list<any>", removed = "list<any>", now = "float", retention_days = "int" }
+
+  [capability."hub.devices".methods.rename]
+  summary = "改一台裝置給人看的名字（1–40 字，不能和別台的名字或 id 重複）；name 留空或等於它自己的 id＝還原。"
+  args   = { node = "text", name = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
+
+  [capability."hub.devices".methods.remove]
+  summary = "移除一台現在不在線上、也不是任何 app 的安裝目標的裝置。紀錄收進已移除區，retention_days 天內可以 restore。"
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?", restorable_until = "float?" }
+
+  [capability."hub.devices".methods.restore]
+  summary = "把最近移除的裝置放回來（名字、改過的名字、上次看到的時間、穩定度紀錄都還在）。過期或不存在就 ok＝false。"
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 

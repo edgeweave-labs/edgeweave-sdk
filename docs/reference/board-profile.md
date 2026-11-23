@@ -1,0 +1,164 @@
+# Board profile (model) format
+
+A **model** describes one kind of board: its screen, buttons, sensors, pins and the capabilities it offers. One model is one TOML file,
+`<id>.toml`. The platform ships its models in `boards/`; yours live in the folder of the `boards_dir` setting
+(default `~/.local/share/edgeweave/boards/`, see [../configuration.md](../configuration.md)). In the UI and in the glossary this is a
+**model**; in code and in this document it is a **board profile**.
+
+Why TOML: it matches `app.toml` and `plugin.toml`, it allows comments (sources and open questions can sit right next to the value), and it
+is hard to get wrong by hand or by an AI (JSON has no comments, YAML indentation breaks).
+
+The machine-readable form is [`contract/board-profile.schema.json`](../../contract/board-profile.schema.json). `weave board validate <file>`,
+`weave board import` and the workbench's import all use it through `contract/boardprofile.py` (standard library only, no extra package), so
+what this page says and what is checked cannot drift: a test loads every shipped model through it.
+
+```
+bin/weave board validate my-board.toml     # exit code 0 = valid, 1 = problems (each one with the field path and a plain sentence)
+```
+
+## Fields
+
+Top level. A key the table does not list is an error (typo protection), except keys that start with `x_` (your own notes and tools; the
+platform ignores them).
+
+| field | type | required | meaning | used by |
+| --- | --- | --- | --- | --- |
+| `id` | text, `^[a-z0-9][a-z0-9._-]*$`, up to 64 | yes | The model id. It is also the file name (`<id>.toml`) and what `weave sim`, `weave device build` and the workbench call the model. | everything |
+| `name` | text, 1–80 | yes | Name shown to people. | workbench, `weave board list` |
+| `chip` | text, `^[a-z0-9_-]+$` | yes | Chip family: `esp32s3`, `esp32c6`, ... `host` marks a service node that runs on the computer (it is started with the simulated devices and used as a stand-in for capabilities), `none` a made-up simulated board. | pre-install simulation check, workbench field, firmware builds |
+| `flash_mb`, `psram_mb` | integer 0–4096 | no | Memory sizes in MB (0 when not applicable). | documentation, firmware notes |
+| `source` | text | no | Free text: where the data comes from (document, revision). The structured form is `[sources]` below; both may exist. | people |
+| `revision` | text | no | The hardware revision the data is about, for example `V1.2`. Data of different revisions is never mixed: look the revision up first, then use that revision's documents only. | people, the AI import (later) |
+| `homepage` | text, starts with `http://` or `https://` | no | Product or documentation page. | workbench |
+| `status` | `"draft"` or `"verified"` | no | See [Status](#status-todo-and-sources). | model library |
+| `todo` | list of text | no | Field paths nobody confirmed against the official document. | model library |
+| `sources` | table of tables | no | Field path -> where the value comes from. | model library |
+| `pins` | table of tables | no | Pins and on-board parts grouped by what they belong to (`[pins.epd]`, `[pins.i2c]`, ...). Values are GPIO numbers (integers; `-1` = not connected), or text for things that are not a plain GPIO (`"TCA9555 P0.3"`); one more level of table is allowed (`[pins.i2c.addr]`). | firmware generation and the tests that compare the firmware headers with this file |
+| `i2c_scan` | array of tables | no | `[[i2c_scan]]` with `name`, `sda`, `scl`: I2C pin pairs the firmware scans at boot. | `firmware/tools/gen_board.py` |
+| `capability` | array of tables | yes, at least one | What the board can do. | simulated devices, deploy checks, workbench |
+
+### `[[capability]]`
+
+| field | type | required | meaning |
+| --- | --- | --- | --- |
+| `id` | text, `^[A-Za-z0-9][A-Za-z0-9_.-]*$` | yes | Unique inside the board. Apps ask for a capability by kind, never by this id. |
+| `kind` | text such as `display.scene` | yes | A capability kind of the contract ([`contract/capabilities.toml`](../../contract/capabilities.toml)) or of a loaded plugin. An unknown kind is an error. |
+| `spec` | table | depends on the kind | The kind's own fields, written as `[capability.spec]` under the capability. Checked against the contract: an unknown field or a value of the wrong type is an error. For `display.scene` and `input.touch` every non-optional field of the contract is required, because the board file is the only place that says how big the screen is. Other kinds may leave fields out (the simulated device fills in its own defaults). |
+
+Example of a screen:
+
+```toml
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 800
+  height = 480
+  palette = ["white", "black", "red", "yellow", "green", "blue"]
+  font_tiers = ["small", "medium", "large"]
+  max_elements = 40
+  max_mask_bytes = 48000
+  refresh = "slow"            # slow = full-page refresh (e-paper), fast = LCD
+  sleepy = false
+```
+
+## Status, todo and sources
+
+These three fields are optional, and they are how a model says how far it can be trusted.
+
+- **`status`** is `"draft"` or `"verified"`.
+  - *draft*: nobody has tried the model on a physical device, or something is still unconfirmed. It works on simulated devices.
+  - *verified*: tried on a physical device and nothing is left in `todo`.
+  - Rule: **`verified` needs a valid file and an empty (or missing) `todo`.** `weave board validate` reports `status` with a `verified`
+    model that still has `todo` entries as an error; `weave board verify <id>` refuses to set it.
+  - A file without `status`: the platform's own models and those of plugins count as *verified* (they are maintained together with the code
+    and the tests that compare them with the firmware); a model anywhere else (your folder) counts as a *draft*. An explicit `status` always wins.
+  - An **import is always saved as a draft** and the line `status = "draft"` is written into the file, even when the imported file says
+    `verified`. Only `weave board import --trust-status` keeps `verified`, and only for a file that is valid and has no `todo`.
+- **`todo`** lists the fields that are not confirmed: `todo = ["pins.epd.busy", "capability[0].spec.refresh"]`. Paths use dots for tables and
+  `[n]` for array entries. A field that is missing because nobody could find it is listed too (a field is never guessed). The model library
+  shows them as *to confirm*; they do not block use on simulated devices.
+- **`[sources]`** says where each value comes from, one table per field path:
+
+  ```toml
+  [sources."pins.epd.busy"]
+  doc = "https://files.example.com/board_v1_2_schematic.pdf"
+  where = "page 7, net SCREEN_BUSY#"
+  confidence = "official"
+  ```
+
+  | key | meaning |
+  | --- | --- |
+  | `doc` (required) | A URL, or a file name with its version. |
+  | `where` | Page, section, or file and line inside the document. |
+  | `confidence` | `official` (stated in the maker's own document), `tested` (measured on the real board), `inferred` (worked out from other facts), `unknown` (nobody checked). |
+
+  The shipped models still describe their sources in comments (`# [SCH ...]`); converting them to `[sources]` is optional and the files stay
+  valid without it.
+
+## Minimal example
+
+```toml
+id   = "my-oled"
+name = "My OLED board"
+chip = "none"
+
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 128
+  height = 64
+  palette = ["white", "black"]
+  font_tiers = ["small", "medium", "large"]
+  max_elements = 20
+  max_mask_bytes = 1024
+  refresh = "fast"
+  sleepy = false
+```
+
+## Draft example (what an import or an AI helper writes when it could not confirm everything)
+
+```toml
+id       = "acme-epaper-2in9"
+name     = "ACME ePaper 2.9"
+chip     = "esp32s3"
+revision = "V1.1"
+homepage = "https://example.com/acme-epaper-2in9"
+status   = "draft"
+todo     = ["pins.epd.busy", "capability[0].spec.max_mask_bytes"]
+
+[sources."capability[0].spec.width"]
+doc = "ACME-EPAPER-2IN9-datasheet-v1.1.pdf"
+where = "page 3, table 'Display'"
+confidence = "official"
+
+[pins.epd]
+mosi = 11
+sclk = 12
+cs   = 10
+dc   = 9
+rst  = 8
+# busy: the schematic and the vendor example disagree; waiting for a measurement
+
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 296
+  height = 128
+  palette = ["white", "black"]
+  font_tiers = ["small", "medium", "large"]
+  max_elements = 30
+  max_mask_bytes = 4736
+  refresh = "slow"
+  sleepy = false
+```
+
+## Rules the schema cannot say (checked in code, `contract/boardprofile.py`)
+
+1. Capability ids are unique inside the file.
+2. Every capability `kind` exists in the contract (including loaded plugins), and `spec` fields are known to the kind and have the right type.
+3. `display.scene` and `input.touch` carry every required spec field.
+4. `status = "verified"` goes with an empty `todo`.
+5. No entry appears twice in `todo`.
