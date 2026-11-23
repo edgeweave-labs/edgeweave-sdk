@@ -881,3 +881,6 @@ function L.today_capacity(spec, o)
   local _, info = L.today(spec, { render = o.render, date = "00", weekday = "00", items = items, reminder = o.reminder == false and nil or "REMINDER" })
   return info.shown
 end
+
+-- 給 layout_photo_half.lua（半照片＋資訊的版面）共用的畫家與照片區；app 不要直接用。
+I.panels = { new_painter = new_painter, draw_photo = draw_photo }
