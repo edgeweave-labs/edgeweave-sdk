@@ -62,6 +62,8 @@
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
 #   - 2026-11-23 加選用的 display.scene.spec.partial_clean（bool?，省略或 false＝照舊）：局部刷新會留殘色（偏藍）的面板，局部之後的下一次醒來就算沒變也整頁一次。
 #   - 「沒變就不刷新」不需要契約：節點核心在一輪結束時拿新畫面和存的舊畫面比，完全一樣就不刷面板，所有電子紙節點都適用。
+# 相框的網路照片來源（2026-11-23）：
+#   - photo.library.next 加選用的 source、query（text?）與結果的選用欄位 source、credit、note（text?）：省略 source＝local，行為照舊，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -329,9 +331,11 @@ permission = "read"
   [capability."photo.library".methods.next]
   summary = """width、height 是要畫的尺寸（通常是螢幕的寬高）；palette 是螢幕的 spec.palette（索引就是它的順序）；panel_rgb 是 spec.panel_rgb（沒有就用理想色）；\
 fit＝cover（填滿、裁掉多的邊，預設）或 contain（整張放進去、空白用白色）；dither＝fs（Floyd–Steinberg，預設）或 none。\
-資料夾沒有圖、全部打不開時 ok＝false，error 以 no_photos／bad_photos／bad_args 開頭；打不開的檔案會自動跳過。成功時 w、h 就是 width、height，bpp 是放得下 palette 的最小值（1、2、4）。"""
-  args   = { width = "int", height = "int", palette = "list<Color>", panel_rgb = "map<text>?", fit = "text?", dither = "text?" }
-  result = { ok = "bool", error = "text?", name = "text?", total = "int?", w = "int?", h = "int?", bpp = "int?", bits = "bytes?" }
+資料夾沒有圖、全部打不開時 ok＝false，error 以 no_photos／bad_photos／bad_args 開頭；打不開的檔案會自動跳過。成功時 w、h 就是 width、height，bpp 是放得下 palette 的最小值（1、2、4）。\
+source 選來源：local（預設，本機資料夾）或 web（網路，主機那一側設定提供者，預設 Wikimedia Commons；不存成相簿，只暫存目前與預先抓好的下一張）；query 是 web 的搜尋關鍵字（例如 sea、mountain、snow），空字串＝精選風景。\
+web 斷網、API 錯誤或沒有可用的照片時自動退回本機資料夾：結果的 source 是實際用的來源（local｜web），note 寫退回的原因；credit 是 web 照片的「作者｜授權｜來源頁網址」（本機照片沒有），app 寫進 log，不畫在畫面上。"""
+  args   = { width = "int", height = "int", palette = "list<Color>", panel_rgb = "map<text>?", fit = "text?", dither = "text?", source = "text?", query = "text?" }
+  result = { ok = "bool", error = "text?", name = "text?", total = "int?", w = "int?", h = "int?", bpp = "int?", bits = "bytes?", source = "text?", credit = "text?", note = "text?" }
 
 [capability."ai.llm"]
 summary = "host 的 LLM（經 LiteLLM）。裝置和 app 都不直接連 LLM。（P1 沒有提供者）"
