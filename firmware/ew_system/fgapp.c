@@ -108,6 +108,10 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
     ++s->failures;
     ew_logf(s, "app %s stopped: %s", def != NULL ? def->id : "?", line);
     ew_fg_stop(s);
+    if (s->pass_active) {                    /* 首頁之前的快照更新（pass）出錯：只記 log，不打擾畫面，接著跑下一個 */
+        ew_fg_go_home(s, NULL);
+        return;
+    }
     snprintf(s->notice, sizeof(s->notice), "%s", notice);
     if (was_home) {
         if (ew_show_text(s, "主畫面停下來了", line) != 0) {
@@ -118,12 +122,102 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
     ew_fg_go_home(s, notice);
 }
 
+/* 首頁之前的小工具快照更新（widget pass）：宣告了 [widget] pass 的系統 app 安靜地跑一下（只發布快照、不畫整頁，app 從 weave.settings.pass 看得出來），
+ * 一個接一個，最後才開首頁。至少隔 EW_PASS_MIN_MS 才再跑一輪（左鍵連按不會每次都重跑）。每個 app 只有一輪事件的時間：還沒結束就停掉它、換下一個。 */
+#define EW_PASS_MIN_MS 20000u
+
+static int pass_due(const ew_system *s)
+{
+    unsigned i;
+    int any = 0;
+    for (i = 0; i < ew_sysapps_count; ++i) {
+        any = any || ew_sysapps[i].widget_pass;
+    }
+    if (!any) {
+        return 0;
+    }
+    return !s->pass_ever || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
+}
+
+int ew_fg_in_pass(const ew_system *s)
+{
+    return s->pass_active;
+}
+
+static void launch_ex(ew_system *s, const char *id, const char *notice, int pass);
+
 void ew_fg_go_home(ew_system *s, const char *notice)
 {
-    ew_fg_launch(s, home_id(s), notice);
+    if (!s->pass_active) {
+        if (!pass_due(s)) {
+            launch_ex(s, home_id(s), notice, 0);
+            return;
+        }
+        s->pass_active = 1;
+        s->pass_i = 0;
+        snprintf(s->pass_notice, sizeof(s->pass_notice), "%s", notice != NULL ? notice : "");
+    }
+    while (s->pass_i < ew_sysapps_count) {
+        const ew_app_def *d = &ew_sysapps[s->pass_i++];
+        if (d->widget_pass) {
+            launch_ex(s, d->id, NULL, 1);
+            return;
+        }
+    }
+    s->pass_active = 0;
+    s->last_pass_ms = s->p.now_ms(s->p.ctx);
+    s->pass_ever = 1;
+    ++s->passes;
+    {
+        char n[sizeof(s->pass_notice)];
+        snprintf(n, sizeof(n), "%s", s->pass_notice);
+        launch_ex(s, home_id(s), n[0] != '\0' ? n : NULL, 0);
+    }
 }
 
 void ew_fg_launch(ew_system *s, const char *id, const char *notice)
+{
+    if (strcmp(id, home_id(s)) == 0 && strcmp(id, "~remote") != 0) {
+        ew_fg_go_home(s, notice);               /* 回首頁一律經 go_home：首頁之前的快照更新 */
+        return;
+    }
+    launch_ex(s, id, notice, 0);
+}
+
+/* 待機：進待機頁（記下進去之前的前景）／回到進待機之前的前景 */
+void ew_fg_standby(ew_system *s, int on)
+{
+    if (on) {
+        if (s->standby || ew_fg_find("standby") == NULL) {
+            return;
+        }
+        s->standby_prev_kind = s->fg_kind;
+        snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
+        launch_ex(s, "standby", NULL, 0);
+        s->standby = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0;
+        return;
+    }
+    if (!s->standby) {
+        return;
+    }
+    s->standby = 0;
+    if (strcmp(s->standby_prev, "~remote") == 0 || s->standby_prev_kind == EW_FG_REMOTE) {
+        ew_fg_open_remote(s);
+    } else {
+        ew_fg_launch(s, s->standby_prev[0] != '\0' ? s->standby_prev : home_id(s), NULL);
+    }
+}
+
+/* 待機頁的時鐘：每 10 分鐘（light sleep 計時器醒來）重畫一次＝重開一次待機頁；node_core 的局部刷新只刷有變的那一塊 */
+void ew_fg_standby_refresh(ew_system *s)
+{
+    if (s->standby) {
+        launch_ex(s, "standby", NULL, 0);
+        s->standby = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0;
+    }
+}
+
+static void launch_ex(ew_system *s, const char *id, const char *notice, int pass)
 {
     const ew_app_def *def;
     char why[160], nbuf[sizeof(s->notice)];
@@ -133,8 +227,12 @@ void ew_fg_launch(ew_system *s, const char *id, const char *notice)
     size_t heap, len;
 
     if (strcmp(id, "~remote") == 0) {
+        s->standby = 0;
         ew_fg_open_remote(s);
         return;
+    }
+    if (strcmp(id, "standby") != 0) {
+        s->standby = 0;
     }
     def = ew_fg_find(id);
     ew_fg_stop(s);
@@ -183,6 +281,7 @@ void ew_fg_launch(ew_system *s, const char *id, const char *notice)
     ew_unlock(s);
     s->fg_kind = EW_FG_APP;
     s->launched_ms = s->p.now_ms(s->p.ctx);
+    s->launch_pass = pass;
     len = ew_apphost_init_msg(s, def, notice);
     if (len == 0) {
         fail_app(s, def, "啟動訊息太大");
@@ -191,6 +290,21 @@ void ew_fg_launch(ew_system *s, const char *id, const char *notice)
     (void)rt_deliver(r, s->msgbuf, len);
     ew_apphost_announce_offline(s);
     ew_fg_after_turn(s);
+    if (pass && s->pass_active && s->fg_kind == EW_FG_APP && s->fg_def == def && s->rt == r) {
+        /* 快照更新的 app：啟動這一輪（含它發出的呼叫）都處理完了，它的事做完了——請它結束（和 Hub 叫 app 結束同一種 quit 訊息），接著下一個 */
+        ncbor_w w;
+        ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "op");
+        ncbor_w_text(&w, "quit");
+        (void)rt_deliver(r, s->msgbuf, w.len);
+        ew_fg_after_turn(s);
+        if (s->pass_active && s->fg_kind == EW_FG_APP && s->fg_def == def && s->rt == r) {   /* 還賴著不走：停掉 */
+            ew_logf(s, "app %s did not quit after its widget pass; stopping it", def->id);
+            ew_fg_stop(s);
+            ew_fg_go_home(s, NULL);
+        }
+    }
 }
 
 /* 一輪事件處理完：先把排著的呼叫一一回覆；再看有沒有錯、HOME、quit、要換的前景。 */

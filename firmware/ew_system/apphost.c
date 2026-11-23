@@ -17,6 +17,8 @@ static const char *const M_STATUS[] = {"status"};
 static const char *const M_RENDER[] = {"render"};
 static const char *const M_APPS[] = {"list", "launch", "stop"};
 static const char *const M_GET[] = {"get"};
+static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
+static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post"};
 static const char *const M_NOW[] = {"now"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
@@ -141,6 +143,8 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "text", "raster.text", k_empty_spec, sizeof(k_empty_spec), EW_PROV_RASTER, EW_ROLE_NONE, M_RENDER, 1);
     add_cap(s, "apps", "sys.apps", k_empty_spec, sizeof(k_empty_spec), EW_PROV_APPS, EW_ROLE_NONE, M_APPS, 3);
     add_cap(s, "status", "sys.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_STATUS, EW_ROLE_NONE, M_GET, 1);
+    add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
+    add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 4);
 }
 
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id)
@@ -286,6 +290,14 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
             return 0;
         }
         sbytes = s->argbuf;
+    }
+    if (s->launch_pass) {                    /* 首頁之前的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
+        size_t plen = 0;
+        if (ew_cbor_map_set_text(sbytes, slen, "pass", "1", s->outbuf, 4096, &plen) != 0) {
+            return 0;
+        }
+        sbytes = s->outbuf;
+        slen = plen;
     }
     ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
     ncbor_w_map(&w, 6);
@@ -584,6 +596,12 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_STATUS:
         rlen = ew_prov_status(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_WIDGET:
+        rlen = ew_prov_widget(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_NOTIFY:
+        rlen = ew_prov_notify(s, c->method, c->args, c->args_len);
         break;
     default: {                              /* 遠端（向 Hub 借的） */
         size_t alen = 0;

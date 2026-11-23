@@ -20,7 +20,7 @@
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
 
-enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_REMOTE };
+enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_REMOTE };
 
 typedef struct {
     const char *id;
@@ -54,7 +54,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_TIMER };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -76,6 +76,39 @@ typedef struct {
     uint8_t kind;
     int16_t x, y;
 } ew_rtouch;
+
+/* ---- 小工具快照（prov_widget.c）：每個 app 一格（有快照或宣告了 [widget]），順序就是首頁的順序 */
+#define EW_MAX_WIDGETS 12
+#define EW_WIDGET_MAX_BYTES 16384u        /* 一張快照（場景 CBOR）上限；超過整份拒絕 */
+#define EW_WIDGET_MAX_ELEMS 40
+#define EW_WIDGET_W_SMALL 214
+#define EW_WIDGET_W_WIDE 440
+#define EW_WIDGET_H_SMALL 120
+#define EW_WIDGET_H_WIDE 100              /* wide 的預設高；可以自己給 h，最高 EW_WIDGET_H_WIDE_MAX */
+#define EW_WIDGET_H_WIDE_MAX 160
+#define EW_APP_ID_MAX 28
+
+typedef struct {
+    char app[EW_APP_ID_MAX];
+    char name[32];                       /* 顯示名稱（遠端 app 自己帶；本機的從 app 表來） */
+    uint8_t size;                        /* EW_WSIZE_*；還沒發布過＝宣告的第一種 */
+    uint8_t declared;                    /* app.toml 宣告了 [widget] */
+    uint8_t shown, remote, has;
+    int16_t h;
+    int64_t at;                          /* 最後發布的時間（Unix 秒；不知道＝0） */
+    uint8_t *scene;                      /* 場景 CBOR（plat.alloc 配的） */
+    size_t len;
+} ew_widget;
+
+/* ---- 通知（prov_notify.c；骨架：只在記憶體裡） */
+#define EW_MAX_NOTICES 16
+typedef struct {
+    uint8_t kind;                        /* 0 decide、1 remind、2 info、3 update */
+    uint8_t unread;
+    int64_t at;
+    char title[80];
+    char detail[120];
+} ew_notice;
 
 struct ew_system {
     ew_sysplat p;
@@ -125,6 +158,29 @@ struct ew_system {
     uint32_t last_sample;
     uint32_t launched_ms;
 
+    /* 小工具與通知（widgets／notices 由 plat.lock 保護：Hub 上的 app 經 net task 也會發布） */
+    ew_widget widgets[EW_MAX_WIDGETS];
+    unsigned nwidgets;
+    int widgets_ready;
+    ew_notice notices[EW_MAX_NOTICES];
+    unsigned nnotices;
+
+    /* 待機：進待機之前的前景，離開時回到它 */
+    int standby;
+    int standby_prev_kind;
+    char standby_prev[40];
+    uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
+    int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
+
+    /* 首頁之前的小工具快照更新（widget pass） */
+    int pass_active;
+    unsigned pass_i;
+    uint32_t last_pass_ms;
+    int pass_ever;
+    int launch_pass;                     /* 這一次啟動是 pass（init 的 settings 帶 pass="1"） */
+    char pass_notice[160];
+    unsigned passes;
+
     /* 救援組合鍵 */
     uint32_t vold_t;                     /* 音量－按下的時間（0＝沒按著） */
     int vold_armed;
@@ -156,6 +212,13 @@ size_t ew_result_error(ew_system *s, const char *error);
 /* 把一行文字點陣化後畫成一張簡單的整頁畫面（fgapp 的備援畫面用）；回 0＝成功 */
 int ew_show_text(ew_system *s, const char *title, const char *line);
 
+/* prov_widget.c／prov_notify.c */
+size_t ew_prov_widget(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_prov_notify(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_widgets_init(ew_system *s);       /* ew_system_start：宣告了 [widget] 的 app 先佔一格，再從 kv 讀回上次的快照與順序 */
+void ew_widgets_free(ew_system *s);
+int ew_caller_is_system(const ew_system *s);
+
 /* apphost.c */
 void ew_apphost_build_caps(ew_system *s);
 int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);
@@ -177,5 +240,8 @@ void ew_fg_go_home(ew_system *s, const char *notice);
 void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
 void ew_fg_open_remote(ew_system *s);
+void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
+void ew_fg_standby_refresh(ew_system *s);   /* 待機中：重開待機頁（時鐘重畫） */
+int ew_fg_in_pass(const ew_system *s);
 
 #endif
