@@ -2718,6 +2718,30 @@ int node_local_call(node *n, const char *cap_id, const char *method, const uint8
     return bad ? -1 : 0;
 }
 
+int node_request_rescue(node *n)
+{
+    int rc;
+
+    if (n == NULL || n->plat.ota_boot_factory == NULL) {
+        return -1;
+    }
+    lock_(n);
+    ota_drop(n);
+    logf_(n, "rescue: requested on the device, rebooting into the factory image");
+    unlock_(n);
+    rc = n->plat.ota_boot_factory(n->plat.ctx);
+    if (rc != 0) {
+        lock_(n);
+        logf_(n, "rescue: could not point the boot partition at factory, staying on this image");
+        unlock_(n);
+        return -1;
+    }
+    if (n->plat.restart != NULL) {
+        n->plat.restart(n->plat.ctx);           /* 裝置上不返回 */
+    }
+    return 0;
+}
+
 int node_local_sample(node *n)
 {
     int rc;

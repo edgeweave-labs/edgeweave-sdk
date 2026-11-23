@@ -67,6 +67,9 @@
 #   - 「沒變就不刷新」不需要契約：節點核心在一輪結束時拿新畫面和存的舊畫面比，完全一樣就不刷面板，所有電子紙節點都適用。
 # 相框的網路照片來源（2026-11-23）：
 #   - photo.library.next 加選用的 source、query（text?）與結果的選用欄位 source、credit、note（text?）：省略 source＝local，行為照舊，所以 contract_version 不變。
+# 裝置端系統層（2026-11-24，Metalio 第二波 T7）：
+#   - 新增 sys.apps（裝置本機提供：列出、開啟、關閉裝置上的 app）與 sys.status（裝置本機提供：名稱、版本、連線、電量、開機次數）與型別 AppEntry：
+#     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。這兩個目前只有裝置自己的系統層提供（不宣告給 Hub）。
 
 contract_version = 0
 
@@ -584,6 +587,43 @@ epoch 是這塊緩衝的身分（每次開機不同、不為 0）：第一次問
 [types.LogLine]
 seq  = "int"     # 這一行的序號（從 1 起，只增不減；重開機後繼續累加，只有斷電、緩衝被判定壞掉時才從 1 重來）
 text = "text"    # 不含換行；ASCII、最多 200 字元
+
+# ---------------------------------------------------------------- 裝置本機的系統層
+
+# 這兩個能力只有裝置上的系統層（firmware/ew_system）提供，不放進給 Hub 的宣告；裝置 app 照一般能力 need 它們。
+# app 寫法和 Hub 上的 app 完全一樣（weave.need），沒有只有裝置才能用的 Lua API。
+[capability."sys.apps"]
+summary = "裝置上的 app 清單與前景切換。list 列出可以開的 app（內建的、之後 SD 卡的、被 Hub 上的 app 借走螢幕的「遠端」項目）；launch 把它換成前景；stop 回首頁。系統 app 自動有這個權限。"
+permission = "control"
+  [capability."sys.apps".methods.list]
+  summary = "可以開的 app，依顯示順序。id 開頭是 ~ 的是系統保留（~remote＝Hub 上的 app 送到這塊螢幕的最後一張畫面）。"
+  args   = {}
+  result = { apps = "list<AppEntry>" }
+
+  [capability."sys.apps".methods.launch]
+  summary = "把某個 app 換成前景（舊的前景先停掉）。這一輪事件處理完才會換；找不到或需要的能力不夠回 ok=false 與原因。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.apps".methods.stop]
+  summary = "停掉目前的前景 app、回首頁。"
+  args   = {}
+  result = { ok = "bool" }
+
+[types.AppEntry]
+id      = "text"
+name    = "text"   # 顯示名稱（繁體中文）
+mark    = "text"   # 圖示上的一個字
+tag     = "text"   # 角標：空字串＝內建；SD、遠端
+current = "bool"   # 目前的前景
+
+[capability."sys.status"]
+summary = "這台裝置自己的狀態（關於本機用）：名稱、版本、Wi-Fi 與主機連線、電量、開機次數。唯讀。"
+permission = "read"
+  [capability."sys.status".methods.get]
+  summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。"
+  args   = {}
+  result = { name = "text", version = "text", wifi = "bool", hub = "bool", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int" }
 
 # ---------------------------------------------------------------- 只有假節點才有
 

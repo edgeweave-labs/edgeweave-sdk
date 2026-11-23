@@ -1,0 +1,70 @@
+/* 裝置端系統 app 與契約目錄的資料型別。內容由 runtime/embed_apps.py 從 firmware/sysapps/ 與 contract/capabilities.toml 產生（sysapps_table.c），
+ * 編進韌體映像：跟著韌體 OTA 一起更新、一起回滾。可攜 C：沒有任何平台標頭。 */
+#ifndef EW_APPS_H
+#define EW_APPS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    const char *path;            /* app 目錄裡的相對路徑，例如 "main.lua"、"sysui.lua" */
+    const uint8_t *data;
+    size_t len;
+} ew_app_file;
+
+typedef struct {
+    const char *name;            /* weave.need(name) 的名字 */
+    const char *kind;            /* 能力種類 */
+    uint8_t all;                 /* 1＝count "all"，0＝"one" */
+    uint8_t optional;
+    const uint8_t *where;        /* 規格條件（CBOR map；欄位 → 值，值是 map 時支援 min／max／has）；NULL＝沒有條件 */
+    size_t where_len;
+} ew_app_need;
+
+typedef struct {
+    const char *id;
+    const char *name;            /* 顯示名稱（繁體中文） */
+    const char *mark;            /* 圖示上的一個字（UTF-8） */
+    int order;                   /* 清單順序，小的在前 */
+    int system;                  /* 1＝內建的系統 app */
+    int hidden;                  /* 1＝不列在 sys.apps.list（首頁本身） */
+    uint32_t heap_limit;         /* Lua heap 上限（位元組）；0＝系統預設 */
+    const uint8_t *settings;     /* init 訊息的 settings（CBOR map） */
+    size_t settings_len;
+    const ew_app_need *needs;
+    unsigned nneeds;
+    const ew_app_file *files;
+    unsigned nfiles;
+} ew_app_def;
+
+/* 契約目錄：數據點名稱與方法的參數名稱（照契約檔的順序；init 訊息要給 weave.lua） */
+typedef struct {
+    const char *name;
+    const char *const *args;
+    unsigned nargs;
+} ew_method_def;
+
+typedef struct {
+    const char *kind;
+    const char *const *data;
+    unsigned ndata;
+    const ew_method_def *methods;
+    unsigned nmethods;
+} ew_kind_def;
+
+extern const ew_kind_def ew_catalog[];
+extern const unsigned ew_catalog_count;
+/* 契約裡型別是 bytes 的欄位名稱（其餘欄位的 Lua 字串送進節點前要轉成 text） */
+extern const char *const ew_bytes_fields[];
+extern const unsigned ew_bytes_fields_count;
+extern const ew_app_def ew_sysapps[];
+extern const unsigned ew_sysapps_count;
+
+#ifdef __cplusplus
+}
+#endif
+#endif

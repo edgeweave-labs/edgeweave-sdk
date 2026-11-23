@@ -393,6 +393,11 @@ int node_local_call(node *n, const char *cap_id, const char *method, const uint8
                     uint8_t *out, size_t out_cap, size_t *out_len);
 int node_local_sample(node *n);
 
+/* 本機的救援入口（系統層的開機組合鍵用；和 sys.firmware.rescue 同一件事，只是不經網路、不等一輪結束）：
+ * 丟掉進行中的 OTA、把開機分區指到 factory（plat.ota_boot_factory）、重開機（plat.restart）。成功時裝置上不返回；
+ * 回 -1＝這台沒有救援映像或切不過去（留 log，維持原狀）。 */
+int node_request_rescue(node *n);
+
 /* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
 uint64_t node_id_for_name(const char *name);
 

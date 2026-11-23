@@ -1,0 +1,506 @@
+/* ew_system：系統層的對外介面與每一圈的工作（投遞、輸入分派、計時）。app 的生命週期在 fgapp.c、呼叫路由在 apphost.c。 */
+#include <stdio.h>
+#include <string.h>
+
+#include "ew_sys_priv.h"
+
+static const char *const k_btn_name[] = {"", "down", "up", "click", "long"};
+static const char *const k_touch_name[] = {"", "tap", "down", "move", "up"};
+
+/* ---- 建立與釋放 */
+
+ew_system *ew_system_new(const ew_sysplat *plat, node *n)
+{
+    ew_system *s;
+    ew_keymap km;
+
+    if (plat == NULL || n == NULL || plat->now_ms == NULL || plat->alloc == NULL) {
+        return NULL;
+    }
+    s = (ew_system *)plat->alloc(plat->ctx, NULL, sizeof(*s));
+    if (s == NULL) {
+        return NULL;
+    }
+    memset(s, 0, sizeof(*s));
+    s->p = *plat;
+    s->node = n;
+    s->argbuf = (uint8_t *)ew_alloc(s, EW_ARG_MAX + 64u);
+    s->outbuf = (uint8_t *)ew_alloc(s, EW_OUT_MAX);
+    s->msgbuf = (uint8_t *)ew_alloc(s, EW_MSG_MAX);
+    if (s->argbuf == NULL || s->outbuf == NULL || s->msgbuf == NULL) {
+        ew_system_free(s);
+        return NULL;
+    }
+    ew_keymap_default(&km);
+    ew_keyroute_init(&s->kr, &km);
+    s->boot_ms = s->p.now_ms(s->p.ctx);
+    ew_apphost_build_caps(s);
+    return s;
+}
+
+void ew_system_free(ew_system *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    ew_fg_stop(s);
+    ew_free(s, s->argbuf);
+    ew_free(s, s->outbuf);
+    ew_free(s, s->msgbuf);
+    ew_free(s, s->lastshow);
+    ew_free(s, s->stash);
+    s->p.alloc(s->p.ctx, s, 0);
+}
+
+int ew_system_start(ew_system *s)
+{
+    const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
+    if (ew_fg_find(home) == NULL) {
+        return -1;
+    }
+    ew_fg_launch(s, home, NULL);
+    return 0;
+}
+
+/* ---- 投遞（別的 task 呼叫：只放佇列、設旗子） */
+
+static void push_ev(ew_system *s, const ew_ev *e)
+{
+    unsigned next;
+
+    ew_lock(s);
+    next = (s->in_tail + 1u) % EW_INBOX;
+    if (next != s->in_head) {              /* 滿了就丟新的：事件是盡力而為 */
+        s->inbox[s->in_tail] = *e;
+        s->in_tail = next;
+    }
+    ew_unlock(s);
+    if (s->p.wake != NULL) {
+        s->p.wake(s->p.ctx);
+    }
+}
+
+void ew_system_post_key(ew_system *s, int pkey, int code)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_KEY;
+    e.pkey = (int8_t)pkey;
+    e.code = (uint8_t)code;
+    e.t = s->p.now_ms(s->p.ctx);
+    if (pkey == EW_PKEY_LEFT && code == EW_KEY_CLICK) {
+        /* HOME 永遠回得來：不等 ui task 空下來，現在就叫正在跑的那一輪停（app 看不到這顆鍵） */
+        ew_lock(s);
+        ++s->home_posted;
+        if (s->rt != NULL) {
+            rt_request_abort(s->rt);
+        }
+        ew_unlock(s);
+    }
+    push_ev(s, &e);
+}
+
+void ew_system_post_touch(ew_system *s, int kind, int x, int y)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_TOUCH;
+    e.kind = (uint8_t)kind;
+    e.x = (int16_t)x;
+    e.y = (int16_t)y;
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_woke(ew_system *s, int by_touch)
+{
+    ew_lock(s);
+    s->swallow = by_touch != 0;
+    ew_unlock(s);
+}
+
+void ew_system_hub_changed(ew_system *s, int connected)
+{
+    ew_ev e;
+
+    s->hub = connected != 0;
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_HUB;
+    e.code = (uint8_t)(connected != 0);
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_on_publish(void *sv, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
+{
+    ew_system *s = (ew_system *)sv;
+    ew_ev e;
+
+    if (len > sizeof(e.val) || strlen(cap_id) >= sizeof(e.cap) || strlen(data_name) >= sizeof(e.name)) {
+        return;
+    }
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_DATA;
+    memcpy(e.cap, cap_id, strlen(cap_id));
+    memcpy(e.name, data_name, strlen(data_name));
+    memcpy(e.val, cbor, len);
+    e.vlen = (uint8_t)len;
+    push_ev(s, &e);
+}
+
+int ew_system_scene_gate(void *sv, int origin)
+{
+    ew_system *s = (ew_system *)sv;
+
+    if (origin == NODE_ORIGIN_LOCAL || s->fg_kind == EW_FG_REMOTE) {
+        return NODE_GATE_PASS;
+    }
+    return NODE_GATE_STASH;                /* 本機螢幕歸前景 app：Hub 上的 app 照收照回成功，但不畫（存最後一張） */
+}
+
+void ew_system_scene_stash(void *sv, const uint8_t *cbor, size_t len)
+{
+    ew_system *s = (ew_system *)sv;
+
+    if (len == 0 || len > EW_ARG_MAX) {
+        return;
+    }
+    ew_lock(s);
+    if (s->stash == NULL) {
+        s->stash = (uint8_t *)ew_alloc(s, EW_ARG_MAX);
+    }
+    if (s->stash != NULL) {
+        memcpy(s->stash, cbor, len);
+        s->stash_len = len;
+    }
+    ew_unlock(s);
+}
+
+int ew_system_poll_key(ew_system *s, int *role, int *code)
+{
+    int got = 0;
+
+    ew_lock(s);
+    if (s->rk_head != s->rk_tail) {
+        *role = s->rkeys[s->rk_head].role;
+        *code = s->rkeys[s->rk_head].code;
+        s->rk_head = (s->rk_head + 1u) % EW_REMOTE_Q;
+        got = 1;
+    }
+    ew_unlock(s);
+    return got;
+}
+
+int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y)
+{
+    int got = 0;
+
+    ew_lock(s);
+    if (s->rt_head != s->rt_tail) {
+        *kind = s->rtouches[s->rt_head].kind;
+        *x = s->rtouches[s->rt_head].x;
+        *y = s->rtouches[s->rt_head].y;
+        s->rt_head = (s->rt_head + 1u) % EW_REMOTE_Q;
+        got = 1;
+    }
+    ew_unlock(s);
+    return got;
+}
+
+/* ---- ui task */
+
+static int pop_ev(ew_system *s, ew_ev *out)
+{
+    int got = 0;
+
+    ew_lock(s);
+    if (s->in_head != s->in_tail) {
+        *out = s->inbox[s->in_head];
+        s->in_head = (s->in_head + 1u) % EW_INBOX;
+        got = 1;
+    }
+    ew_unlock(s);
+    return got;
+}
+
+static void full_refresh(ew_system *s)
+{
+    const ew_cap *screen = NULL;
+    size_t alen = 0, rlen = 0;
+    unsigned i;
+
+    if (s->fg_kind != EW_FG_APP || s->lastshow == NULL || s->lastshow_len == 0) {
+        return;
+    }
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "display.scene") == 0) {
+            screen = &s->lcaps[i];
+            break;
+        }
+    }
+    if (screen == NULL) {
+        return;
+    }
+    if (ew_cbor_map_set_text(s->lastshow, s->lastshow_len, "refresh", "full", s->argbuf, EW_ARG_MAX, &alen) != 0) {
+        return;
+    }
+    if (node_local_call(s->node, screen->id, "show", s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) == 0) {
+        ++s->full_refreshes;
+    }
+}
+
+static void deliver_key(ew_system *s, int role, int code)
+{
+    if (s->fg_kind == EW_FG_APP) {
+        const ew_cap *cap = ew_apphost_role_cap(s, role);
+        if (cap != NULL && code >= EW_KEY_DOWN && code <= EW_KEY_LONG) {
+            uint8_t buf[16];
+            ncbor_w w;
+            ncbor_w_init(&w, buf, sizeof(buf));
+            ncbor_w_text(&w, k_btn_name[code]);
+            ew_apphost_deliver_data(s, cap, "event", buf, w.len);
+            ew_fg_after_turn(s);
+        }
+    } else if (s->fg_kind == EW_FG_REMOTE && role > EW_ROLE_HOME) {   /* 遠端 app：輸入照舊經 node_core 發給 Hub */
+        ew_lock(s);
+        {
+            const unsigned next = (s->rk_tail + 1u) % EW_REMOTE_Q;
+            if (next != s->rk_head) {
+                s->rkeys[s->rk_tail].role = (uint8_t)role;
+                s->rkeys[s->rk_tail].code = (uint8_t)code;
+                s->rk_tail = next;
+            }
+        }
+        ew_unlock(s);
+    }
+}
+
+static void apply(ew_system *s, const ew_kact *a)
+{
+    switch (a->act) {
+    case EW_KACT_HOME:
+        if (s->home_skip > 0) {             /* 這一次在一輪結束時就先處理過了 */
+            --s->home_skip;
+        } else {
+            ++s->home_taken;
+            ew_fg_go_home(s, NULL);
+        }
+        break;
+    case EW_KACT_NOTIFY:
+        ew_logf(s, "notification center is not available yet");   /* T8 */
+        break;
+    case EW_KACT_REFRESH:
+        full_refresh(s);
+        break;
+    case EW_KACT_APP:
+        deliver_key(s, a->role, a->code);
+        break;
+    default:
+        break;
+    }
+}
+
+static void deliver_touch(ew_system *s, const ew_ev *e)
+{
+    if (s->fg_kind == EW_FG_APP) {
+        unsigned i;
+        const ew_cap *cap = NULL;
+        uint8_t buf[48];
+        ncbor_w w;
+        for (i = 0; i < s->nlcaps; ++i) {
+            if (strcmp(s->lcaps[i].kind, "input.touch") == 0) {
+                cap = &s->lcaps[i];
+            }
+        }
+        if (cap == NULL || e->kind < 1 || e->kind > 4) {
+            return;
+        }
+        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_map(&w, 3);
+        ncbor_w_text(&w, "kind");
+        ncbor_w_text(&w, k_touch_name[e->kind]);
+        ncbor_w_text(&w, "x");
+        ncbor_w_int(&w, e->x);
+        ncbor_w_text(&w, "y");
+        ncbor_w_int(&w, e->y);
+        ew_apphost_deliver_data(s, cap, "event", buf, w.len);
+        ew_fg_after_turn(s);
+    } else if (s->fg_kind == EW_FG_REMOTE) {
+        ew_lock(s);
+        {
+            const unsigned next = (s->rt_tail + 1u) % EW_REMOTE_Q;
+            if (next != s->rt_head) {
+                s->rtouches[s->rt_tail].kind = e->kind;
+                s->rtouches[s->rt_tail].x = e->x;
+                s->rtouches[s->rt_tail].y = e->y;
+                s->rt_tail = next;
+            }
+        }
+        ew_unlock(s);
+    }
+}
+
+static void handle_event(ew_system *s, const ew_ev *e)
+{
+    ew_kact acts[4];
+    int n, i;
+
+    switch (e->type) {
+    case EW_EV_KEY:
+        if (e->pkey == EW_PKEY_VOL_DOWN && !s->rescue_done) {      /* 救援組合鍵：開機後 5 秒內按下音量－，要連續按住 5 秒 */
+            if (e->code == EW_KEY_DOWN && (uint32_t)(e->t - s->boot_ms) <= EW_RESCUE_WINDOW_MS) {
+                s->vold_t = e->t != 0 ? e->t : 1u;
+            } else if (e->code == EW_KEY_UP) {
+                s->vold_t = 0;
+            }
+        }
+        n = ew_keyroute_key(&s->kr, e->pkey, e->code, e->t, acts, 4);
+        for (i = 0; i < n; ++i) {
+            apply(s, &acts[i]);
+        }
+        break;
+    case EW_EV_TOUCH:
+        if (s->swallow) {                    /* light sleep 被觸控叫醒的那一下：吃掉，直到放開（tap 或 up） */
+            if (e->kind == 1 || e->kind == 4) {
+                s->swallow = 0;
+            }
+            break;
+        }
+        deliver_touch(s, e);
+        break;
+    case EW_EV_DATA: {
+        const ew_cap *cap = ew_apphost_find_cap(s, e->cap);
+        if (cap != NULL && s->fg_kind == EW_FG_APP) {
+            ew_apphost_deliver_data(s, cap, e->name, e->val, e->vlen);
+            ew_fg_after_turn(s);
+        }
+        break;
+    }
+    case EW_EV_HUB:
+        if (s->fg_kind == EW_FG_APP) {
+            ew_apphost_hub_changed(s, e->code);
+            ew_fg_after_turn(s);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void trigger_rescue(ew_system *s)
+{
+    s->rescue_done = 1;
+    s->vold_t = 0;
+    ++s->rescues;
+    ew_logf(s, "rescue combo: volume-down held, switching to the factory image");
+    ew_fg_stop(s);
+    (void)ew_show_text(s, "進入救援模式…", "正在切換到救援映像，完成後會自動重新開機。");
+    if (node_request_rescue(s->node) != 0) {   /* 成功時裝置重開機、不會回來 */
+        (void)ew_show_text(s, "沒有救援映像", "這台裝置切不到救援映像。按左鍵回到首頁。");
+    }
+}
+
+void ew_system_launch(ew_system *s, const char *id)
+{
+    ew_fg_launch(s, id, NULL);
+}
+
+void ew_system_step(ew_system *s)
+{
+    uint32_t now = s->p.now_ms(s->p.ctx);
+    ew_kact acts[4];
+    ew_ev e;
+    int n, i, guard;
+
+    for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
+        handle_event(s, &e);
+    }
+    n = ew_keyroute_tick(&s->kr, now, acts, 4);
+    for (i = 0; i < n; ++i) {
+        apply(s, &acts[i]);
+    }
+    if (s->vold_t != 0 && !s->rescue_done && (uint32_t)(now - s->vold_t) >= EW_RESCUE_HOLD_MS) {
+        trigger_rescue(s);
+    }
+    if (s->rt != NULL && rt_timeout_ms(s->rt) == 0) {
+        rt_tick(s->rt);
+        ew_fg_after_turn(s);
+    }
+    if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
+        (s->sample_req || (uint32_t)(now - s->last_sample) >= EW_SAMPLE_MS)) {
+        s->sample_req = 0;
+        s->last_sample = now;
+        (void)node_local_sample(s->node);    /* 經 on_publish 回到投遞佇列 */
+        for (guard = 0; guard < 8 && pop_ev(s, &e); ++guard) {
+            handle_event(s, &e);
+        }
+    }
+}
+
+static int min_wait(int a, int b)
+{
+    if (a < 0) {
+        return b;
+    }
+    if (b < 0) {
+        return a;
+    }
+    return a < b ? a : b;
+}
+
+int ew_system_wait_ms(ew_system *s)
+{
+    uint32_t now = s->p.now_ms(s->p.ctx);
+    int w = -1;
+
+    ew_lock(s);
+    if (s->in_head != s->in_tail) {
+        w = 0;
+    }
+    ew_unlock(s);
+    if (s->rt != NULL) {
+        w = min_wait(w, rt_timeout_ms(s->rt));
+    }
+    w = min_wait(w, ew_keyroute_wait_ms(&s->kr, now));
+    if (s->vold_t != 0 && !s->rescue_done) {
+        const int32_t d = (int32_t)(s->vold_t + EW_RESCUE_HOLD_MS - now);
+        w = min_wait(w, d < 0 ? 0 : (int)d);
+    }
+    if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery")) {
+        const int32_t d = (int32_t)(s->last_sample + EW_SAMPLE_MS - now);
+        w = min_wait(w, d < 0 ? 0 : (int)d);
+    }
+    return w;
+}
+
+/* ---- 觀察 */
+
+void ew_system_info_get(const ew_system *s, ew_system_info *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->fg_kind = s->fg_kind;
+    out->fg_id = s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : "");
+    snprintf(out->notice, sizeof(out->notice), "%s", s->notice);
+    out->launches = s->launches;
+    out->failures = s->failures;
+    out->rt_limit_hits = s->limit_hits;
+    out->stash = s->stash_len > 0;
+    out->full_refreshes = s->full_refreshes;
+    out->rescues = s->rescues;
+    out->hub = s->hub;
+    if (s->rt != NULL) {
+        rt_stats st;
+        rt_stats_get(s->rt, &st);
+        out->rt_limit_hits += st.limit_hits;
+    }
+}
+
+void ew_system_rt_stats(const ew_system *s, rt_stats *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (s->rt != NULL) {
+        rt_stats_get(s->rt, out);
+    }
+}
