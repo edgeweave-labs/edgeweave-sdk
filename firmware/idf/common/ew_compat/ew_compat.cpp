@@ -7,6 +7,7 @@
 
 #include "esp_attr.h"
 #include "esp_system.h"
+#include "molt/ota.hpp"
 #include "molt/ota_push.hpp"
 #include "molt/remote_log.hpp"
 #include "molt/reset_reason.hpp"
@@ -24,6 +25,7 @@ int ota_finish(void *) { return g_push.finish() == ESP_OK ? 0 : -1; }
 void ota_abort(void *) { g_push.abort(); }
 void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
 void restart(void *) { esp_restart(); }
+int ota_boot_factory(void *) { return ota::boot_factory() == ESP_OK ? 0 : -1; }
 void boot_info(void *, const char **reset, uint32_t *boot) {
   *reset = reset_reason::name();
   *boot = remote_log::boot_count();
@@ -73,6 +75,7 @@ void ew_compat_attach(node_platform *plat) {
   plat->ota_info = ota_info;
   plat->ota_mark_valid = ota_mark_valid;
   plat->restart = restart;
+  plat->ota_boot_factory = ota_boot_factory;
   plat->boot_info = boot_info;
   plat->log_tail = log_tail;
 }

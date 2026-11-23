@@ -157,6 +157,9 @@ typedef struct {
     void (*ota_info)(void *ctx, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected);
     void (*ota_mark_valid)(void *ctx);
     void (*restart)(void *ctx);
+    /* sys.firmware.rescue 的第二步（可為 NULL＝這台沒有 factory 救援映像，rescue 會被拒絕）：把開機分區指到 factory，不重開機
+     * （重開機由 node_core 在回覆送出之後呼叫 restart）。回 0＝已指到 factory；其他＝沒切成（沒有 factory 分區、本來就在 factory、寫入失敗）。 */
+    int (*ota_boot_factory)(void *ctx);
     /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 會回 no_backlight）：
      * level 已由 node_core 檢查過（spec.min_level 到 100）；backlight_set 回 0 成功並且之後 backlight_get 要回同一個值
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */
@@ -332,7 +335,7 @@ struct node {
     int panel_unsure;                 /* 1＝面板上現在是什麼不確定（上次刷新失敗，或畫了離線標記但存檔沒跟上）：下一次一定整頁（state 的第 12 個 byte） */
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
-    int ota_active, ota_restart, wired_again;
+    int ota_active, ota_restart, ota_rescue, wired_again;
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
     uint32_t hold_t;                  /* 電池模式：最近一次還看到「螢幕亮著、不該收尾」的時間（0＝沒有）；收尾的等待從它起算 */

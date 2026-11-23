@@ -27,7 +27,7 @@ FW_METHODS = {
     "actuator.led": ["set"],
     "audio.tone": ["play"],
     "node.sleep": ["hint", "status", "hold"],
-    "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart"],
+    "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue"],
     "sys.log": ["tail"],
 }
 

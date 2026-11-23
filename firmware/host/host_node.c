@@ -64,6 +64,9 @@ typedef struct {
     int standby_announced;
     unsigned connects;          /* h_connect 被呼叫幾次＝跑過幾輪（有線待命的定時 check-in 測試數這個） */
     int ota_switched, ota_validated;
+    int rescue_delay_ms;        /* --rescue-delay-ms N：sys.firmware.rescue 切 factory 前先等 N 毫秒（證明回覆比切換先送出） */
+    int factory_fail;           /* --factory fail：切 factory 回失敗；--factory none：不登記這個 hook（這台沒有救援映像） */
+    int factory_none;
     uint32_t ota_expected;
     int backlight;              /* display.backlight 的現值；0＝還沒設過（冷開機是 100，深睡醒來沿用同一行程裡的值，像裝置上的 RTC 變數） */
     /* display.backlight 的螢幕亮滅（模擬真機：關著時第一次接觸只叫醒、整段不報給 app；閒置計時；亮滅的 state 待發布） */
@@ -916,6 +919,24 @@ static void h_restart(void *ctx)
     fflush(stdout);
 }
 
+static int h_ota_boot_factory(void *ctx)
+{
+    (void)ctx;
+    /* --rescue-delay-ms：切 factory 之前先等一下（測試用：證明回覆比這一步先送出）；--factory fail：模擬沒切成 */
+    if (G.rescue_delay_ms > 0) {
+        struct timespec ts = {G.rescue_delay_ms / 1000, (long)(G.rescue_delay_ms % 1000) * 1000000L};
+        nanosleep(&ts, NULL);
+    }
+    if (G.factory_fail) {
+        printf("{\"event\":\"boot_factory_failed\"}\n");
+        fflush(stdout);
+        return -1;
+    }
+    printf("{\"event\":\"boot_factory\"}\n");
+    fflush(stdout);
+    return 0;
+}
+
 static int wake_from_name(const char *s)
 {
     if (strcmp(s, "first_boot") == 0) { return NODE_WAKE_FIRST_BOOT; }
@@ -997,7 +1018,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--partial-max N] [--partial-clean 0|1]\n", a0);
+            "          [--rescue-delay-ms MS] [--factory ok|fail|none]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--partial-max N] [--partial-clean 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1072,6 +1093,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
+        else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--battery-idle-cap") == 0) { G.idle_cap_s = (uint32_t)atoi(v); ++i; }
@@ -1117,6 +1140,7 @@ int main(int argc, char **argv)
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
+    plat.ota_boot_factory = G.factory_none ? NULL : h_ota_boot_factory;
     plat.backlight_set = h_backlight_set; plat.backlight_get = h_backlight_get;
     plat.screen_off = h_screen_off; plat.screen_idle = h_screen_idle; plat.screen_poll = h_screen_poll; plat.screen_wake = h_screen_wake;
     plat.screen_is_on = h_screen_is_on;

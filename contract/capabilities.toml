@@ -540,6 +540,13 @@ pending 是還沒被確認的新版（確認前重開機就回滾）、image 是
   args   = {}
   result = { ok = "bool" }
 
+  [capability."sys.firmware".methods.rescue]
+  summary = """從 factory 救回：先回覆，再把開機分區指到 factory（救援映像）並重開機；裝置回來時 status 的 slot 是 factory。
+救援映像收得到 Hub 推的 OTA，推好就回到 OTA 槽。沒有 factory 映像的節點回 ok=false、error 以 not_supported 開頭；
+切不過去（本來就在 factory、沒有 factory 分區）就不重開機，留 log。進行中的 OTA 會被丟掉。"""
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
 # ---------------------------------------------------------------- 遠端 log
 
 # 裝置把 ESP_LOG 輸出同時寫進一塊環形緩衝（序列埠照舊），Hub 經這個能力把它讀走：不用 USB 線、不碰序列埠。
