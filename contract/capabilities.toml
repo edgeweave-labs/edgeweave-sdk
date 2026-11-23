@@ -330,7 +330,7 @@ next 依序抽出下一張：整個資料夾隨機排列、不重複，輪完才
 permission = "read"
   [capability."photo.library".methods.next]
   summary = """width、height 是要畫的尺寸（通常是螢幕的寬高）；palette 是螢幕的 spec.palette（索引就是它的順序）；panel_rgb 是 spec.panel_rgb（沒有就用理想色）；\
-fit＝cover（填滿、裁掉多的邊，預設）或 contain（整張放進去、空白用白色）；dither＝fs（Floyd–Steinberg，預設）或 none。\
+fit＝cover（填滿、裁掉多的邊，預設）或 contain（整張放進去、空白用白色）；dither＝photo（照片專用，預設：先拉開對比與飽和度，Atkinson 擴散，在 Lab 色彩空間挑最近色，灰階不會變成彩色細點）、fs（Floyd–Steinberg）或 none（不抖動）。\
 資料夾沒有圖、全部打不開時 ok＝false，error 以 no_photos／bad_photos／bad_args 開頭；打不開的檔案會自動跳過。成功時 w、h 就是 width、height，bpp 是放得下 palette 的最小值（1、2、4）。\
 source 選來源：local（預設，本機資料夾）或 web（網路，主機那一側設定提供者，預設 Wikimedia Commons；不存成相簿，只暫存目前與預先抓好的下一張）；query 是 web 的搜尋關鍵字（例如 sea、mountain、snow），空字串＝精選風景。\
 web 斷網、API 錯誤或沒有可用的照片時自動退回本機資料夾：結果的 source 是實際用的來源（local｜web），note 寫退回的原因；credit 是 web 照片的「作者｜授權｜來源頁網址」（本機照片沒有），app 寫進 log，不畫在畫面上。"""
