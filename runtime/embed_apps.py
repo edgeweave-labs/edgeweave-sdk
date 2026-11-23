@@ -6,7 +6,8 @@
   `_lib/` 裡的 .lua 會原樣放進每一個 app（和 app 自己的檔案一起，app 的 require "sysui" 就找得到；同名時 app 自己的優先）。
   app.toml 的欄位和 Hub 上的 app 一樣（id、needs、settings…，驗證直接用 hub/apphost.py 的 load_app，同一份規則），多幾個只給系統層看的選用欄位：
     name（顯示名稱，繁體中文）、mark（圖示上的一個字）、order（首頁清單的順序，小的在前）、heap_kb（這個 app 的 Lua heap 上限，KB）、
-    hidden（true＝不列在 sys.apps.list，例如首頁自己）。
+    hidden（true＝不列在 sys.apps.list，例如首頁自己）。[widget]（sizes、pass）照 hub/apphost.py 的 load_widget 讀：sizes＝會發哪幾種小工具快照、
+    pass＝系統在回首頁之前可以讓它安靜地跑一下（只發布快照、不畫整頁；app 從 weave.settings.pass 看得出來）。
 輸出同時帶「契約目錄」：每個能力種類的數據點名稱與方法的參數名稱（裝置端的 init 訊息要照契約的順序給 weave.lua），
 以及契約裡型別是 bytes 的欄位名稱（Lua 字串一律編成 bytes，送進節點前要把其他欄位轉回 text）。
 產生是決定性的：同樣的輸入、逐位元組相同的輸出。
@@ -110,7 +111,8 @@ def load_apps(dirs):
             if isinstance(order, bool) or not isinstance(order, int) or isinstance(heap_kb, bool) or not isinstance(heap_kb, int) or heap_kb < 0:
                 raise EmbedError("%s：order、heap_kb 要是整數" % sub)
             apps[spec["id"]] = {"spec": spec, "name": name, "mark": mark, "order": order, "heap_kb": heap_kb, "files": files,
-                                "system": raw.get("system", True) is True, "hidden": raw.get("hidden", False) is True}
+                                "system": raw.get("system", True) is True, "hidden": raw.get("hidden", False) is True,
+                                "widget": spec.get("widget")}
     return apps
 
 
@@ -166,11 +168,13 @@ def generate(dirs):
     for a in order:
         s = a["spec"]
         ident = s["id"].replace("-", "_")
-        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d}," % (
+        w = a["widget"] or {"sizes": [], "pass": False}
+        wmask = sum({"small": 1, "wide": 2}[x] for x in w["sizes"])
+        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d}," % (
             cstr(s["id"]), cstr(a["name"]), cstr(a["mark"]), a["order"], 1 if a["system"] else 0, 1 if a["hidden"] else 0, a["heap_kb"] * 1024,
-            ident, ident, ident, len(s["needs"]), ident, len(a["files"])))
+            ident, ident, ident, len(s["needs"]), ident, len(a["files"]), wmask, 1 if w["pass"] else 0))
     if not order:
-        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},")
+        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0},")
     o.append("};")
     o.append("const unsigned ew_sysapps_count = %d;" % len(order))
     return "\n".join(o) + "\n"

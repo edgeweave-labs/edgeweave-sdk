@@ -215,6 +215,10 @@ typedef struct {
     /* sys.clock（可為 NULL＝這台沒有時鐘；宣告了 sys.clock 卻沒給，now 回 no_clock）：填 *out 並回 0。
      * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
     int (*clock_now)(void *ctx, node_clock *out);
+    /* ext_call（可為 NULL＝這種能力一律 no_such_method）：板子宣告了、但 node_core 自己不處理的能力種類（現在只有 ui.widget：首頁的小工具）
+     * 的呼叫交給平台的系統層。kind 是能力種類，args 是 CBOR map；平台把「回覆的 result map」寫進 out 並設 *out_len，回 0；
+     * 回非 0＝這個方法不支援（node_core 回 no_such_method）。在持有 plat.lock 的狀態下被呼叫（網路 task）：不要在裡面呼叫 node_local_*。 */
+    int (*ext_call)(void *ctx, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
 } node_platform;
 
 /* ---- 設定 */

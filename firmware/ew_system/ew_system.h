@@ -56,7 +56,7 @@ const char *ew_role_label(int role);
 enum {
     EW_KACT_NONE = 0,
     EW_KACT_HOME,     /* 回首頁（系統攔截） */
-    EW_KACT_NOTIFY,   /* 左鍵長按：通知中心（T8 之前是空頁） */
+    EW_KACT_NOTIFY,   /* 左鍵長按：通知中心 */
     EW_KACT_REFRESH,  /* 側鍵：整頁刷新一次（清殘影），之後才是 APP 那一項 */
     EW_KACT_APP       /* 把 role 的 code 事件送給前景 app */
 };
@@ -133,6 +133,11 @@ typedef struct {
     uint64_t instr_limit;                                    /* 每輪事件的指令數上限；0＝EW_SYS_DEFAULT_INSTR_LIMIT */
     size_t heap_limit;                                       /* 每個 app 的 Lua heap 上限；0＝EW_SYS_DEFAULT_HEAP_LIMIT */
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
+    /* ---- 小工具快照的持久化與時間（T8；全部可為 NULL＝快照只活到重開機、時間不知道） */
+    int (*kv_get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);   /* 0＝讀到；其他＝沒有（或放不下） */
+    int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
+    int (*kv_del)(void *ctx, const char *key);
+    int (*epoch)(void *ctx, int64_t *epoch_s);               /* 現在的 UTC 秒；時間還不可信回非 0 */
 } ew_sysplat;
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
@@ -168,6 +173,18 @@ void ew_system_scene_stash(void *s, const uint8_t *cbor, size_t len);
 int ew_system_poll_key(ew_system *s, int *role, int *code);
 int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
+/* ---- 待機（T8）：電源政策決定進待機（閒置、電源鍵短按）時呼叫 ew_system_standby(s, 1)，畫面換成待機頁；之後任何一下觸控或按鍵就回到原來那一頁，
+ * 那一下接觸被吃掉（不送給 app）。on＝0 是「電源迴圈那邊已經判斷離開了」，沒在待機就什麼都不做。可以從任何 task 呼叫（只投遞、不碰 Lua）。
+ * ew_system_timer_wake：light sleep 的計時器醒來（每 10 分鐘）：待機頁重畫一次時鐘；不在待機就什麼都不做。 */
+void ew_system_standby(ew_system *s, int on);
+void ew_system_timer_wake(ew_system *s);
+
+/* ---- 小工具與通知（T8） */
+/* Hub 上的 app 經節點（ui.widget）發來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標。kind 只認 ui.widget。 */
+int ew_system_ext_call(void *s, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
+/* 系統自己發一則通知（kind：decide／remind／info／update）。 */
+void ew_system_notify_post(ew_system *s, const char *kind, const char *title, const char *detail);
+
 /* ---- ui task */
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
 void ew_system_launch(ew_system *s, const char *id);
@@ -188,6 +205,9 @@ typedef struct {
     unsigned full_refreshes;      /* 側鍵觸發的整頁刷新次數 */
     unsigned rescues;             /* 救援組合鍵觸發的次數 */
     int hub;
+    int standby;                  /* 目前在待機頁 */
+    unsigned notify_unread;       /* 通知中心的未讀數 */
+    unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
 } ew_system_info;
 void ew_system_info_get(const ew_system *s, ew_system_info *out);
 /* 目前前景 app 的 runtime 統計（沒有前景 app 時全 0）。 */

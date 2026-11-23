@@ -1515,6 +1515,32 @@ static int rpc_clock_now(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ 平台代辦的能力（ext_call：ui.widget） */
+
+static int rpc_ext(node *n, const rpc_req *q, const char *kind)
+{
+    uint8_t res[512];
+    size_t rlen = 0;
+    ncbor_w w;
+
+    if (n->plat.ext_call == NULL ||
+        n->plat.ext_call(n->plat.ctx, kind, q->method, q->args, q->args_len, res, sizeof(res), &rlen) != 0 || rlen == 0u) {
+        return 1;                             /* 平台不支援：呼叫端接著回 no_such_method／not_supported */
+    }
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 3);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, q->id);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "result");
+    ncbor_w_raw(&w, res, rlen);
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 /* ------------------------------------------------------------ display.backlight（調光） */
 
 /* 能力 spec（CBOR map）裡的 min_level；讀不到回 -1 */
@@ -1851,6 +1877,15 @@ static int dispatch_req(node *n, const rpc_req *q)
         const node_cap_desc *log_cap = cap_of_kind(n, "sys.log");
         if (log_cap != NULL && strcmp(q->cap, log_cap->id) == 0 && strcmp(q->method, "tail") == 0) {
             return rpc_log_tail(n, q);
+        }
+    }
+    {
+        const node_cap_desc *w_cap = cap_of_kind(n, "ui.widget");
+        if (w_cap != NULL && strcmp(q->cap, w_cap->id) == 0) {
+            const int rc = rpc_ext(n, q, "ui.widget");
+            if (rc != 1) {
+                return rc;                    /* 1＝平台不支援這個方法：往下走，回 no_such_method／not_supported */
+            }
         }
     }
     {

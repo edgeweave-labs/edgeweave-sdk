@@ -39,7 +39,12 @@ typedef struct {
     unsigned nneeds;
     const ew_app_file *files;
     unsigned nfiles;
+    uint8_t widget_sizes;        /* app.toml 的 [widget] sizes：EW_WSIZE_* 的位元組合；0＝沒有小工具 */
+    uint8_t widget_pass;         /* [widget] pass：系統在回首頁之前可以讓它安靜地跑一下、只發布快照不畫整頁 */
 } ew_app_def;
+
+#define EW_WSIZE_SMALL 1u        /* 半寬 214×120 */
+#define EW_WSIZE_WIDE 2u         /* 整排 440 寬 */
 
 /* 契約目錄：數據點名稱與方法的參數名稱（照契約檔的順序；init 訊息要給 weave.lua） */
 typedef struct {

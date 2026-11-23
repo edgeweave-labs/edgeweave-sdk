@@ -49,6 +49,7 @@ void ew_system_free(ew_system *s)
     ew_free(s, s->msgbuf);
     ew_free(s, s->lastshow);
     ew_free(s, s->stash);
+    ew_widgets_free(s);
     s->p.alloc(s->p.ctx, s, 0);
 }
 
@@ -58,6 +59,7 @@ int ew_system_start(ew_system *s)
     if (ew_fg_find(home) == NULL) {
         return -1;
     }
+    ew_widgets_init(s);                    /* 宣告了 [widget] 的 app 先佔一格、讀回上次存的快照與順序（首頁一開機就有內容） */
     ew_fg_launch(s, home, NULL);
     return 0;
 }
@@ -110,6 +112,27 @@ void ew_system_post_touch(ew_system *s, int kind, int x, int y)
     e.kind = (uint8_t)kind;
     e.x = (int16_t)x;
     e.y = (int16_t)y;
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_standby(ew_system *s, int on)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_STANDBY;
+    e.code = (uint8_t)(on != 0);
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_timer_wake(ew_system *s)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_TIMER;
     e.t = s->p.now_ms(s->p.ctx);
     push_ev(s, &e);
 }
@@ -289,7 +312,9 @@ static void apply(ew_system *s, const ew_kact *a)
         }
         break;
     case EW_KACT_NOTIFY:
-        ew_logf(s, "notification center is not available yet");   /* T8 */
+        if (ew_fg_find("notify") != NULL) {
+            ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：通知中心 */
+        }
         break;
     case EW_KACT_REFRESH:
         full_refresh(s);
@@ -348,7 +373,35 @@ static void handle_event(ew_system *s, const ew_ev *e)
     int n, i;
 
     switch (e->type) {
+    case EW_EV_STANDBY:
+        ew_fg_standby(s, e->code);
+        break;
+    case EW_EV_TIMER:
+        ew_fg_standby_refresh(s);
+        break;
     case EW_EV_KEY:
+        if (e->pkey >= 0 && e->pkey < EW_PKEY_COUNT) {
+            uint8_t *sw = &s->swallow_key[e->pkey];
+            if (s->standby) {                /* 待機中按任何一顆鍵：回到原來那一頁，這一下按鍵不送給 app */
+                if (e->pkey == EW_PKEY_LEFT && e->code == EW_KEY_CLICK) {
+                    ++s->home_taken;          /* 左鍵點一下在投遞時就記了一次 HOME：這一次用來離開待機 */
+                }
+                ew_fg_standby(s, 0);
+                *sw = (e->code == EW_KEY_CLICK) ? 0 : 1;
+                break;
+            }
+            if (*sw != 0) {                   /* 離開待機的那一下按鍵：吃掉直到這顆鍵的 click */
+                if (e->code == EW_KEY_DOWN && *sw == 2) {
+                    *sw = 0;                  /* 已經放開、沒有 click（長按）：這是新的一下 */
+                } else {
+                    *sw = (e->code == EW_KEY_UP) ? 2 : (e->code == EW_KEY_CLICK ? 0 : *sw);
+                    if (e->pkey == EW_PKEY_LEFT && e->code == EW_KEY_CLICK) {
+                        ++s->home_taken;
+                    }
+                    break;
+                }
+            }
+        }
         if (e->pkey == EW_PKEY_VOL_DOWN && !s->rescue_done) {      /* 救援組合鍵：開機後 5 秒內按下音量－，要連續按住 5 秒 */
             if (e->code == EW_KEY_DOWN && (uint32_t)(e->t - s->boot_ms) <= EW_RESCUE_WINDOW_MS) {
                 s->vold_t = e->t != 0 ? e->t : 1u;
@@ -362,11 +415,24 @@ static void handle_event(ew_system *s, const ew_ev *e)
         }
         break;
     case EW_EV_TOUCH:
+        if (s->standby) {                    /* 待機中碰一下：回到原來那一頁，這一下接觸不送給 app */
+            ew_fg_standby(s, 0);
+            s->swallow = !(e->kind == 1 || e->kind == 4);
+            s->swallow_tap = e->kind == 4;
+            break;
+        }
         if (s->swallow) {                    /* light sleep 被觸控叫醒的那一下：吃掉，直到放開（tap 或 up） */
             if (e->kind == 1 || e->kind == 4) {
                 s->swallow = 0;
+                s->swallow_tap = e->kind == 4;      /* 放開（up）之後緊跟著的 tap 也是同一下接觸 */
             }
             break;
+        }
+        if (s->swallow_tap) {
+            s->swallow_tap = 0;
+            if (e->kind == 1) {
+                break;
+            }
         }
         deliver_touch(s, e);
         break;
@@ -490,6 +556,15 @@ void ew_system_info_get(const ew_system *s, ew_system_info *out)
     out->full_refreshes = s->full_refreshes;
     out->rescues = s->rescues;
     out->hub = s->hub;
+    out->standby = s->standby;
+    out->widget_passes = s->passes;
+    {
+        unsigned i, u = 0;
+        for (i = 0; i < s->nnotices; ++i) {
+            u += s->notices[i].unread ? 1u : 0u;
+        }
+        out->notify_unread = u;
+    }
     if (s->rt != NULL) {
         rt_stats st;
         rt_stats_get(s->rt, &st);
