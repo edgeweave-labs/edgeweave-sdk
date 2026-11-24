@@ -34,6 +34,14 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     ew_keymap_default(&km);
     ew_keyroute_init(&s->kr, &km);
     s->boot_ms = s->p.now_ms(s->p.ctx);
+    if (s->p.status != NULL) {             /* Wi-Fi 的起始狀態：之後 ew_system_wifi_changed 才能判斷有沒有翻轉 */
+        ew_status st;
+        memset(&st, 0, sizeof(st));
+        st.battery = -1;
+        st.heap_free_kb = -1;
+        s->p.status(s->p.ctx, &st);
+        s->wifi = st.wifi != 0;
+    }
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
     return s;
@@ -162,11 +170,50 @@ void ew_system_keymap_get(ew_system *s, ew_keymap *out)
     ew_unlock(s);
 }
 
+/* Wi-Fi 或 Hub 連線翻轉：記下快照過期，並向前景 app 發 sys.status 的 changed（{wifi, hub}）。只在旗標真的變了才呼叫（墨水屏：沒變就不重畫）。 */
+static void post_status_changed(ew_system *s)
+{
+    ew_ev e;
+    ncbor_w w;
+
+    ++s->status_gen;
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_DATA;
+    memcpy(e.cap, "status", 6);
+    memcpy(e.name, "changed", 7);
+    ncbor_w_init(&w, e.val, sizeof(e.val));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "wifi");
+    ncbor_w_bool(&w, s->wifi != 0);
+    ncbor_w_text(&w, "hub");
+    ncbor_w_bool(&w, s->hub != 0);
+    if (w.overflow) {
+        return;
+    }
+    e.vlen = (uint8_t)w.len;
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_wifi_changed(ew_system *s, int up)
+{
+    const int was = s->wifi != 0;
+
+    s->wifi = up != 0;
+    if (was != (up != 0)) {
+        post_status_changed(s);
+    }
+}
+
 void ew_system_hub_changed(ew_system *s, int connected)
 {
     ew_ev e;
+    const int was = s->hub != 0;
 
     s->hub = connected != 0;
+    if (was != (connected != 0)) {
+        post_status_changed(s);
+    }
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_HUB;
     e.code = (uint8_t)(connected != 0);

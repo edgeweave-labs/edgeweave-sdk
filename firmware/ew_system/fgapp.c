@@ -136,7 +136,8 @@ static int pass_due(const ew_system *s)
     if (!any) {
         return 0;
     }
-    return !s->pass_ever || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
+    /* Wi-Fi／Hub 連線翻轉過：「本機」小格的連線字樣過期了，不管距離上一輪多久都要重跑（只有翻轉才會，不是每次都跑） */
+    return !s->pass_ever || s->status_gen != s->pass_gen || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
 }
 
 int ew_fg_in_pass(const ew_system *s)
@@ -154,6 +155,7 @@ void ew_fg_go_home(ew_system *s, const char *notice)
             return;
         }
         s->pass_active = 1;
+        s->pass_gen = s->status_gen;           /* 這一輪之後才翻轉的，下一輪再補 */
         s->pass_i = 0;
         snprintf(s->pass_notice, sizeof(s->pass_notice), "%s", notice != NULL ? notice : "");
     }

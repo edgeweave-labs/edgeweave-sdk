@@ -139,6 +139,9 @@ struct ew_system {
     unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
     int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開（待機中不吃：那一下接觸是滑桿解鎖的起點；2＝滑動中解鎖，吃到放開、後面沒有 tap） */
     volatile int hub;
+    volatile int wifi;                   /* 平台最後一次回報的 Wi-Fi 狀態（ew_system_wifi_changed）；和 hub 一起決定「狀態變了」 */
+    volatile unsigned status_gen;        /* Wi-Fi 或 Hub 連線翻轉一次就加一（sys.status 的 changed 資料點也是這時候發） */
+    unsigned pass_gen;                   /* 上一輪小工具快照更新（pass）開始時的 status_gen：不一樣＝狀態變過，快照過期了 */
 
     /* 前景 */
     int fg_kind;

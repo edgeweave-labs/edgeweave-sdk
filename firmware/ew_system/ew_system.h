@@ -170,6 +170,9 @@ void ew_system_woke(ew_system *s, int by_touch);
 void ew_system_keymap_get(ew_system *s, ew_keymap *out);
 /* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
 void ew_system_hub_changed(ew_system *s, int connected);
+/* Wi-Fi 狀態變了（Wi-Fi 事件的 task 呼叫；up＝已拿到 IP）。和 ew_system_hub_changed 一樣：旗標真的翻轉時，系統層（1）向前景 app 發 sys.status 的 changed 資料點
+ * （{wifi, hub}，app 用 status:on("changed", fn) 訂閱），（2）把「小工具快照已過期」記下來，下一次回首頁的快照更新（pass）不受 20 秒間隔限制。沒有翻轉就什麼都不做。 */
+void ew_system_wifi_changed(ew_system *s, int up);
 
 /* ---- node_core 的 hook（node_platform.on_publish／scene_gate／scene_stash 的 ctx 都給 ew_system 指標） */
 void ew_system_on_publish(void *s, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
