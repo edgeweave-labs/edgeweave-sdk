@@ -18,10 +18,15 @@ static const char *const M_RENDER[] = {"render"};
 static const char *const M_APPS[] = {"list", "launch", "stop"};
 static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
-static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post"};
+static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post", "clear"};
+static const char *const M_CHROME[] = {"set", "get"};
+static const char *const M_APP[] = {"get", "keep_awake"};
+static const char *const M_NETSTATUS[] = {"get"};
+static const char *const M_NETHTTP[] = {"request", "get"};
+static const char *const M_HAPTIC[] = {"play"};
 static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
-static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage"};
+static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage", "app_perm"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
 /* ---- 小工具 */
@@ -143,9 +148,18 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "apps", "sys.apps", k_empty_spec, sizeof(k_empty_spec), EW_PROV_APPS, EW_ROLE_NONE, M_APPS, 3);
     add_cap(s, "status", "sys.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_STATUS, EW_ROLE_NONE, M_GET, 1);
     add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
-    add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 4);
-    add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 9);
+    add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 5);
+    add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 10);
     add_cap(s, "softkeys", "sys.softkeys", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SOFTKEYS, EW_ROLE_NONE, M_SOFTKEYS, 2);
+    add_cap(s, "chrome", "ui.chrome", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CHROME, EW_ROLE_NONE, M_CHROME, 2);
+    add_cap(s, "app", "sys.app", k_empty_spec, sizeof(k_empty_spec), EW_PROV_APP, EW_ROLE_NONE, M_APP, 2);
+    add_cap(s, "netstatus", "net.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETSTATUS, 1);
+    if (s->p.http != NULL) {                              /* 沒有網路提供者的平台：net.http 不出現（app 要它就是「這台裝置上沒有」） */
+        add_cap(s, "http", "net.http", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETHTTP, 2);
+    }
+    if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
+        add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);
+    }
 }
 
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id)
@@ -311,6 +325,18 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         spare = t;
         s->open_arg[0] = '\0';
     }
+    if (strcmp(def->id, "ask") == 0 && s->ask_app[0] != '\0') {      /* 詢問頁：哪個 app、問哪一類權限（只用一次） */
+        char arg[48];
+        uint8_t *t;
+        snprintf(arg, sizeof(arg), "%s:%s", s->ask_app, ew_perm_name(s->ask_perm));
+        if (ew_cbor_map_set_text(cur, slen, "ask", arg, spare, 4096, &slen) != 0) {
+            return 0;
+        }
+        t = cur;
+        cur = spare;
+        spare = t;
+        s->ask_app[0] = '\0';
+    }
     if (s->home_panel != 0 && strcmp(def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {   /* 首頁要停在通知那一片（只用一次） */
         uint8_t *t;
         if (ew_cbor_map_set_text(cur, slen, "panel", "notify", spare, 4096, &slen) != 0) {
@@ -331,7 +357,7 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         slen = plen;
     }
     ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-    ncbor_w_map(&w, 6);
+    ncbor_w_map(&w, 7);
     ncbor_w_text(&w, "op");
     ncbor_w_text(&w, "init");
     ncbor_w_text(&w, "app");
@@ -366,11 +392,23 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
     ncbor_w_text(&w, "settings");
     ncbor_w_raw(&w, sbytes, slen);
     ncbor_w_text(&w, "store");
-    ncbor_w_map(&w, 0);
+    (void)ew_store_put_init(s, &w);
+    ncbor_w_text(&w, "store_limit");
+    ncbor_w_uint(&w, EW_STORE_MAX);
     return w.overflow ? 0 : w.len;
 }
 
 /* ---- app → 系統 */
+
+void ew_apphost_drop_pending(ew_system *s)
+{
+    unsigned i;
+    for (i = 0; i < s->npend; ++i) {
+        ew_free(s, s->pend[i].args);
+        s->pend[i].args = NULL;
+    }
+    s->npend = 0;
+}
 
 void ew_apphost_reset_app(ew_system *s)
 {
@@ -380,6 +418,8 @@ void ew_apphost_reset_app(ew_system *s)
         s->pend[i].args = NULL;
     }
     s->npend = 0;
+    ew_net_drop(s);                         /* 排著的網路請求跟著 app 一起丟掉 */
+    s->keep_on = 0;                         /* 保持清醒的要求只在 app 在前景時有效 */
     s->nsubs = 0;
     s->nhandles = 0;
     s->fail[0] = '\0';
@@ -414,8 +454,10 @@ int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n)
     char method[40] = "", name[16] = "";
     const char *msg = "";
     size_t msg_len = 0;
-    const uint8_t *args = NULL;
-    size_t args_len = 0;
+    const uint8_t *args = NULL, *value = NULL;
+    size_t args_len = 0, value_len = 0;
+    const char *skey = "";
+    size_t skey_len = 0;
 
     ncbor_r_init(&r, cbor, n);
     if (ncbor_r_map(&r, &pairs) != 0) {
@@ -458,6 +500,16 @@ int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n)
             if (ew_r_str(&r, &msg, &msg_len) != 0) {
                 return -1;
             }
+        } else if (kl == 3 && memcmp(k, "key", 3) == 0) {
+            if (ew_r_str(&r, &skey, &skey_len) != 0) {
+                return -1;
+            }
+        } else if (kl == 5 && memcmp(k, "value", 5) == 0) {
+            if (ncbor_r_skip(&r) != 0) {
+                return -1;
+            }
+            value = cbor + st;
+            value_len = r.pos - st;
         } else if (kl == 4 && memcmp(k, "args", 4) == 0) {
             if (ncbor_r_skip(&r) != 0) {
                 return -1;
@@ -504,7 +556,9 @@ int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n)
             p->args_len = args_len;
             ++s->npend;
         }
-    }                                       /* store_set 等其他訊息：這一波不處理（weave.store 的持久化是 M3） */
+    } else if (strcmp(op, "store_set") == 0) {
+        ew_store_set(s, skey, skey_len, value, value_len, value == NULL || (value_len == 1 && value[0] == 0xf6));   /* nil＝刪掉這個鍵 */
+    }
     return 0;
 }
 
@@ -552,6 +606,20 @@ static void reply_error(ew_system *s, int64_t id, const char *error)
     send_msg(s, w.len);
 }
 
+void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen)
+{
+    if (rlen == 0 || rlen == EW_DEFERRED) {
+        reply_error(s, id, "result_too_large");
+        return;
+    }
+    reply_result(s, id, rlen);
+}
+
+void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error)
+{
+    reply_error(s, id, error);
+}
+
 static int method_allowed(const ew_cap *c, const char *method)
 {
     unsigned i;
@@ -563,7 +631,7 @@ static int method_allowed(const ew_cap *c, const char *method)
     return 0;
 }
 
-/* 前景 show 的紀錄：記下最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用）（原樣，Lua 的字串已轉成 text） */
+/* 前景 show 的紀錄：記下最後一次 show 的 args（還沒附加外框的原樣；Lua 的字串已轉成 text）：設定頁「清除殘影」與整分鐘重畫外框都拿它再畫一次 */
 static void remember_show(ew_system *s, const uint8_t *args, size_t n)
 {
     if (s->lastshow == NULL) {
@@ -609,22 +677,28 @@ static int do_call(ew_system *s, ew_pending *c)
             reply_error(s, c->id, "bad_args: cannot encode the arguments");
             return 0;
         }
-        if (strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0 && ew_softkeys_active(s)) {
-            const size_t clen = ew_softkeys_compose(s, s->argbuf, alen, s->msgbuf, EW_MSG_MAX);   /* App 設了軟鍵標籤：窄帶附加在場景最後面（疊在最上面） */
-            if (clen > 0 && clen <= EW_ARG_MAX) {
-                memcpy(s->argbuf, s->msgbuf, clen);
-                alen = clen;
+        {
+            const int is_show = strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0;
+            const uint8_t *out_args = s->argbuf;
+            size_t out_len = alen;
+            if (is_show) {                  /* 系統的外框（狀態列、標題列、軟鍵窄帶）附加在場景最後面（疊在最上面）才交給節點 */
+                const size_t clen = ew_chrome_compose(s, s->argbuf, alen, s->msgbuf, EW_MSG_MAX);
+                if (clen > 0 && clen <= EW_ARG_MAX) {
+                    out_args = s->msgbuf;
+                    out_len = clen;
+                }
             }
-        }
-        if (node_local_call(s->node, cap->id, c->method, s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
-            reply_error(s, c->id, "local_call_failed");
-            return 0;
+            if (node_local_call(s->node, cap->id, c->method, out_args, out_len, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
+                reply_error(s, c->id, "local_call_failed");
+                return 0;
+            }
         }
         if (strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0) {
             const uint8_t *ok;
             size_t okn;
             if (ew_cbor_map_find(s->outbuf, rlen, "ok", &ok, &okn) == 0 && okn == 1 && ok[0] == 0xf5) {
                 remember_show(s, s->argbuf, alen);
+                ++s->shown_gen;
             }
         }
         break;
@@ -646,6 +720,21 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_SOFTKEYS:
         rlen = ew_prov_softkeys(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_CHROME:
+        rlen = ew_prov_chrome(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_APP:
+        rlen = ew_prov_app(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_HAPTIC:
+        rlen = ew_prov_haptic(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_NET:
+        rlen = ew_prov_net(s, cap, c->method, c->id, c->args, c->args_len);
+        if (rlen == EW_DEFERRED) {          /* 排進同步窗口，回覆晚一點才送（ew_net_run） */
+            return 0;
+        }
         break;
     case EW_PROV_SETTINGS:
         if (!method_allowed(cap, c->method)) {
@@ -805,4 +894,41 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
         }
     }
     return 0;
+}
+
+/* 前景 app 最後一張畫面（沒附加外框的原樣）重新附加外框再畫一次：整分鐘、未讀數或連線變了（chrome.c）、設定頁的「清除殘影」（refresh＝full）用。
+ * 前景不是 app、或這個 app 還沒畫過就什麼都不做。 */
+void ew_present_last(ew_system *s, const char *refresh)
+{
+    const ew_cap *screen = NULL;
+    const uint8_t *src = s->lastshow;
+    size_t alen = s->lastshow_len, rlen = 0, clen;
+    unsigned i;
+
+    if (s->fg_kind != EW_FG_APP || s->lastshow == NULL || s->lastshow_len == 0) {
+        return;
+    }
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "display.scene") == 0) {
+            screen = &s->lcaps[i];
+            break;
+        }
+    }
+    if (screen == NULL) {
+        return;
+    }
+    if (refresh != NULL) {
+        if (ew_cbor_map_set_text(s->lastshow, s->lastshow_len, "refresh", refresh, s->argbuf, EW_ARG_MAX, &alen) != 0) {
+            return;
+        }
+        src = s->argbuf;
+    }
+    clen = ew_chrome_compose(s, src, alen, s->msgbuf, EW_MSG_MAX);
+    if (clen > 0 && clen <= EW_ARG_MAX) {
+        src = s->msgbuf;
+        alen = clen;
+    }
+    if (node_local_call(s->node, screen->id, "show", src, alen, s->outbuf, EW_OUT_MAX, &rlen) == 0 && refresh != NULL && strcmp(refresh, "full") == 0) {
+        ++s->full_refreshes;
+    }
 }

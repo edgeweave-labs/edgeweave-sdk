@@ -65,6 +65,7 @@ void ew_fg_stop(ew_system *s)
 {
     rt *old;
 
+    ew_store_flush(s);                      /* 這個 app 的 weave.store 改過還沒存的先存好 */
     ew_lock(s);
     old = s->rt;
     s->rt = NULL;                           /* 先在鎖裡拿掉指標：投遞 HOME 的 task 不會再碰到快被釋放的 rt */
@@ -228,6 +229,7 @@ void ew_fg_standby(ew_system *s, int on)
     if (strcmp(s->standby_prev, "~remote") == 0 || s->standby_prev_kind == EW_FG_REMOTE) {
         ew_fg_open_remote(s);
     } else {
+        s->fg_reason = "unlock";
         ew_fg_launch(s, s->standby_prev[0] != '\0' ? s->standby_prev : home_id(s), NULL);
     }
 }
@@ -259,6 +261,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         lock_set(s, 0);
     }
     def = ew_fg_find(id);
+    ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, "standby") == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
     ew_fg_stop(s);
     if (def == NULL) {
         snprintf(why, sizeof(why), "找不到 app：%.40s", id);
@@ -277,6 +280,11 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         fail_app(s, def, why);
         return;
     }
+    ew_chrome_reset(s, def);                /* 外框回到 app.toml 的預設；權限、weave.store 讀進來；整分鐘從現在算起 */
+    ew_perm_load(s, def);
+    s->fg_def = def;
+    ew_store_load(s, def);
+    ew_app_minute_arm(s);
     heap = def->heap_limit != 0 ? def->heap_limit : (s->p.heap_limit != 0 ? s->p.heap_limit : EW_SYS_DEFAULT_HEAP_LIMIT);
     if (heap > EW_SYS_MAX_HEAP_LIMIT) {
         heap = EW_SYS_MAX_HEAP_LIMIT;
@@ -314,6 +322,10 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     (void)rt_deliver(r, s->msgbuf, len);
     ew_apphost_announce_offline(s);
     ew_fg_after_turn(s);
+    if (!pass && s->rt == r) {
+        ew_app_foreground(s);               /* 啟動完成（它的 main 跑完、訂閱都登記了）：告訴它到前景了 */
+        s->fg_reason = "launch";
+    }
     if (pass && s->pass_active && s->fg_kind == EW_FG_APP && s->fg_def == def && s->rt == r) {
         /* 快照更新的 app：啟動這一輪（含它發出的呼叫）都處理完了，它的事做完了——請它結束（和 Hub 叫 app 結束同一種 quit 訊息），接著下一個 */
         ncbor_w w;
@@ -332,7 +344,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
 }
 
 /* 一輪事件處理完：先把排著的呼叫一一回覆；再看有沒有錯、HOME、quit、要換的前景。 */
-void ew_fg_after_turn(ew_system *s)
+static void after_turn_inner(ew_system *s)
 {
     char id[sizeof(s->pending_launch)];
 
@@ -370,6 +382,10 @@ void ew_fg_after_turn(ew_system *s)
             return;
         }
         if (s->npend == 0) {
+            if (s->chrome_dirty) {
+                s->chrome_dirty = 0;
+                ew_chrome_refresh(s, 0);
+            }
             if (s->full_req) {                          /* 設定頁的「清除殘影」：app 該畫的都畫完了，整頁刷新一次 */
                 s->full_req = 0;
                 ew_full_refresh(s);
@@ -377,6 +393,12 @@ void ew_fg_after_turn(ew_system *s)
             return;
         }
     }
+}
+
+void ew_fg_after_turn(ew_system *s)
+{
+    after_turn_inner(s);
+    ew_store_flush(s);                      /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
 }
 
 /* 把 Hub 上的 app 借這塊螢幕送來的最後一張畫面變成前景 */
@@ -396,6 +418,7 @@ void ew_fg_open_remote(ew_system *s)
     ncbor_w_text(&w, "scene");
     ncbor_w_raw(&w, s->stash, s->stash_len);
     ew_unlock(s);
+    ew_app_background(s, "switch");
     ew_fg_stop(s);
     alen = w.len;
     s->fg_kind = EW_FG_REMOTE;

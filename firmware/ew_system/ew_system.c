@@ -86,7 +86,7 @@ int ew_system_start(ew_system *s)
 
 /* ---- 投遞（別的 task 呼叫：只放佇列、設旗子） */
 
-static void push_ev(ew_system *s, const ew_ev *e)
+void ew_push_event(ew_system *s, const ew_ev *e)
 {
     unsigned next;
 
@@ -115,12 +115,13 @@ void ew_system_post_key(ew_system *s, int pkey, int code)
         /* HOME 永遠回得來：不等 ui task 空下來，現在就叫正在跑的那一輪停（app 看不到這顆鍵） */
         ew_lock(s);
         ++s->home_posted;
+        s->net_cancel = 1;                  /* 進行中的網路請求盡快放棄 */
         if (s->rt != NULL) {
             rt_request_abort(s->rt);
         }
         ew_unlock(s);
     }
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 void ew_system_post_touch(ew_system *s, int kind, int x, int y)
@@ -133,7 +134,7 @@ void ew_system_post_touch(ew_system *s, int kind, int x, int y)
     e.x = (int16_t)x;
     e.y = (int16_t)y;
     e.t = s->p.now_ms(s->p.ctx);
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 void ew_lock_request(ew_system *s)
@@ -164,7 +165,7 @@ void ew_system_standby(ew_system *s, int on)
     e.type = EW_EV_STANDBY;
     e.code = (uint8_t)(on != 0);
     e.t = s->p.now_ms(s->p.ctx);
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 int ew_system_lock_state(ew_system *s, uint32_t *since_ms)
@@ -187,7 +188,7 @@ void ew_system_timer_wake(ew_system *s)
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_TIMER;
     e.t = s->p.now_ms(s->p.ctx);
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 void ew_system_keymap_get(ew_system *s, ew_keymap *out)
@@ -197,29 +198,11 @@ void ew_system_keymap_get(ew_system *s, ew_keymap *out)
     ew_unlock(s);
 }
 
-/* Wi-Fi 或 Hub 連線翻轉：記下快照過期，並向前景 app 發 sys.status 的 changed（{wifi, hub}）。只在旗標真的變了才呼叫（墨水屏：沒變就不重畫）。 */
+/* Wi-Fi 或 Hub 連線翻轉：記下快照過期，並向前景 app 發 net.status 的 changed（{link, online, hub}），狀態列的網路圖示跟著重畫。只在旗標真的變了才呼叫（墨水屏：沒變就不重畫）。 */
 static void post_status_changed(ew_system *s)
 {
-    ew_ev e;
-    ncbor_w w;
-
     ++s->status_gen;
-    memset(&e, 0, sizeof(e));
-    e.type = EW_EV_DATA;
-    memcpy(e.cap, "status", 6);
-    memcpy(e.name, "changed", 7);
-    ncbor_w_init(&w, e.val, sizeof(e.val));
-    ncbor_w_map(&w, 2);
-    ncbor_w_text(&w, "wifi");
-    ncbor_w_bool(&w, s->wifi != 0);
-    ncbor_w_text(&w, "hub");
-    ncbor_w_bool(&w, s->hub != 0);
-    if (w.overflow) {
-        return;
-    }
-    e.vlen = (uint8_t)w.len;
-    e.t = s->p.now_ms(s->p.ctx);
-    push_ev(s, &e);
+    ew_net_post_changed(s);
 }
 
 void ew_system_wifi_changed(ew_system *s, int up)
@@ -230,6 +213,11 @@ void ew_system_wifi_changed(ew_system *s, int up)
     if (was != (up != 0)) {
         post_status_changed(s);
     }
+}
+
+void ew_system_link_changed(ew_system *s)
+{
+    post_status_changed(s);
 }
 
 void ew_system_hub_changed(ew_system *s, int connected)
@@ -245,7 +233,7 @@ void ew_system_hub_changed(ew_system *s, int connected)
     e.type = EW_EV_HUB;
     e.code = (uint8_t)(connected != 0);
     e.t = s->p.now_ms(s->p.ctx);
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 void ew_system_on_publish(void *sv, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
@@ -262,7 +250,7 @@ void ew_system_on_publish(void *sv, const char *cap_id, const char *data_name, c
     memcpy(e.name, data_name, strlen(data_name));
     memcpy(e.val, cbor, len);
     e.vlen = (uint8_t)len;
-    push_ev(s, &e);
+    ew_push_event(s, &e);
 }
 
 int ew_system_scene_gate(void *sv, int origin)
@@ -342,28 +330,7 @@ static int pop_ev(ew_system *s, ew_ev *out)
 
 void ew_full_refresh(ew_system *s)
 {
-    const ew_cap *screen = NULL;
-    size_t alen = 0, rlen = 0;
-    unsigned i;
-
-    if (s->fg_kind != EW_FG_APP || s->lastshow == NULL || s->lastshow_len == 0) {
-        return;
-    }
-    for (i = 0; i < s->nlcaps; ++i) {
-        if (strcmp(s->lcaps[i].kind, "display.scene") == 0) {
-            screen = &s->lcaps[i];
-            break;
-        }
-    }
-    if (screen == NULL) {
-        return;
-    }
-    if (ew_cbor_map_set_text(s->lastshow, s->lastshow_len, "refresh", "full", s->argbuf, EW_ARG_MAX, &alen) != 0) {
-        return;
-    }
-    if (node_local_call(s->node, screen->id, "show", s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) == 0) {
-        ++s->full_refreshes;
-    }
+    ew_present_last(s, "full");
 }
 
 static void deliver_key(ew_system *s, int role, int code)
@@ -602,6 +569,9 @@ static void handle_event(ew_system *s, const ew_ev *e)
             }
             break;
         }
+        if (ew_chrome_touch(s, e->kind, e->x, e->y)) {       /* 狀態列與標題列是系統的：鈴鐺、返回、齒輪由系統處理 */
+            break;
+        }
         if (swipe_filter(s, e)) {
             break;
         }
@@ -619,6 +589,44 @@ static void handle_event(ew_system *s, const ew_ev *e)
         if (s->fg_kind == EW_FG_APP) {
             ew_apphost_hub_changed(s, e->code);
             ew_fg_after_turn(s);
+        }
+        break;
+    case EW_EV_NET:
+        ew_chrome_resample(s);                  /* 4G、借網路的狀態（和電量同一份快取） */
+        if (s->fg_kind == EW_FG_APP && !s->standby) {
+            const ew_cap *cap = ew_apphost_find_cap(s, "netstatus");
+            uint8_t buf[64];
+            ncbor_w w;
+            ncbor_w_init(&w, buf, sizeof(buf));
+            (void)ew_net_state_put(s, &w);
+            if (cap != NULL && !w.overflow) {
+                ew_apphost_deliver_data(s, cap, "changed", buf, w.len);
+                ew_fg_after_turn(s);
+            }
+            ew_chrome_refresh(s, 0);          /* 狀態列的網路圖示 */
+        }
+        break;
+    case EW_EV_SYNC:
+        if (s->fg_kind == EW_FG_APP && !s->standby) {
+            const ew_cap *cap = ew_apphost_find_cap(s, "netstatus");
+            uint8_t buf[64];
+            ncbor_w w;
+            int64_t at;
+            ew_lock(s);
+            at = s->last_sync;
+            ew_unlock(s);
+            ncbor_w_init(&w, buf, sizeof(buf));
+            ncbor_w_map(&w, 3);
+            ncbor_w_text(&w, "at");
+            ncbor_w_int(&w, at);
+            ncbor_w_text(&w, "requests");
+            ncbor_w_int(&w, (int)e->x);
+            ncbor_w_text(&w, "failed");
+            ncbor_w_int(&w, (int)e->y);
+            if (cap != NULL && !w.overflow) {
+                ew_apphost_deliver_data(s, cap, "synced", buf, w.len);
+                ew_fg_after_turn(s);
+            }
         }
         break;
     default:
@@ -707,6 +715,19 @@ static void trigger_rescue(ew_system *s)
     }
 }
 
+/* app 被移除：資料跟著 app 走（weave.store、App 設定、權限、小工具快照、發過的通知）。它正在前景就先停掉。 */
+void ew_system_app_removed(ew_system *s, const char *app_id)
+{
+    if (s->fg_def != NULL && strcmp(s->fg_def->id, app_id) == 0) {
+        ew_fg_go_home(s, NULL);
+    }
+    ew_store_drop(s, app_id);
+    ew_settings_drop_app(s, app_id);
+    ew_perm_drop(s, app_id);
+    ew_widget_drop(s, app_id);
+    ew_notify_drop_app(s, app_id);
+}
+
 void ew_system_launch(ew_system *s, const char *id)
 {
     ew_fg_launch(s, id, NULL);
@@ -728,6 +749,8 @@ void ew_system_step(ew_system *s)
         rt_tick(s->rt);
         ew_fg_after_turn(s);
     }
+    ew_net_run(s);                          /* 同步窗口：排著的網路請求在這裡送 */
+    ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
         (s->sample_req || (uint32_t)(now - s->last_sample) >= EW_SAMPLE_MS)) {
@@ -765,6 +788,10 @@ int ew_system_wait_ms(ew_system *s)
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
+    w = min_wait(w, ew_app_minute_wait_ms(s));
+    if (s->nhttpq > 0) {
+        w = 0;
+    }
     if (s->vold_t != 0 && !s->rescue_done) {
         const int32_t d = (int32_t)(s->vold_t + EW_RESCUE_HOLD_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);

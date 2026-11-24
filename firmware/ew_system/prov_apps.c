@@ -4,9 +4,9 @@
 
 #include "ew_sys_priv.h"
 
-static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current)
+static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current, const uint8_t *icon, size_t icon_len)
 {
-    ncbor_w_map(w, 5);
+    ncbor_w_map(w, icon != NULL ? 6 : 5);
     ncbor_w_text(w, "id");
     ncbor_w_text(w, id);
     ncbor_w_text(w, "name");
@@ -17,6 +17,10 @@ static void put_entry(ncbor_w *w, const char *id, const char *name, const char *
     ncbor_w_text(w, tag);
     ncbor_w_text(w, "current");
     ncbor_w_bool(w, current);
+    if (icon != NULL) {                    /* app.toml 的 icon（48×48、1 bit、288 位元組）；沒有就省略，畫的人畫預設圖示 */
+        ncbor_w_text(w, "icon");
+        ncbor_w_bytes(w, icon, icon_len);
+    }
 }
 
 static size_t finish(ew_system *s, const ncbor_w *w)
@@ -46,10 +50,10 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             if (d->hidden) {
                 continue;
             }
-            put_entry(&w, d->id, d->name, d->mark, "", s->fg_kind == EW_FG_APP && s->fg_def == d);
+            put_entry(&w, d->id, d->name, d->mark, "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len);
         }
         if (has_stash) {                    /* Hub 上的 app 借這塊螢幕送來的最後一張畫面 */
-            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE);
+            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0);
         }
         return finish(s, &w);
     }
@@ -132,17 +136,14 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     if (s->p.status != NULL) {
         s->p.status(s->p.ctx, &st);
     }
+    ew_chrome_note_battery(s, st.battery);                  /* 狀態列與 sys.status 讀同一個來源、同一個值 */
     up_s = (s->p.now_ms(s->p.ctx) - s->boot_ms) / 1000u;
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 9);
+    ncbor_w_map(&w, 7);
     ncbor_w_text(&w, "name");
     ncbor_w_text(&w, s->node->cfg.name != NULL ? s->node->cfg.name : "");
     ncbor_w_text(&w, "version");
     ncbor_w_text(&w, s->node->cfg.fw_version != NULL ? s->node->cfg.fw_version : "unknown");
-    ncbor_w_text(&w, "wifi");
-    ncbor_w_bool(&w, st.wifi != 0);
-    ncbor_w_text(&w, "hub");
-    ncbor_w_bool(&w, s->hub != 0);
     ncbor_w_text(&w, "battery");
     ncbor_w_int(&w, st.battery);
     ncbor_w_text(&w, "boots");

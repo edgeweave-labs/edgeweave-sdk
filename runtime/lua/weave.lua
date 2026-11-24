@@ -99,11 +99,13 @@ end
 
 -- ---------------------------------------------------------------- 持久化（weave.store）
 
--- app 自己的小設定，Hub 重啟之後還在：Hub 端每個 app 一個 JSON 檔（見 hub/apphost.py）。get 讀的是啟動時 Hub 送來的快取，不等 Hub；
--- set 先改快取再通知 Hub 寫檔（寫失敗只進 trace，app 這一輪照用新值）。值只能是 布林、數字、字串，或這些組成的表（深度最多 6、整份檔最大 256 KB）；
--- set(key, nil) 是刪掉。拿到的表是複本，改它不會動到存的東西。沒有 Hub 的存放處（沙箱、測試）時，值只活到 app 結束。
+-- app 自己的小資料，重開機之後還在：Hub 端每個 app 一個 JSON 檔（見 hub/apphost.py），裝置端每個 app 一份 CBOR 存在 sys 分區（firmware/ew_system/store.c）。
+-- get 讀的是啟動時送來的快取，不等任何東西；set 先改快取再通知存放處寫檔（寫失敗只進 log，app 這一輪照用新值）。值只能是 布林、數字、字串，或這些組成的表（深度最多 6）。
+-- 整份的大小有上限（Hub 256 KB、裝置 16 KB；init 訊息的 store_limit 告訴 app，weave.store.limit 讀得到）：set 回 true；超過就不改、回 false, "store_full: ..."（其他不合法的用法照舊丟錯）。
+-- set(key, nil) 是刪掉（回 true）。拿到的表是複本，改它不會動到存的東西。app 被移除時整份一起刪。沒有存放處（沙箱、測試）時，值只活到 app 結束。
 local STORE_MAX_DEPTH = 6
 local store_data = {}
+local store_limit = nil      -- 位元組；nil＝Lua 這一端不擋（由存放處擋）
 
 local function store_check(v, depth)
   local t = type(v)
@@ -125,6 +127,38 @@ local function store_copy(v)
   return out
 end
 
+-- CBOR 編碼後的大小（和 C 端算的一樣：標頭 1 到 9 個位元組＋內容）；只拿來擋上限，所以不用真的編碼
+local function cbor_head(n)
+  if n < 24 then return 1 elseif n < 256 then return 2 elseif n < 65536 then return 3 elseif n < 4294967296 then return 5 end
+  return 9
+end
+
+local function cbor_size(v)
+  local t = type(v)
+  if t == "boolean" then return 1 end
+  if t == "string" then return cbor_head(#v) + #v end
+  if t == "number" then
+    if math.type(v) == "integer" then return cbor_head(v < 0 and -1 - v or v) end
+    return 9
+  end
+  local n, size = 0, 0
+  local arr = true
+  for k in pairs(v) do n = n + 1; if math.type(k) ~= "integer" then arr = false end end
+  size = cbor_head(n)
+  for k, x in pairs(v) do size = size + cbor_size(k) + cbor_size(x) end
+  return size
+end
+
+local function store_bytes(extra_key, extra_value)
+  local total = 1
+  local n = 0
+  for k, v in pairs(store_data) do
+    if k ~= extra_key then total = total + cbor_size(k) + cbor_size(v); n = n + 1 end
+  end
+  if extra_value ~= nil then total = total + cbor_size(extra_key) + cbor_size(extra_value); n = n + 1 end
+  return total - 1 + cbor_head(n)
+end
+
 weave.store = {}
 
 function weave.store.get(key)
@@ -139,9 +173,19 @@ function weave.store.set(key, value)
   if value ~= nil and not store_check(value, 1) then
     error("weave.store.set 的值只能是布林、數字、字串或它們組成的表（深度最多 " .. STORE_MAX_DEPTH .. "）", 2)
   end
+  if value ~= nil and store_limit and store_bytes(key, value) > store_limit then
+    return false, "store_full: the store of this app can hold " .. store_limit .. " bytes"
+  end
   store_data[key] = store_copy(value)
   P.send({ op = "store_set", key = key, value = value })
+  return true
 end
+
+-- 這個 app 的存放整份最多多少位元組（nil＝這個環境沒有 Lua 端的上限）
+function weave.store.limit() return store_limit end
+
+-- 目前用了多少位元組（CBOR 編碼後的大小，和上限同一個算法）
+function weave.store.used() return store_bytes(nil, nil) end
 
 local function call(cap, method, argnames, ...)
   if not co_isyieldable() then error("方法只能在主程式或回呼裡呼叫", 3) end
@@ -219,6 +263,7 @@ function weave._on_message(msg)
     weave.settings = msg.settings or {}
     weave.app_id = msg.app
     for k, v in pairs(msg.store or {}) do store_data[k] = v end
+    store_limit = msg.store_limit
     for name, n in pairs(msg.needs or {}) do
       needs["\0" .. name] = true
       local built = {}

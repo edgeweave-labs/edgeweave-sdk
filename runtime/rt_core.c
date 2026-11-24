@@ -22,6 +22,8 @@ extern const char rt_layout_photo_half_src[];
 extern const size_t rt_layout_photo_half_len;
 extern const char rt_forecast_src[];
 extern const size_t rt_forecast_len;
+extern const char rt_ui_src[];
+extern const size_t rt_ui_len;
 
 #define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
 #define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
@@ -424,6 +426,12 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
         return r;
     }
     lua_pop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    if (!run_embedded(L, rt_ui_src, rt_ui_len, "=ui", 1)) {      /* weave.ui：給每個 app 的畫面零件庫（要在 layout 之後：它用 weave.layout 的點擊判定） */
+        set_init_error(r, "ui.lua", lua_tostring(L, -1));
+        return r;
+    }
+    lua_pop(L, 1);
     lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
     return r;
 }
@@ -561,6 +569,11 @@ int rt_quit_requested(const rt *r)
 void rt_request_abort(rt *r)
 {
     r->abort_req = 1;
+}
+
+void rt_clear_abort(rt *r)
+{
+    r->abort_req = 0;
 }
 
 void rt_stats_get(const rt *r, rt_stats *out)

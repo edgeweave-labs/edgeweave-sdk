@@ -162,7 +162,7 @@ the field's comment. Examples already in the file: `display.scene.spec.emissive`
 | `actuator.led` | Set an LED colour | Device | `control` |
 | `audio.tone` | Play a tone | Device | `control` |
 | `node.sleep` | "Come back in N seconds" hints, the `woke` data point, `hold` for debugging | Device that sleeps, simulated sleepy device | `control` |
-| `sys.clock` | Current date and time with its source (RTC, SNTP, host) | Device, host services | `read` |
+| `sys.clock` | Current date and time with its source (RTC, SNTP, host), and the `minute` event | Device, host services | `read` |
 | `sys.firmware` | Running firmware version, over-the-air write, restart, rescue | Device | `control` |
 | `sys.log` | Ring buffer of the device's log, readable after a reboot | Device | `read` |
 | `raster.text` | Render any text (including CJK) to a 1-bit mask | Host services; the device's system layer | `read` |
@@ -171,8 +171,9 @@ the field's comment. Examples already in the file: `display.scene.spec.emissive`
 | `host.actions` | A catalogue of actions an app can offer as keys, defined in a host config file ([host actions](reference/host-actions.md)) | Host services | `control` |
 | `ha.entity` | Read Home Assistant entities, subscribe to changes, daily forecast | Host services | `read` |
 | `ha.control` | Call Home Assistant services on an allow-listed set of entities | Host services | `control` |
-| `ai.llm`, `net.http` | A language-model completion; an HTTP request made on the caller's behalf | Declared, no provider ships yet | `network` |
-| `sys.apps`, `sys.status`, `sys.notify`, `ui.widget`, `sys.softkeys` | The device's own system layer: app list and launcher, status page, notification centre, home-screen widgets, an app's own labels and functions for the two grey cover keys | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control`, `control` |
+| `ai.llm` | A language-model completion | Declared, no provider ships yet | `network` |
+| `sys.apps`, `sys.status`, `sys.notify`, `ui.widget`, `sys.softkeys`, `ui.chrome`, `sys.app`, `net.status`, `haptic.pulse` | The device's own system layer: app list and launcher, device facts, notification centre, home-screen widgets, an app's own labels for the two grey cover keys, the status bar and title row with the app's usable rectangle, app lifecycle and keep-awake, network state, the vibration motor (boards that have one) | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control`, `control`, `control`, `control`, `read`, `control` |
+| `net.http` | App HTTP requests, queued and sent in the system's sync windows (the radio is never controlled by an app); permission `net` is asked per app | Device system layer (a Wi-Fi, later 4G and borrowed-link provider) | `network` |
 | `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
 | `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |
 

@@ -2,7 +2,8 @@
 
 這支只管「嵌入格式」：給它已經讀好、驗證過的 app（見 generate 的說明），產生 C 檔。它不認識平台：讀 app.toml 與驗證
 （和 Hub 上的 app 同一份規則，hub/apphost.py 的 load_app）由平台的 tools/embed_sysapps.py 做，那支才是建置時呼叫的指令列入口。
-app 的欄位（平台讀好之後交進來）：spec（id、needs、settings、decls、widget）、name、mark、order、heap_kb、hidden、system、widget、files。
+app 的欄位（平台讀好之後交進來）：spec（id、needs、settings、decls、widget、ui、refresh）、name、mark、order、heap_kb、hidden、system、widget、files、icon
+（icon：48×48、1 bit 的 288 位元組點陣或 None；由平台的 tools/appicon.py 從 app.toml 的 icon 轉好）。
 輸出同時帶「契約目錄」：每個能力種類的數據點名稱與方法的參數名稱（裝置端的 init 訊息要照契約的順序給 weave.lua），
 以及契約裡型別是 bytes 的欄位名稱（Lua 字串一律編成 bytes，送進節點前要把其他欄位轉回 text）。
 產生是決定性的：同樣的輸入、逐位元組相同的輸出。
@@ -133,6 +134,8 @@ def generate(apps, c=None):
         nd = emit_decls(o, ident, s["decls"])
         settings = cbor.dumps(s["settings"])
         o.append(carray("s_%s" % ident, settings))
+        if a.get("icon"):
+            o.append(carray("ic_%s" % ident, a["icon"]))
         fcs = []
         for j, (path, data) in enumerate(sorted(a["files"].items())):
             o.append(carray("f_%s_%d" % (ident, j), data))
@@ -143,13 +146,16 @@ def generate(apps, c=None):
         s = a["spec"]
         ident = s["id"].replace("-", "_")
         w = a["widget"] or {"sizes": [], "pass": False}
+        rf = s.get("refresh") or {}
         wmask = sum({"small": 1, "wide": 2}[x] for x in w["sizes"])
-        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d, %s, %d}," % (
+        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d, %s, %d, %d, %d, %d, %s, %d}," % (
             cstr(s["id"]), cstr(a["name"]), cstr(a["mark"]), a["order"], 1 if a["system"] else 0, 1 if a["hidden"] else 0, a["heap_kb"] * 1024,
             ident, ident, ident, len(s["needs"]), ident, len(a["files"]), wmask, 1 if w["pass"] else 0,
-            ("sd_%s" % ident) if s["decls"] else "NULL", len(s["decls"])))
+            ("sd_%s" % ident) if s["decls"] else "NULL", len(s["decls"]),
+            {"full": 0, "bare": 1, "fullscreen": 2}[s["ui"]["chrome"]], rf.get("min_seconds", 0), rf.get("max_seconds", 0),
+            ("ic_%s" % ident) if a.get("icon") else "NULL", len(a["icon"]) if a.get("icon") else 0))
     if not order:
-        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0, NULL, 0},")
+        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0, NULL, 0, 0, 0, 0, NULL, 0},")
     o.append("};")
     o.append("const unsigned ew_sysapps_count = %d;" % len(order))
     return "\n".join(o) + "\n"

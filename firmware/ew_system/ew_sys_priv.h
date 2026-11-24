@@ -10,10 +10,11 @@
 #include "ew_system.h"
 #include "node_cbor.h"
 
-#define EW_MAX_LCAPS 20       /* 本機能力表 */
-#define EW_MAX_HANDLES 24     /* 一個 app 最多綁幾個能力 */
-#define EW_MAX_NEEDS 16
-#define EW_MAX_SUBS 16
+#define EW_MAX_LCAPS 28       /* 本機能力表 */
+#define EW_MAX_HANDLES 28     /* 一個 app 最多綁幾個能力 */
+#define EW_MAX_NEEDS 24
+#define EW_MAX_SUBS 24
+#define EW_APP_ID_MAX 28
 #define EW_MAX_PENDING 12     /* 一輪事件裡最多排幾個還沒處理的呼叫 */
 #define EW_INBOX 48
 #define EW_REMOTE_Q 24
@@ -22,7 +23,24 @@
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
 
-enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS, EW_PROV_REMOTE };
+enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_REMOTE };
+
+/* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
+#define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
+#define EW_CHROME_TITLE_H 60u        /* 標題列：y＝38–97（full 才有），最下面 2 px 是細線 */
+#define EW_CHROME_TITLE_MAX 64       /* 標題最多這麼多位元組（含 \0） */
+#define EW_CHROME_ITEMS 40           /* 外框一次最多附加幾個場景元素 */
+
+/* 網路請求佇列（prov_net.c）：net.http 的請求排隊等同步窗口，這一輪事件處理完（ew_system_step）才送 */
+#define EW_HTTPQ 4
+#define EW_KEEP_AWAKE_MAX_S 600u
+#define EW_STORE_MAX 16384u          /* 一個 app 的 weave.store 整份（CBOR）最大這麼多位元組 */
+#define EW_PERM_NET 0
+#define EW_PERM_NOTIFY 1
+#define EW_PERM_CONTROL 2
+#define EW_PERM_COUNT 3
+enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 
 /* App 自訂軟鍵（softkeys.c）：中鍵（2）與右鍵（3）；窄帶高 36（最下面），標籤最多 8 個字 */
 #define EW_SK_KEYS 2
@@ -62,7 +80,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_TIMER };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_TIMER, EW_EV_NET, EW_EV_SYNC };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -94,8 +112,6 @@ typedef struct {
 #define EW_WIDGET_H_SMALL 120
 #define EW_WIDGET_H_WIDE 100              /* wide 的預設高；可以自己給 h，最高 EW_WIDGET_H_WIDE_MAX */
 #define EW_WIDGET_H_WIDE_MAX 160
-#define EW_APP_ID_MAX 28
-
 typedef struct {
     char app[EW_APP_ID_MAX];
     char name[32];                       /* 顯示名稱（遠端 app 自己帶；本機的從 app 表來） */
@@ -113,10 +129,19 @@ typedef struct {
 typedef struct {
     uint8_t kind;                        /* 0 decide、1 remind、2 info、3 update */
     uint8_t unread;
+    uint32_t id;                         /* post 回給 app 的編號 */
+    char app[EW_APP_ID_MAX];             /* 發的人（系統自己發的是 "system"） */
     int64_t at;
     char title[80];
     char detail[120];
 } ew_notice;
+
+typedef struct {
+    int64_t id;                          /* 等回覆的呼叫編號 */
+    int is_get;                          /* net.http.get（method 不在 args 裡） */
+    uint8_t *args;                       /* net.http 的 args（CBOR map，plat.alloc 配的） */
+    size_t args_len;
+} ew_httpq_item;
 
 /* 互動延遲的量測（輸入 → 畫完 → 刷新開始 → 刷新結束）：每次輸入造成一次面板刷新就寫一行 log，並累計次數 */
 typedef struct {
@@ -181,12 +206,52 @@ struct ew_system {
     uint32_t last_sample;
     uint32_t launched_ms;
 
+    /* 外框（chrome.c）：前景 app 的狀態列與標題列；換前景時回到 app.toml 的預設 */
+    uint8_t chrome_mode;                 /* EW_CHROME_* */
+    uint8_t chrome_back;                 /* 標題列左邊畫返回箭頭 */
+    char chrome_title[EW_CHROME_TITLE_MAX];   /* 空＝用 app 名稱 */
+    uint32_t chrome_sig;                 /* 最近一次畫上去的狀態列內容的指紋（分鐘、未讀數、網路、電量…）：變了才需要重畫 */
+    int16_t hit_bell[4], hit_gear[4], hit_back[4];   /* 最近一次畫上去的可點區域 { x, y, w, h }（w＝0 沒有）：系統自己處理這些點擊 */
+    uint8_t chrome_dirty;                /* 外框的內容（未讀數）在這一輪裡變了：這一輪處理完比對、需要才重畫 */
+    int chrome_touch;                    /* 一次接觸從外框區域開始：吃到放開為止，不送給 app */
+    int bat_pct;                         /* 狀態列用的電量（快取，每分鐘與每次 sys.status 重讀） */
+    uint32_t bat_at;
+    int bat_valid;
+    uint8_t cell_up, borrow_up;          /* 最近一次讀 plat.status 時 4G、借網路的狀態（和電量同一份快取） */
+
+    /* 生命週期與時間（prov_app.c） */
+    const char *fg_reason;               /* 這次前景的原因（launch、unlock）：foreground 資料點帶它 */
+    int64_t last_minute;                 /* 最近一次發過 minute 的整分鐘（本地時間的分鐘數）；-1＝還沒有 */
+    volatile uint32_t keep_until_ms;     /* sys.app.keep_awake 到期的 now_ms */
+    volatile uint8_t keep_on;
+    uint32_t shown_gen;                  /* 前景 app 的畫面更新幾次了（show 成功就加一）：分鐘重畫外框前看它有沒有已經重畫過 */
+
+    /* 網路（prov_net.c） */
+    ew_httpq_item httpq[EW_HTTPQ];
+    unsigned nhttpq;
+    int64_t last_sync;                   /* 最後一次同步結束的 Unix 秒；0＝沒有 */
+    volatile int net_cancel;             /* HOME 按下：進行中的請求盡快放棄 */
+    unsigned sync_requests, sync_failed; /* 目前這個窗口已經送出、失敗的請求數 */
+    int net_state_sig;                   /* 最近一次告訴前景 app 的 net.status（link｜online｜hub 編成一個整數）；-1＝還沒告訴過 */
+
+    /* 權限（perm.c）與第一次使用的詢問 */
+    uint8_t fg_perm[EW_PERM_COUNT];      /* 前景 app 的權限（EW_PERM_*），啟動時讀進來 */
+    char ask_app[EW_APP_ID_MAX];         /* 等使用者回答的 app 與權限（空＝沒有）：詢問頁（ask app）從它讀 */
+    uint8_t ask_perm;
+    char ask_return[EW_APP_ID_MAX];      /* 答完回到哪個 app */
+
+    /* weave.store（store.c）：前景 app 的整份存放（CBOR map），啟動時讀、改了就存 */
+    uint8_t *store;
+    size_t store_len;
+    int store_dirty;
+
     /* 小工具與通知（widgets／notices 由 plat.lock 保護：Hub 上的 app 經 net task 也會發布） */
     ew_widget widgets[EW_MAX_WIDGETS];
     unsigned nwidgets;
     int widgets_ready;
     ew_notice notices[EW_MAX_NOTICES];
     unsigned nnotices;
+    uint32_t notice_seq;                 /* 下一則通知的編號 */
 
     /* 待機：進待機之前的前景，離開時回到它 */
     int standby;                         /* 待機頁在畫面上（鎖定的唯一狀態；變更只經 fgapp.c 的 lock_set，ew_lock 保護） */
@@ -226,6 +291,9 @@ struct ew_system {
     unsigned launches, failures, limit_hits, full_refreshes, rescues;
 };
 
+/* ew_system.c：把一個事件放進投遞佇列（任何 task 都可以呼叫） */
+void ew_push_event(ew_system *s, const ew_ev *e);
+
 /* ew_cbor.c */
 int ew_r_str(ncbor_r *r, const char **s, size_t *len);
 int ew_cbor_text_fix(const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *outlen);
@@ -252,12 +320,55 @@ int ew_softkeys_usable_h(const ew_system *s);
 unsigned ew_softkeys_mask(const ew_system *s);                        /* 被前景 app 自訂的實體鍵（有標籤而且訂閱了 press）：位元 1 << EW_PKEY_* */
 int ew_softkeys_number(int pkey);                                     /* 軟鍵的編號：中鍵 2、右鍵 3 */
 void ew_softkeys_clear(ew_system *s);
-size_t ew_softkeys_compose(ew_system *s, const uint8_t *src, size_t n, uint8_t *dst, size_t cap);   /* 把窄帶附加在 show 的場景後面；0＝不用加或加不了 */
 size_t ew_result_error(ew_system *s, const char *error);
 /* 把一行文字點陣化後畫成一張簡單的整頁畫面（fgapp 的備援畫面用）；回 0＝成功 */
 int ew_show_text(ew_system *s, const char *title, const char *line);
 
+/* chrome.c：外框（狀態列、標題列、軟鍵窄帶）——一個地方決定每個 app 的可用矩形，也是唯一把這些東西附加到 app 場景上的地方 */
+size_t ew_prov_chrome(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_chrome_reset(ew_system *s, const ew_app_def *def);                        /* 換前景：外框回到 app.toml 的預設 */
+void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h);          /* 現在 app 可以畫的矩形 */
+size_t ew_chrome_compose(ew_system *s, const uint8_t *src, size_t n, uint8_t *dst, size_t cap);   /* 附加狀態列／標題列／軟鍵窄帶；0＝什麼都不用加或加不了 */
+int ew_chrome_touch(ew_system *s, int kind, int x, int y);                        /* 觸控落在外框上？回 1＝系統處理了（或吃掉了），不要送給 app */
+void ew_chrome_refresh(ew_system *s, int force);                                  /* 外框的內容和畫上去的不一樣了（分鐘、未讀、網路、電量）就用最後一張畫面重畫；force＝一定重畫 */
+void ew_chrome_resample(ew_system *s);                                            /* 4G、借網路的狀態變了：重讀平台狀態 */
+void ew_chrome_note_battery(ew_system *s, int pct);                               /* 有人剛讀過電量（sys.status）：更新狀態列的快取 */
+/* store.c：weave.store 的持久化（app 啟動時讀、改了在這一輪結束時存） */
+void ew_store_load(ew_system *s, const ew_app_def *def);
+void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil);   /* op=store_set 進來 */
+void ew_store_flush(ew_system *s);
+size_t ew_store_put_init(ew_system *s, ncbor_w *w);                               /* 把整份寫成 init 訊息的 store 欄位 */
+void ew_store_drop(ew_system *s, const char *app_id);                             /* app 被移除：刪掉它的存放 */
+/* perm.c：權限（net、notify、control）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
+int ew_perm_state(ew_system *s, const ew_app_def *def, int perm);                 /* EW_PERM_* */
+int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state);        /* 0＝存好了 */
+void ew_perm_load(ew_system *s, const ew_app_def *def);                           /* 啟動時讀進 s->fg_perm */
+int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
+const char *ew_perm_name(int perm);
+const char *ew_perm_state_label(int state);                                       /* 自動／先問我／不允許 */
+/* 檢查前景 app 能不能用這類權限：回 NULL＝可以；否則回錯誤文字（"denied: …" 或 "ask: …"，後者同時排好詢問頁） */
+const char *ew_perm_gate(ew_system *s, int perm);
+void ew_perm_drop(ew_system *s, const char *app_id);
+/* prov_app.c：sys.app（生命週期、保持清醒、自己的資訊）、sys.clock 的 minute、haptic */
+size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_prov_haptic(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_app_foreground(ew_system *s);                                             /* 啟動完成之後發 foreground */
+void ew_app_background(ew_system *s, const char *reason);                         /* 停掉之前發 background（給 app 存狀態的一輪） */
+void ew_app_minute_arm(ew_system *s);                                             /* 啟動：整分鐘從現在算起 */
+void ew_app_minute_tick(ew_system *s);                                            /* ew_system_step 每圈呼叫：整分鐘到了就發 minute、重畫外框 */
+int ew_app_minute_wait_ms(ew_system *s);                                          /* 距離下一個整分鐘；沒有人需要就 -1 */
+/* prov_net.c：net.status、net.http */
+size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t call_id, const uint8_t *args, size_t n);
+int ew_net_link(ew_system *s);                                                    /* EW_LINK_* */
+void ew_net_run(ew_system *s);                                                    /* 同步窗口：把排著的請求一個一個送出去、回覆（ew_system_step 呼叫） */
+void ew_net_drop(ew_system *s);                                                   /* 換前景：排著的請求丟掉 */
+void ew_net_post_changed(ew_system *s);                                           /* 網路狀態可能變了：翻轉了就排一個 changed 給前景 app */
+size_t ew_net_state_put(ew_system *s, ncbor_w *w);                                /* 寫 NetState map（changed 資料點） */
+#define EW_DEFERRED ((size_t)-1)                                                   /* 提供者的回傳值：回覆晚一點才送（net.http） */
+
 /* prov_widget.c／prov_notify.c */
+unsigned ew_notify_unread(ew_system *s);                           /* 通知中心的未讀數（狀態列的鈴鐺） */
+void ew_notify_drop_app(ew_system *s, const char *app_id);          /* app 被移除：它發的通知一起清掉 */
 size_t ew_prov_widget(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_notify(ew_system *s, const char *method, const uint8_t *args, size_t n);
 void ew_widgets_init(ew_system *s);       /* ew_system_start：宣告了 [widget] 的 app 先佔一格，再從 kv 讀回上次的快照與順序 */
@@ -266,6 +377,8 @@ int ew_caller_is_system(const ew_system *s);
 int ew_widget_shown(ew_system *s, const char *app);            /* 設定頁的「放在首頁」：1＝放著、0＝拿掉、-1＝沒有這一格 */
 int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功 */
 /* prov_settings.c（設定：系統設定、App 設定、開機次數記錄） */
+void ew_settings_drop_app(ew_system *s, const char *app_id);    /* app 被移除：刪掉它的 App 設定 */
+void ew_widget_drop(ew_system *s, const char *app);              /* app 被移除：清掉它的小工具快照 */
 void ew_settings_load(ew_system *s);                      /* 開機：讀系統設定、套用（按鍵對照、殘影清除） */
 /* app 的有效設定（預設值疊上使用者改過且仍然合法的值）：寫成 CBOR map 到 out；回長度，放不下回 0。init 訊息與 settings 事件用。 */
 size_t ew_settings_effective(ew_system *s, const ew_app_def *def, uint8_t *out, size_t cap);
@@ -284,6 +397,10 @@ int ew_apphost_pump(ew_system *s);                                    /* 處理�
 void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len);
 void ew_apphost_hub_changed(ew_system *s, int connected);
 void ew_apphost_announce_offline(ew_system *s);
+void ew_apphost_drop_pending(ew_system *s);                           /* 丟掉排著的呼叫（app 馬上要被停掉） */
+void ew_present_last(ew_system *s, const char *refresh);              /* 把前景 app 最後一張畫面（重新附加外框）再畫一次；refresh 是 show 的 refresh 參數（full…），NULL＝auto */
+void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen);         /* 晚一點才有結果的呼叫（net.http）：把 outbuf 的 result 回給 app */
+void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error);
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id);
 const ew_cap *ew_apphost_role_cap(const ew_system *s, int role);
 int ew_apphost_subscribed(const ew_system *s, const char *kind);

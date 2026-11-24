@@ -79,6 +79,8 @@ int rt_timeout_ms(rt *r);
 int rt_quit_requested(const rt *r);
 /* 任何 task 都可以呼叫：下一次計數 hook 起就丟錯結束這一輪（HOME 鍵用）。 */
 void rt_request_abort(rt *r);
+/* 清掉還沒被消耗的中止旗標（app 現在是閒著的，之後要讓它跑一輪，例如 background 事件）。 */
+void rt_clear_abort(rt *r);
 /* 送一則 error 給 Hub（where：哪裡出的事）。 */
 void rt_emit_error(rt *r, const char *where, const char *msg);
 void rt_stats_get(const rt *r, rt_stats *out);
