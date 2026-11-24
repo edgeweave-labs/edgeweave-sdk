@@ -2717,12 +2717,7 @@ static void present_cycle(node *n)
 
 int node_persist_pending(node *n)
 {
-    int v;
-
-    lock_(n);
-    v = n->stage != NULL && n->persist_dirty;
-    unlock_(n);
-    return v;
+    return n->stage != NULL && n->persist_dirty;     /* a hint read without the lock: the power loop asks every tick, it must not wait for a present (which holds the lock for the whole refresh) */
 }
 
 int node_persist_flush(node *n)

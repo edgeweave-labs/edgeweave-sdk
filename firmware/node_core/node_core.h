@@ -390,7 +390,7 @@ struct node {
     uint8_t *base;                    /* the last presented frame, packed: the baseline of the next diff; NULL = no room, no baseline */
     uint8_t *stage;                   /* the picture + ledger as the store holds it: filled by the flush (under the lock), written without it; fb_restore reads the store into it */
     int base_valid;                   /* base is the picture on the panel (restored from the store, or committed by a present) */
-    int persist_dirty;                /* the store is behind base or the ledger: a flush is due */
+    volatile int persist_dirty;       /* the store is behind base or the ledger: a flush is due (read without the lock by node_persist_pending) */
     int persist_busy;                 /* a flush is writing stage */
     int store_stale;                  /* the marker "fbmark" is set on flash: the store is not (or may not be) the panel */
     int boot_unsure;                  /* the marker was found at boot: the next present is a full refresh (n->panel_unsure keeps it until one succeeded) */
@@ -489,7 +489,7 @@ size_t node_fb_needed(const node_board *board);
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
 
 /* Persistence of the panel picture. A present only updates the picture in RAM (the baseline); the store "fb" is written by a flush, never on the path that waits for the panel.
- *   node_persist_pending: 1 = the store is behind (a present since the last flush). Any task.
+ *   node_persist_pending: 1 = the store is behind (a present since the last flush). Any task, takes no lock (it can be asked every tick while a refresh holds the lock).
  *   node_persist_flush:   write the picture and the ghost ledger to the store and clear the "the store is behind the panel" marker. 0 = the store is current (nothing to do, or done);
  *                         -1 = another flush is running, or the store refused (it stays pending, call again). The slow write runs without the node lock, so it can be called from a low
  *                         priority task; call it from the product's power loop when the device has been idle a while (EW_POWER_PERSIST_IDLE_MS, power_policy.h), and without waiting for idle
