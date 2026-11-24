@@ -1,0 +1,218 @@
+# The capability contract
+
+Every device, every host service and every app in EdgeWeave talks about the same small set of things: a screen that can draw a scene, a
+button that reports presses, a sensor that publishes a number, a host that can render text. The **capability contract** is the one file that
+defines them all: [`contract/capabilities.toml`](../contract/capabilities.toml).
+
+Together with the device-side runtime (`runtime/`, `firmware/node_core`) the contract forms the **EdgeWeave SDK**: it is what a firmware
+author, an app author and the Hub all agree on. For how the pieces fit together at run time (devices, Hub, capability pool, apps) read
+[the architecture overview](architecture.md); this page is about the contract file itself: how to read it, how it turns into code, and how to
+extend it.
+
+## One file, everything else generated
+
+`contract/capabilities.toml` is the only definition of capability kinds, methods, data points, types, enumerations and reserved topics.
+No other program copies a number out of it; they all read the files that `contract/gen.py` produces:
+
+```
+make gen          # runs: python3 contract/gen.py
+```
+
+| Generated file | Contents | Read by |
+| --- | --- | --- |
+| `build/gen/contract_defs.py` | The whole contract as one Python dictionary (`CONTRACT`) | Hub, simulated devices, the app runner, the type checker (`contract/__init__.py`), the board and system-app generators |
+| `build/gen/weave_contract.h` | `WEAVE_CONTRACT_VERSION`, one `WEAVE_TOPIC_*` constant per reserved topic, one enum per `[enums]` entry (`WEAVE_ELEM_*`, `WEAVE_TIER_*`, ...) with `*_NAMES` string tables | The scene renderer, the device-side node core, firmware |
+| `build/gen/api.md` | The Lua API of every capability, as the app author sees it: types, permissions, `.spec` fields, `obj:method(args)` signatures, data points | Humans and coding agents writing apps ([write an app](guides/write-an-app.md)) |
+
+The output is deterministic (same input, byte-identical files) and the build regenerates it whenever `capabilities.toml`, `gen.py` or
+`types.py` change. `weave doctor` reports a stale `build/gen/`. Never edit a generated file; change the contract and regenerate.
+
+Two things are derived from the contract at build time rather than by `gen.py` itself:
+
+- **Per-board C headers** (`build/gen/board_*.h`): `firmware/tools/gen_board.py` reads a board profile (`boards/*.toml`), checks each
+  capability's `spec` against the contract, and encodes it as CBOR. Data-point names and their order come from the contract, so the Hub, the
+  simulator and the firmware assign the same topics.
+- **The system-app table** (`build/gen/sysapps_table.c`): `runtime/embed_apps.py` embeds the device's system apps together with a catalogue of
+  each capability's data-point names and method argument names, in contract order.
+
+Payloads on the wire are CBOR. The encoder/decoder is a small hand-written subset (RFC 8949: integers, bytes, text, arrays, maps, booleans,
+null, floats; no tags, no indefinite lengths) in `contract/cbor.py` (Python) and `firmware/node_core/node_cbor.c` (C). It is not generated;
+what the contract fixes is *which* value of *which* type goes where, and `contract/types.py` (class `Checker`) validates a decoded value against
+that.
+
+## Structure of the file
+
+The file has these parts, in this order.
+
+| Part | What it defines |
+| --- | --- |
+| `contract_version` | An integer. See [Versioning](#versioning). |
+| `[topics]` | The reserved 16-bit topic numbers of the Message profile (see [Topics](#topics)). |
+| `[permissions]` | The permission classes: exactly four. |
+| `[enums]` | Named lists of strings (`ElementKind`, `Tier`, `ButtonEvent`, `WakeReason`, ...). |
+| `[colors]` | Named colours with their RGB value in screenshots and the simulator. Devices only know the *names*. |
+| `[types.<Name>]` | Structures: field name to type. |
+| `[capability."<kind>"]` | One capability kind: summary, permission, `spec`, `methods`, `data`. |
+
+### Type syntax
+
+| Written as | Meaning |
+| --- | --- |
+| `bool`, `int`, `float`, `text`, `bytes` | Scalars. `float` accepts an integer; `bool` is never an integer. |
+| `any` | Any CBOR value. |
+| `list<T>`, `map<T>` | Arrays and maps; map keys are always `text`. |
+| `Color` | One of the names in `[colors]` (a palette is a subset of them). |
+| `ElementKind`, `Tier`, ... | A name in `[enums]`: the value must be one of the strings. |
+| `Scene`, `HostAction`, ... | A structure from `[types.*]`. Structures are strict: a field that is not defined is an error. |
+| `T?` | Optional. Only on structure fields, `spec` fields, and `args`/`result` fields; not inside `list<>` or `map<>`. |
+
+`gen.py` refuses to generate when a type refers to a name that does not exist, a capability uses a permission outside the four classes, or
+the reserved topics overlap (`make gen` fails with the list of problems).
+
+Lua apps cannot tell `text` from `bytes`, integers from floats or an empty list from an empty map, so the checker the app runner uses is
+*lenient* in exactly those four places and strict everywhere else. Hub, devices and providers use the strict checker.
+
+### A capability kind
+
+A kind is named `<family>.<name>` and has up to four parts:
+
+```toml
+[capability."audio.tone"]
+permission = "control"                       # one of the four classes in [permissions]
+  [capability."audio.tone".methods.play]     # a method: someone calls it, there is a reply
+  args   = { hz = "int", ms = "int" }
+  result = { ok = "bool" }
+```
+
+| Part | Meaning |
+| --- | --- |
+| `summary`, `label` | Free text. `summary` appears in `api.md`; `label` (used by plugins) is the name shown in the workbench and in install plans. |
+| `permission` | The permission class every call and every subscription of this kind is checked against. |
+| `spec` | Fixed facts a node states in its capability announcement: `width`, `palette`, `max_elements`, ... Apps read them from `obj.spec` and use them to choose a layout; they never hard-code a board. A `spec` field may be optional (`int?`): a node that does not declare it simply does not have the feature. |
+| `methods` | Calls: `args` in, `result` out. The order of `args` is the positional order in the Lua call. |
+| `data` | Data points: the node publishes them on its own; each has a `type` and an optional `unit`. Apps subscribe with `obj:on("name", fn)`. |
+
+**Order is part of the contract.** Data points get their topic numbers in the order the contract lists them (starting at `0x0100`, counting
+across all capabilities a node declares); method arguments are positional in file order; the C enums are numbered by position in the list.
+Append new things at the end; never reorder or remove.
+
+A second pattern that is worth knowing: a method argument called `next_wake_seconds` (optional) tells a sleeping device when the caller
+expects to come back, on any capability. See [Devices that sleep](reference/sleep-cycle.md).
+
+### Topics
+
+BorrowLink's Message profile addresses every message with a 16-bit topic. The contract reserves the low range for the capability pool's own
+traffic and leaves everything from `data_first` upward to the data points that nodes declare.
+
+| Topic | Name | Use |
+| --- | --- | --- |
+| `0x0001` | `manifest` | A node's capability announcement. Queue policy `LATEST`. |
+| `0x0002` | `rpc_request` | A method call. The Hub routes it and fills in the verified sender. |
+| `0x0003` | `rpc_reply` | The answer. |
+| `0x0004` | `directory` | The Hub publishes the whole capability pool whenever it changes (`LATEST`, so a new subscriber gets it at once). |
+| `0x0005` | `auth` | Challenge-response handshake; only accepted right after a session starts, before the announcement. See [auth](reference/auth.md). |
+| `0x0100` | `data_first` | First data-point topic. Each node numbers its data points from here, in contract order. |
+
+The payload types of the reserved topics (`Manifest`, `CapDecl`, `RpcRequest`, `RpcReply`, `Directory`, `DirNode`, `AuthHello`,
+`AuthChallenge`, `AuthResponse`) are ordinary `[types.*]` entries at the end of the file.
+
+### Permissions
+
+Only four classes exist; each is either *automatic* or *ask first* (a Hub-wide policy, checked on every call and every subscription, for
+the platform's capabilities and for a plugin's alike).
+
+| Class | Covers |
+| --- | --- |
+| `read` | Reading data: sensors, buttons, the host's status |
+| `control` | Controlling outputs: screens, LEDs, the speaker, actions on the host |
+| `capture` | Microphone and camera |
+| `network` | Borrowing a network connection |
+
+## Versioning
+
+`contract_version` is one integer. A plugin declares `requires_contract` and is refused when it differs (see
+[Write a plugin](guides/write-a-plugin.md)). The rule the file follows is *compatible additions never bump it*; the version changes only when
+something that worked before could stop working.
+
+| Change | Bump? |
+| --- | --- |
+| A new capability kind, type or enum | No: nodes that do not declare it are unaffected |
+| A new method or data point on an existing kind | No: apps that do not use it are unaffected |
+| A new **optional** field (`T?`) on a structure, `spec`, `args` or `result`, or a new enum value that only new senders produce | No: an old node that omits it still passes; an old app that does not send it gets the old behaviour |
+| Making an optional field required, changing a type, renaming or removing anything, reordering, changing what an existing value means | Yes |
+
+Old firmware keeps working because of the first three rows: when a field is optional, *omitted* has to mean *the old behaviour*. Say so in
+the field's comment. Examples already in the file: `display.scene.spec.emissive` (omitted: the screen is reflective), `partial_max`
+(omitted or `0`: no partial refresh), `node.sleep.woke.reset` and `boot` (omitted: the firmware does not report them),
+`hub.deploy.*.lang` (omitted: English).
+
+## Capability kinds today
+
+"Provider" is what typically answers the calls. Devices declare their capabilities in a board profile
+([board profiles](reference/board-profile.md)); host services are the capabilities of the machine that runs the Hub
+(`boards/host-services.toml`).
+
+| Kind | What it is | Typical provider | Permission |
+| --- | --- | --- | --- |
+| `display.scene` | A screen: draw a declarative scene (`show`), read the framebuffer back (`snapshot`) | Device, simulated device | `control` |
+| `display.backlight` | Brightness, screen on/off, idle timeout, wake for urgent notices | Device with a lit screen | `control` |
+| `input.button` | A physical button (`down`, `up`, `click`, `long`) | Device | `read` |
+| `input.touch` | Touch events and touch-axis calibration | Device | `read` |
+| `sense.temperature`, `sense.humidity`, `sense.battery` | A published reading (battery also reports raw millivolts) | Device | `read` |
+| `actuator.led` | Set an LED colour | Device | `control` |
+| `audio.tone` | Play a tone | Device | `control` |
+| `node.sleep` | "Come back in N seconds" hints, the `woke` data point, `hold` for debugging | Device that sleeps, simulated sleepy device | `control` |
+| `sys.clock` | Current date and time with its source (RTC, SNTP, host) | Device, host services | `read` |
+| `sys.firmware` | Running firmware version, over-the-air write, restart, rescue | Device | `control` |
+| `sys.log` | Ring buffer of the device's log, readable after a reboot | Device | `read` |
+| `raster.text` | Render any text (including CJK) to a 1-bit mask | Host services; the device's system layer | `read` |
+| `photo.library` | The next photo from a folder or a web source, converted for a given screen | Host services | `read` |
+| `host.status` | CPU, memory, power, temperature, Hub uptime of the host | Host services | `read` |
+| `host.actions` | A catalogue of actions an app can offer as keys, defined in a host config file ([host actions](reference/host-actions.md)) | Host services | `control` |
+| `ha.entity` | Read Home Assistant entities, subscribe to changes, daily forecast | Host services | `read` |
+| `ha.control` | Call Home Assistant services on an allow-listed set of entities | Host services | `control` |
+| `ai.llm`, `net.http` | A language-model completion; an HTTP request made on the caller's behalf | Declared, no provider ships yet | `network` |
+| `sys.apps`, `sys.status`, `sys.notify`, `ui.widget` | The device's own system layer: app list and launcher, status page, notification centre, home-screen widgets | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control` |
+| `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
+| `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |
+
+The generated [`build/gen/api.md`](#one-file-everything-else-generated) has the exact `spec` fields, methods and types of each kind.
+
+## Extending the contract
+
+### A plugin adds kinds without touching this file
+
+A plugin ships its own `contract.toml` with the same syntax: types, enums and `[capability."<id>.<name>"]` entries. The platform merges it
+into the contract when the plugin loads (`contract.load()`), so Hub, simulator, type checker and app runner see the new kinds like built-in
+ones. A plugin cannot change topics, permission classes or colours, cannot override a name the platform defines, and must prefix every kind
+with its plugin id. The full rules, the provider API and a worked layout are in [Write a plugin](guides/write-a-plugin.md).
+
+### Adding a capability to the platform
+
+Do the steps in this order; each one has a test that fails when the next is missing.
+
+1. **Contract entry.** Add the kind (or the method, data point or optional field) to `contract/capabilities.toml`. Choose the permission
+   class by what a call can do, not by how harmless it looks. Keep a new field optional when old nodes or apps exist, and document what
+   *omitted* means. Append; do not reorder. Illustration (not a real kind):
+
+   ```toml
+   [capability."sense.pressure"]
+   permission = "read"
+     [capability."sense.pressure".data.value]
+     type = "float"
+     unit = "hPa"
+   ```
+2. **Regenerate.** `make gen`. This verifies every type reference and the permission class, and refreshes `build/gen/`. Read the new section of
+   `build/gen/api.md`: that is exactly what an app author will see.
+3. **Validation rules.** The checker only knows types. Rules about *meaning* belong to the code that owns the capability: for `display.scene`
+   that is the scene validator in `scene/weave_scene.c`, which the Hub's simulator and the firmware share; for others, the provider. Reject
+   whole requests that break a rule rather than clamping, and return a machine-readable error code.
+4. **Provider.** Implement it for the simulator (`sim/`, a `Provider` class registered for the kind) so that every app and test can run
+   without hardware; add it to the board profile of the devices or host services that offer it. On a device, implement it in
+   `firmware/node_core` or the board's firmware and list the methods in `firmware/tools/gen_board.py` (`FW_METHODS`).
+5. **Tests.** Cover the contract entry (`tests/test_contract.py` shows the style), the validation rules, the provider, and an app that uses
+   the capability.
+6. **Regenerate and rebuild.** `make` rebuilds everything that depends on the generated files; run the test suite.
+
+See also: [architecture overview](architecture.md), [host actions](reference/host-actions.md), [Devices that sleep](reference/sleep-cycle.md),
+[Add a device](guides/add-a-device.md), [glossary](reference/glossary.md).
