@@ -172,7 +172,7 @@ the field's comment. Examples already in the file: `display.scene.spec.emissive`
 | `ha.entity` | Read Home Assistant entities, subscribe to changes, daily forecast | Host services | `read` |
 | `ha.control` | Call Home Assistant services on an allow-listed set of entities | Host services | `control` |
 | `ai.llm`, `net.http` | A language-model completion; an HTTP request made on the caller's behalf | Declared, no provider ships yet | `network` |
-| `sys.apps`, `sys.status`, `sys.notify`, `ui.widget` | The device's own system layer: app list and launcher, status page, notification centre, home-screen widgets | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control` |
+| `sys.apps`, `sys.status`, `sys.notify`, `ui.widget`, `sys.softkeys` | The device's own system layer: app list and launcher, status page, notification centre, home-screen widgets, an app's own labels and functions for the two grey cover keys | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control`, `control` |
 | `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
 | `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |
 
