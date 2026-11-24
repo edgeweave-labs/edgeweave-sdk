@@ -10,6 +10,7 @@
 #include "ew_swipe.h"
 #include "ew_system.h"
 #include "node_cbor.h"
+#include "node_sha256.h"
 #include "ew_scene.h"
 
 #define EW_MAX_LCAPS 28       /* 本機能力表 */
@@ -107,6 +108,36 @@ typedef struct {
     int16_t x, y;
 } ew_rtouch;
 
+/* ---- 安裝（install.c）：Hub 經 sys.install 推來的 app 套件，先收進 apps/<id>.new/，驗過才換上 */
+#define EW_INST_MAX_FILES 16u        /* 一個套件最多幾個檔案（含 app.cbor）；和 runtime/app_manifest.py 的 FILES_MAX 同一個數（tests/test_app_install.py 核對） */
+#define EW_INST_MAX_BYTES 1048576u   /* 一個套件最大位元組數（同 PACKAGE_MAX） */
+#define EW_INST_CHUNK_MAX 8192u      /* 一塊最多這麼大：寫 SD 時網路 task 拿著鎖，塊小一點輸入才不會卡 */
+#define EW_INST_IDLE_MS 60000u       /* 收到一半卻這麼久沒有新資料：下一次 begin 可以把它丟掉重來 */
+#define EW_INST_PATH_MAX 48          /* 套件裡一個檔案的相對路徑最長（含 \0） */
+#define EW_INST_REV_MAX 64
+#define EW_INST_LIST_PAGE 5          /* list 一頁幾個 app（回覆放得進節點的 ext 緩衝） */
+enum { INST_IDLE = 0, INST_STAGING, INST_READY, INST_QUEUED, INST_RUNNING, INST_DONE, INST_FAILED };   /* ew_inst.state */
+enum { OP_NONE = 0, OP_INSTALL, OP_REMOVE, OP_ROLLBACK };                                              /* ew_inst.op */
+typedef struct {
+    char path[EW_INST_PATH_MAX];
+    uint32_t size, got;
+    uint8_t sha[32];
+} ew_inst_file;
+typedef struct {
+    uint8_t state;                       /* install.c 的 INST_*（ew_lock 保護） */
+    uint8_t op;                          /* 排好的動作（OP_*） */
+    int store;                           /* 這次安裝裝到哪個儲存（EW_STORE_*） */
+    int res_store;                       /* 最後一個動作做完之後 app 住在哪（-1＝不在外部儲存） */
+    char id[EW_APP_ID_MAX];
+    char rev[EW_INST_REV_MAX];
+    int perms[EW_PERM_COUNT];            /* 安裝時選好的權限（EW_PERM_*；-1＝沒指定） */
+    ew_inst_file files[EW_INST_MAX_FILES];
+    unsigned nfiles, cur;                /* cur：正在收第幾個檔案 */
+    uint32_t total, received, last_ms;
+    node_sha256 sha;                     /* 正在收的那個檔案的雜湊 */
+    char res_op[10], res_id[EW_APP_ID_MAX], error[96];   /* 最後一個動作的結果（done／failed 時有意義） */
+} ew_inst;
+
 /* ---- 小工具快照（prov_widget.c）：每個 app 一格（有快照或宣告了 [widget]），順序就是首頁的順序 */
 #define EW_MAX_WIDGETS 12
 #define EW_WIDGET_MAX_BYTES 16384u        /* 一張快照（場景 CBOR）上限；超過整份拒絕 */
@@ -192,6 +223,8 @@ struct ew_system {
     unsigned napps;
     volatile int apps_dirty;
     void *loaded[2];                     /* rt_load 剛讀進記憶體的外部 app 檔案（rt_unload 要釋放的） */
+
+    ew_inst inst;                        /* 安裝的狀態（install.c；net task 收、ui task 換上） */
 
     /* 前景 */
     int fg_kind;
@@ -408,8 +441,14 @@ const ew_app_def *ew_app_at(const ew_system *s, unsigned i);                    
 void ew_appcat_scan(ew_system *s);                                                /* 開機：掃描內建與各儲存 */
 void ew_appcat_rescan(ew_system *s);                                              /* 儲存變了、安裝完成：重掃；前景 app 沒變就繼續，變了回首頁 */
 void ew_appcat_free(ew_system *s);
+int ew_appcat_check(ew_system *s, const uint8_t *blob, size_t len, const char *id, char *why, size_t wc);   /* 清單讀得懂、id 對：0＝可以；不行 why 填原因 */
 int ew_app_file_path(const ew_app_def *d, const char *rel, char *out, size_t cap);   /* 外部 app 的檔案在儲存裡的路徑；不合法回 -1 */
 void ew_widgets_declare(ew_system *s);                                            /* 宣告了 [widget] 的 app 先佔一格（開機與每次重掃） */
+
+/* install.c */
+int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);   /* sys.install 的方法（net task）；-1＝沒有這個方法 */
+void ew_install_step(ew_system *s);                                              /* ui task：排好的 commit／remove／rollback 在這裡動手 */
+void ew_install_recover(ew_system *s);                                           /* 開機：收拾上次中斷留下的 .new、.swap */
 
 /* apphost.c */
 void ew_apphost_build_caps(ew_system *s);

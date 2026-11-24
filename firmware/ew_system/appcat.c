@@ -577,6 +577,22 @@ static unsigned scan_all(ew_system *s, const ew_app_def **out)
     return n;
 }
 
+int ew_appcat_check(ew_system *s, const uint8_t *blob, size_t len, const char *id, char *why, size_t wc)
+{
+    ew_app_def *d = build(s, blob, len, EW_SRC_SD, NULL, why, wc);
+    int ok;
+
+    if (d == NULL) {
+        return -1;
+    }
+    ok = strcmp(d->id, id) == 0;
+    if (!ok) {
+        snprintf(why, wc, "bad_manifest: the manifest is for %.28s", d->id);
+    }
+    ew_free(s, d);
+    return ok ? 0 : -1;
+}
+
 void ew_appcat_scan(ew_system *s)
 {
     s->napps = scan_all(s, s->apps);

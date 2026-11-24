@@ -37,6 +37,7 @@ def parse_capabilities(raw_caps):
         out[kind] = {
             "summary": cap.get("summary", ""),
             "label": cap.get("label", ""),
+            "local": cap.get("local", False) is True,       # 只有裝置上的系統層提供，不宣告給 Hub
             "permission": cap["permission"],
             "spec": dict(cap.get("spec", {})),
             "data": data,

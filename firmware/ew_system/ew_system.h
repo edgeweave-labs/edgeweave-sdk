@@ -266,7 +266,7 @@ void ew_system_latency_take(ew_system *s, node_lat_record *out);
 void ew_system_latency_commit(ew_system *s);
 
 /* ---- 小工具與通知（T8） */
-/* Hub 上的 app 經節點（ui.widget）發來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標。kind 只認 ui.widget。 */
+/* Hub 經節點發來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標。kind 認兩個：ui.widget（Hub 上的 app 發布首頁小工具）與 sys.install（Hub 推送安裝、更新、退回、移除 app；install.c）。 */
 int ew_system_ext_call(void *s, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
 /* 系統自己發一則通知（kind：decide／remind／info／update）。 */
 void ew_system_notify_post(ew_system *s, const char *kind, const char *title, const char *detail);
@@ -304,9 +304,6 @@ const char *ew_system_device_title(const ew_system *s);
  * SD 卡插入或拔出、內建儲存的內容被改了（平台偵測到 SD 狀態變化時呼叫；任何 task）：下一輪 ew_system_step 重新掃描 app。前景的 app 不受影響（它的 def 內容沒變）；
  * 它沒了或變了就回首頁。 */
 void ew_system_storage_changed(ew_system *s);
-/* Hub 經節點（sys.install）送來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標，kind 是 "sys.install"。begin／chunk 在這個 task 寫暫存資料夾，
- * commit／remove／rollback 只排好請求、由 ui task 在下一輪動手（只有 ui task 動 app 目錄與 app 表）；status 讀進度與結果。 */
-/* ew_system_ext_call 同時處理 ui.widget 與 sys.install */
 
 /* ---- 觀察（測試與關於頁用） */
 /* 目錄裡第 i 個 app（依 order、id；內建與各儲存的都有，被蓋掉的不在）；沒有第 i 個回 0 */

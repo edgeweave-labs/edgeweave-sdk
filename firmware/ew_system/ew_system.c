@@ -67,6 +67,7 @@ void ew_system_free(ew_system *s)
 int ew_system_start(ew_system *s)
 {
     const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
+    ew_install_recover(s);                 /* 上次安裝、退回中斷留下的 .new、.swap：先收拾，掃描才看得到一致的樣子 */
     ew_appcat_scan(s);                     /* 內建的、SD 卡的、內建儲存的 app：同一支解析器、同一張目錄 */
     if (ew_app_find(s, home) == NULL) {
         return -1;
@@ -761,7 +762,8 @@ void ew_system_step(ew_system *s)
     ew_ev e;
     int guard;
 
-    if (s->apps_dirty) {                    /* SD 卡插拔、安裝完成：重掃 app（只有這裡動目錄） */
+    ew_install_step(s);                     /* Hub 排好的安裝、移除、退回在這裡動手（只有 ui task 動 app 目錄）；做完自己重掃 */
+    if (s->apps_dirty) {                    /* SD 卡插拔：重掃 app（只有這裡動目錄） */
         ew_appcat_rescan(s);
     }
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
@@ -813,7 +815,7 @@ int ew_system_wait_ms(ew_system *s)
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
     w = min_wait(w, ew_app_minute_wait_ms(s));
-    if (s->nhttpq > 0) {
+    if (s->nhttpq > 0 || s->inst.state == INST_QUEUED || s->apps_dirty) {
         w = 0;
     }
     w = min_wait(w, ew_rescue_wait_ms(s, now));

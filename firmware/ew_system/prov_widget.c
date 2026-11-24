@@ -1014,7 +1014,13 @@ int ew_system_ext_call(void *sv, const char *kind, const char *method, const uin
     ew_system *s = (ew_system *)sv;
     size_t n;
 
-    if (s == NULL || strcmp(kind, "ui.widget") != 0) {
+    if (s == NULL) {
+        return -1;
+    }
+    if (strcmp(kind, "sys.install") == 0) {               /* Hub 推送安裝、更新、退回、移除（install.c） */
+        return ew_install_call(s, method, args, args_len, out, out_cap, out_len);
+    }
+    if (strcmp(kind, "ui.widget") != 0) {
         return -1;
     }
     if (strcmp(method, "publish") == 0) {

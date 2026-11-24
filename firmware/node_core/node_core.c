@@ -1658,11 +1658,13 @@ static int rpc_clock_now(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
-/* ------------------------------------------------------------ 平台代辦的能力（ext_call：ui.widget） */
+/* ------------------------------------------------------------ 平台代辦的能力（ext_call：ui.widget、sys.install） */
+
+#define NODE_EXT_RES_MAX 1536u            /* 平台回覆的 result map 最大位元組數（sys.install.list 一頁 5 個 app 約 600） */
 
 static int rpc_ext(node *n, const rpc_req *q, const char *kind)
 {
-    uint8_t res[512];
+    uint8_t res[NODE_EXT_RES_MAX];
     size_t rlen = 0;
     ncbor_w w;
 
@@ -2023,11 +2025,15 @@ static int dispatch_req(node *n, const rpc_req *q)
         }
     }
     {
-        const node_cap_desc *w_cap = cap_of_kind(n, "ui.widget");
-        if (w_cap != NULL && strcmp(q->cap, w_cap->id) == 0) {
-            const int rc = rpc_ext(n, q, "ui.widget");
-            if (rc != 1) {
-                return rc;                    /* 1＝平台不支援這個方法：往下走，回 no_such_method／not_supported */
+        static const char *const ext_kinds[] = {"ui.widget", "sys.install"};
+        unsigned e;
+        for (e = 0; e < sizeof(ext_kinds) / sizeof(ext_kinds[0]); ++e) {
+            const node_cap_desc *x_cap = cap_of_kind(n, ext_kinds[e]);
+            if (x_cap != NULL && strcmp(q->cap, x_cap->id) == 0) {
+                const int rc = rpc_ext(n, q, ext_kinds[e]);
+                if (rc != 1) {
+                    return rc;                /* 1＝平台不支援這個方法：往下走，回 no_such_method／not_supported */
+                }
             }
         }
     }
