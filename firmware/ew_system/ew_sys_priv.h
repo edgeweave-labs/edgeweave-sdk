@@ -283,7 +283,7 @@ struct ew_system {
     uint32_t boot_try_at;                /* 下一次嘗試記的時間（時鐘還沒校準時隔一段再試） */
 
     /* 救援組合鍵 */
-    uint32_t vold_t;                     /* 音量－按下的時間（0＝沒按著） */
+    volatile uint32_t vold_t;            /* when volume down went down inside the boot window (0 = not held); written by the input task, read by the ui task (rescue.c) */
     int rescue_done;
 
     /* 觀察 */
@@ -420,6 +420,11 @@ void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁�
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
 void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_standby 與開機鎖定共用；已經鎖著或請求過就不動） */
 void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app again (its widgets and battery are drawn again; the clock block is the system's) */
+
+/* rescue.c: the rescue combo (volume down held for EW_RESCUE_HOLD_MS, pressed within EW_RESCUE_WINDOW_MS of boot). The one place that judges it. */
+void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t);   /* every physical key event, at the door: before the lock rule and before any queue */
+void ew_rescue_step(ew_system *s, uint32_t now);                    /* ui task: the hold is long enough now */
+int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long until it could be, -1 when nothing is held */
 
 /* lockscreen.c */
 void ew_lock_build(ew_items *c);                  /* the clock block of the lock screen, as items */
