@@ -597,12 +597,12 @@ static int id_is(const ew_app_def *d, const char *id, size_t n)
     return strlen(d->id) == n && memcmp(d->id, id, n) == 0;
 }
 
-static const ew_app_def *find_app(const char *id, size_t n)
+static const ew_app_def *find_app(const ew_system *s, const char *id, size_t n)
 {
     unsigned i;
-    for (i = 0; i < ew_sysapps_count; ++i) {
-        if (id_is(&ew_sysapps[i], id, n)) {
-            return &ew_sysapps[i];
+    for (i = 0; i < ew_app_count(s); ++i) {
+        if (id_is(ew_app_at(s, i), id, n)) {
+            return ew_app_at(s, i);
         }
     }
     return NULL;
@@ -753,7 +753,7 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
     if (s->fg_def == NULL || !s->fg_def->system) {
         return fail(s, "denied: 只有系統 app 可以改權限");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
@@ -792,7 +792,7 @@ static size_t sys_app(ew_system *s, const sargs *a)
     if (!a->has_id) {
         return fail(s, "bad_args: id");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
@@ -925,7 +925,7 @@ static size_t sys_app_set(ew_system *s, const sargs *a)
     if (!a->has_id || !a->has_key || !a->has_value) {
         return fail(s, "bad_args: id、key、value");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
@@ -958,7 +958,7 @@ static size_t sys_app_reset(ew_system *s, const sargs *a)
     if (!a->has_id) {
         return fail(s, "bad_args: id");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
@@ -976,7 +976,7 @@ static size_t sys_app_home(ew_system *s, const sargs *a)
     if (!a->has_id || !a->has_shown) {
         return fail(s, "bad_args: id、shown");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
@@ -1003,11 +1003,11 @@ static size_t sys_open(ew_system *s, const sargs *a)
     if (s->fg_def == NULL || !s->fg_def->system) {
         return fail(s, "denied: 只有系統 app 可以打開設定頁");
     }
-    def = find_app(a->id, a->idn);
+    def = find_app(s, a->id, a->idn);
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
-    if (ew_fg_find("settings") == NULL) {
+    if (ew_app_find(s, "settings") == NULL) {
         return fail(s, "這個映像沒有設定 app");
     }
     snprintf(s->open_arg, sizeof(s->open_arg), "%s", def->id);

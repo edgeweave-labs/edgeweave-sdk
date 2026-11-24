@@ -111,6 +111,15 @@
 #   - sys.settings 加方法 app_perm，PermEntry 多選用的 key、options（非系統 app 的權限可以在設定頁改：自動／先問我／不允許）。
 #   全部是新名字或選用欄位：沒宣告它們的節點（其他板子、舊韌體）與沒用它們的 app 照舊，舊 app 在新韌體上照跑，
 #   不認識的方法回 not_supported 而不是當掉，所以 contract_version 不變（仍是 0）。app.toml 另有選用的 [ui] chrome、[refresh] min_seconds／max_seconds，不是契約的一部分（hub/apphost.py 讀）。
+# App 放在哪裡（2026-11-24，APP-1；docs/design/metalio-apps.md）：
+#   - sys.app.get 的回覆多選用的 version（app.toml 的 version）、rev（安裝來源的版本識別）、store（builtin／sd／internal：這個 app 裝在哪裡）：選用欄位，舊 app 照舊。
+#   - sys.apps.list 的 AppEntry.tag：SD 卡上的 app 是 "SD"，內建與內建儲存的是空字串。
+#   全部是選用欄位與已有欄位的新值，所以 contract_version 不變。
+# 推送安裝與裝置上的 app 目錄（2026-11-24，APP-3；docs/design/metalio-apps.md）：
+#   - 新增 sys.install（節點宣告：Hub 推送安裝、更新、退回、移除裝置上的 app；app 安裝不是韌體 OTA）與型別 InstallFile、InstalledApp。
+#   - 新增 hub.apps（Hub 提供：裝置的 App 目錄、讀回、安裝、移除、退回；商店 App、weave app install 與個人助理都走這一組）。
+#   - 契約條目多選用的 local（只有裝置系統層提供的種類）。
+#   全部是新名字與選用欄位：沒宣告 sys.install 的節點照舊，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -391,6 +400,7 @@ permission = "control"
 [capability."raster.text"]
 summary = "把任意文字（含中文）排版並點陣化成 1 bpp 遮罩。bits 每列補齊到整個位元組，1＝有墨。"
 permission = "read"
+local = true            # 裝置上的系統層可以自己提供（沒有的板子或主機的提供者也行）：Hub 判斷一個 app 裝不裝得了時，這個種類不用看節點的宣告
   [capability."raster.text".methods.render]
   args   = { text = "text", px = "int", max_width = "int" }
   result = { w = "int", h = "int", bits = "bytes" }
@@ -420,6 +430,7 @@ summary = """app 要的網路資料：由提供者代送 HTTP。app 不控制無
 提供者的順序（之後）是 Wi-Fi → 4G → 借別的節點的網路；app 的寫法一樣。裝置上由系統層提供，要有「連網路」權限（自動、先問我或不允許；先問我時第一次使用會問）。
 回覆永遠是 ok＝true 加 HTTP 狀態碼（404、500 也是 ok＝true，由 app 看 status），或 ok＝false 加 error（開頭是一個固定的代碼：bad_args、denied、offline、timeout、dns、tls、too_large、cancelled、busy、not_supported）。"""
 permission = "network"
+local = true            # 裝置上的系統層可以自己提供（沒有的板子或主機的提供者也行）：Hub 判斷一個 app 裝不裝得了時，這個種類不用看節點的宣告
   [capability."net.http".methods.request]
   summary = """method：GET、POST、PUT、PATCH、DELETE、HEAD；url：http:// 或 https://（只有 http／https）；headers：一行一個標頭（Name: value，換行分隔），最多 1 KB；body：要送的內容，最多 8 KB。
 timeout_s：整個請求最多等幾秒（1–30，預設 10）；max_bytes：回覆內容最多收幾位元組（1–32768，預設 8192）。超過 max_bytes 的部分丟掉並標 truncated＝true（不當成錯）。
@@ -436,6 +447,7 @@ timeout_s：整個請求最多等幾秒（1–30，預設 10）；max_bytes：�
 summary = """網路現在的狀態（唯讀）：從哪條網路出去、上不上線、連不連得到主機（Hub）、最後一次同步是什麼時候。app 不控制無線電（沒有「開 Wi-Fi」的方法）：
 要資料就用 net.http 提出請求，系統自己決定什麼時候開無線電、把請求一起送（同步窗口）。同步窗口結束時發 synced 事件。"""
 permission = "read"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."net.status".methods.get]
   summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）。"
   args   = {}
@@ -716,6 +728,71 @@ pending 是還沒被確認的新版（確認前重開機就回滾）、image 是
   args   = {}
   result = { ok = "bool", error = "text?" }
 
+# ---------------------------------------------------------------- 推送安裝 app（APP-3）
+
+# Hub 把 app 套件（hub/apppack.py：app.cbor、app.toml、圖示與 .lua 檔）推到裝置的 SD 卡或內建儲存，換上、退回、移除。這不是韌體 OTA：只寫 app 資料夾，不碰任何 app 分區；
+# 壞了只是那個 app 沒裝成，原本的 app 和板子都不受影響。流程：begin（id、版本識別、目標儲存、檔案清單與各自的 sha256）→ chunk×N（所有檔案接成一條串流，每個檔案收滿就驗
+# sha256）→ commit（清單和收到的對得上才排進請求）→ 輪詢 status 直到 done 或 failed → list 讀回（Hub 的紀錄只從這份事實更新）。換上、移除、退回由裝置的 ui task 做：舊版留成 <id>.prev，
+# 可退回；一個 app 只住一個儲存（另一個儲存上同名的複本換上時移掉）。target 預設 sd，SD 不在才退回內建儲存（回覆的 store 與 fallback 說明）。
+# 說明見 docs/design/metalio-apps.md。裝置端的 app 身分：id、version、rev（這份套件的版本識別，Hub 記的就是它）。
+[capability."sys.install"]
+summary = "推送安裝、更新、退回、移除裝置上的 app（SD 卡或內建儲存）。list 讀回裝置上每個 app 的版本與位置；begin／chunk／commit 收套件；remove／rollback 移除或退回；status 看進度與最後一個動作的結果。"
+permission = "control"
+  [capability."sys.install".methods.list]
+  summary = "裝置上的 app（含內建的，store 是 builtin）一頁最多 5 個；offset 從第幾個開始，total 是全部個數，sd 是 SD 卡現在在不在。依 order、id 排。"
+  args   = { offset = "int?" }
+  result = { ok = "bool", error = "text?", total = "int", sd = "bool", apps = "list<InstalledApp>" }
+
+  [capability."sys.install".methods.begin]
+  summary = """開始收一個套件。id 是 app id（1–27 個字，英數與 - _）；rev 是版本識別（要和清單裡的一樣）；target 是 sd 或 internal（預設 sd，SD 不在退回 internal）；
+perms 是安裝時選好的權限 {net、notify、control: auto／ask／deny}（沒給的維持預設「先問我」）；files 是檔案清單 {p 路徑、n 大小、h sha256}，一定要有 app.cbor 和 main.lua，最多 16 個、合計 1 MB。
+回覆的 store 是實際用的儲存、fallback 是 SD 不在才退到內建儲存、chunk_max 是一塊最多多大。上一次沒做完的暫存會先清掉；有安裝進行中回 busy。"""
+  args   = { id = "text", rev = "text?", target = "text?", perms = "map<text>?", files = "list<InstallFile>" }
+  result = { ok = "bool", error = "text?", store = "text?", fallback = "bool?", chunk_max = "int?" }
+
+  [capability."sys.install".methods.chunk]
+  summary = "依 offset 順序送套件內容（所有檔案照 begin 的清單順序接成一條串流）；每個檔案收滿就驗 sha256，不對整個安裝作廢（回 bad_sha，暫存刪掉）。"
+  args   = { offset = "int", data = "bytes" }
+  result = { ok = "bool", error = "text?", received = "int?" }
+
+  [capability."sys.install".methods.commit]
+  summary = "收齊之後排進換上的請求：清單（app.cbor）讀得懂、id 對、列的檔案和收到的大小與 sha256 一一對得上才行。真正換上由裝置在下一輪做，用 status 看結果。"
+  args   = {}
+  result = { ok = "bool", error = "text?", queued = "bool?" }
+
+  [capability."sys.install".methods.abort]
+  summary = "丟掉還沒排進請求的暫存。"
+  args   = {}
+  result = { ok = "bool" }
+
+  [capability."sys.install".methods.remove]
+  summary = "移除一個 app（兩個儲存上的複本與 .prev 都刪；它的 weave.store、設定、權限、小工具、通知一起清）。內建 app 不能移除；移除覆蓋內建 app 的複本，內建的那份就回來。排進請求，用 status 看結果。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?", queued = "bool?" }
+
+  [capability."sys.install".methods.rollback]
+  summary = "退回上一版：<id> 和 <id>.prev 對調（再退一次就回到新版）。沒有上一版回 no_previous。排進請求，用 status 看結果。"
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?", queued = "bool?" }
+
+  [capability."sys.install".methods.status]
+  summary = "進度與最後一個動作的結果。state：idle、staging（收套件中，received／total）、ready（收齊還沒 commit）、queued、running、done、failed；done 或 failed 時 op、id、store、error 是最後一個動作的結果，一直留到下一次 begin 或動作。"
+  args   = {}
+  result = { ok = "bool", state = "text", op = "text", id = "text", received = "int", total = "int", error = "text", store = "text" }
+
+[types.InstallFile]
+p = "text"       # 相對路徑（app.cbor、main.lua、ui/keys.lua…；最多三層，不能有 .. 或隱藏檔）
+n = "int"        # 位元組數
+h = "text"       # sha256（64 個十六進位字元）
+
+[types.InstalledApp]
+id      = "text"
+version = "text"   # app.toml 的 version（沒寫是空字串）
+rev     = "text"   # 這份套件的版本識別（Hub 的版本，例如 commit）；內建與手動複製的是空字串
+store   = "text"   # builtin（韌體映像）、sd、internal
+prev    = "bool"   # 有上一版可以退回
+system  = "bool"   # 內建的系統 app
+
 # ---------------------------------------------------------------- 遠端 log
 
 # 裝置把 ESP_LOG 輸出同時寫進一塊環形緩衝（序列埠照舊），Hub 經這個能力把它讀走：不用 USB 線、不碰序列埠。
@@ -746,6 +823,7 @@ text = "text"    # 不含換行；ASCII、最多 200 字元
 [capability."sys.apps"]
 summary = "裝置上的 app 清單與前景切換。list 列出可以開的 app（內建的、之後 SD 卡的、被 Hub 上的 app 借走螢幕的「遠端」項目）；launch 把它換成前景；stop 回首頁。系統 app 自動有這個權限。"
 permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.apps".methods.list]
   summary = "可以開的 app，依顯示順序。id 開頭是 ~ 的是系統保留（~remote＝Hub 上的 app 送到這塊螢幕的最後一張畫面）。"
   args   = {}
@@ -765,13 +843,14 @@ permission = "control"
 id      = "text"
 name    = "text"   # 顯示名稱（繁體中文）
 mark    = "text"   # 圖示上的一個字
-tag     = "text"   # 角標：空字串＝內建；SD、遠端
+tag     = "text"   # 角標：空字串＝內建或內建儲存裡的 app；SD＝SD 卡上的 app；遠端
 current = "bool"   # 目前的前景
 icon    = "bytes?" # 48×48、1 bit 的圖示（288 位元組，每列 6 位元組、最高位元在左、1＝黑，就是 mask 元素的 bits）；沒有＝app 沒有宣告圖示，由畫的人畫預設圖示（圓角方塊加名稱第一個字）
 
 [capability."sys.status"]
 summary = "這台裝置自己的事實（關於本機用）：名稱、版本、電量、開機次數、開了多久、剩餘記憶體。唯讀。網路狀態（Wi-Fi、主機連線）在 net.status。"
 permission = "read"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.status".methods.get]
   summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。"
   args   = {}
@@ -784,6 +863,7 @@ summary = """App 自己定義中鍵（2）與右鍵（3）的功能。蓋板的�
 （中鍵在 x≈240、右鍵在 x≈400），按下去不再是上一頁／下一頁，而是送 press 事件給 App。窄帶由系統保留，只在有標籤時才占位：set 的回覆告訴 App 可以用的高度（usable_h），App 的內容不要畫進窄帶
 （系統會先擦白那一條再畫標籤，所以畫進去的東西不會看到）。標籤在 App 結束、換前景時自動清掉。沒設標籤的鍵照舊是全域的上一頁／下一頁。"""
 permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.softkeys".methods.set]
   summary = "設定標籤（取代之前的全部）：labels 的 k2、k3 各是一顆鍵的文字（最多 6 個中文字，超過會截掉）；沒給的那顆鍵還是全域功能。回覆的 usable_h 是窄帶的上緣（有任何標籤時比螢幕矮一條窄帶，從螢幕最上面算起）；rect 是扣掉狀態列、標題列與窄帶之後 app 真正可以畫的矩形（和 ui.chrome 回的同一個）。要先設標籤再畫（要重畫一次才看得到窄帶）。"
   args   = { labels = "SoftKeyLabels" }
@@ -849,6 +929,7 @@ summary = """裝置本機的通知中心。清單、未讀數、全部看過了�
 kind：decide（需要決定）、remind（提醒）、info（其他）、update（系統有新版，只有系統能發）。狀態列的鈴鐺與未讀數、首頁的通知片都讀這一份。系統設定「要我決定的」是「震動」時，decide 會讓馬達震一下（有 haptic.pulse 的話）。
 """
 permission = "read"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.notify".methods.list]
   summary = "由新到舊的通知。kind：decide（需要決定）、remind（提醒）、info（其他）、update（系統有新版）。"
   args   = {}
@@ -885,6 +966,7 @@ app    = "text?"   # 發這則通知的 app（系統自己發的是 system）
 [capability."sys.settings"]
 summary = "裝置的設定（設定 app 用）。系統設定只管整台機器的事（按鍵、顯示、省電、通知）；App 設定是 App 在 app.toml 宣告的選項，系統統一畫、統一存。每項只有幾個大選項。系統 app 可以讀寫任何 App 的設定；一般 App 只能讀寫自己的。"
 permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.settings".methods.system]
   summary = "系統設定的每一項與目前的值。value 是選項的字（不是編號）。"
   args   = {}
@@ -963,6 +1045,7 @@ fullscreen（什麼都不畫，閱讀、待機頁用）。預設值寫在 app.to
 系統告訴 app 它可以畫的矩形 rect（x、y、w、h）：已經扣掉狀態列、標題列與 sys.softkeys 的窄帶；app 的座標照舊是整個螢幕的絕對座標，只是不要畫進矩形外面。
 點狀態列的鈴鐺由系統處理（回首頁的通知片），除非 app 訂閱了 bell 資料點（那就送給 app，首頁用它在原地換到通知片）；標題列的齒輪一律由系統處理。標題列左邊的返回箭頭（back）由 app 要求，點了送 back 資料點給 app。從外框開始的觸控不會送給 app。"""
 permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."ui.chrome".methods.set]
   summary = "改外框（opts 是一個表，例如 chrome:set({ title = 「第二頁」, back = true })）：mode 換三種之一；title 換標題列的字（最多 24 個字，空字串＝回到 app 名稱）；back＝true 在標題左邊畫「‹」，點它收到 back 資料點。沒給的欄位不變。回覆的 rect 是新的可用矩形（要重畫一次才看得到新外框）。"
   args   = { opts = "ChromeSet" }
@@ -1001,15 +1084,16 @@ summary = """這個 app 自己的生命週期與資訊。裝置同一時間只�
 background 是「系統馬上要停掉你」（回首頁、開別的 app、進待機），在它的處理函式裡存好狀態（weave.store），那一輪結束 app 就被停掉；那一輪裡發的 net.http、畫面等呼叫不會被執行。
 之後如果有可以留在背景的 app，background 之後 app 會繼續活著，寫法不變。"""
 permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.app".data.foreground]
   type = "AppLife"
   [capability."sys.app".data.background]
   type = "AppLife"
 
   [capability."sys.app".methods.get]
-  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）。"
+  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）。"
   args   = {}
-  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?" }
+  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?" }
 
   [capability."sys.app".methods.keep_awake]
   summary = "請系統先不要進待機：seconds 秒內（1–600，超過 600 當 600）螢幕與系統保持清醒；seconds＝0 取消。每次呼叫重新計時（不累加），app 離開前景就自動取消；USB 插著本來就不待機。回覆的 seconds 是實際答應的秒數。只拿來做「正在做事」的時候（例如倒數、同步中），不要永遠開著。"
@@ -1022,6 +1106,7 @@ reason = "text"                # foreground：launch（開啟）、unlock（待�
 [capability."haptic.pulse"]
 summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」只管 decide 通知會不會震，不影響 app 直接呼叫 play。"
 permission = "control"
+local = true            # 裝置上的系統層可以自己提供（沒有的板子或主機的提供者也行）：Hub 判斷一個 app 裝不裝得了時，這個種類不用看節點的宣告
   [capability."haptic.pulse".methods.play]
   args   = { ms = "int?" }
   result = { ok = "bool", error = "text?" }
@@ -1208,6 +1293,43 @@ permission = "control"
   summary = "收回 pair 做的金鑰（裝置還沒連上過才行）。"
   args   = { node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
+
+# ---------------------------------------------------------------- 裝置上的 app：目錄與安裝（hub/appinstall.py）
+
+# 目錄與安裝都歸主機（SPEC-METALIO §11-12）：主機從它的 App 來源（範例、工作區、外掛的來源）整理出這台裝置裝得了的清單，裝置（商店 App、`weave app install`、個人助理）只送請求。
+# 「哪個 app 的哪個版本裝在哪台」只有 Hub 記一份，內容來自裝置讀回的事實（sys.install.list），不是「送出去了」。呼叫方式同 hub.deploy：RPC 的 to 是 Hub 的 node_id、cap 固定寫 apps。
+# 會動裝置的方法（install、remove、rollback）要裝置在線上（回 code offline）；回覆都是 {ok、code?、message、reasons}，code 是穩定的，message 是英文。
+[capability."hub.apps"]
+summary = "裝置上的 app：catalog 列出這台裝得了的 app 與狀態，installed 讀回裝置上實際有什麼，install（也用來更新）、remove、rollback 經 sys.install 推送到裝置。"
+permission = "control"
+  [capability."hub.apps".methods.catalog]
+  summary = """這台裝置的 App 目錄：主機所有 App 來源裡的 app，依這台的板子與能力篩掉裝不了的（不列），每項：id、name、mark、summary、tags、版本（version 給人看的、rev 與 short 是來源的版本識別、at 是版本時間）、
+來源（source：example／mine／其他）、要的權限類別（permissions：net、notify、control）、裝置上的狀態 state（none 沒裝、installed 已是最新、update 有新版、system 內建）與 installed（目前裝的 version、rev、store、prev）。
+裝置離線時 online 是 false，installed 用 Hub 最後一次讀回的紀錄（stale＝true）。"""
+  args   = { node = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", online = "bool", stale = "bool", apps = "list<any>" }
+
+  [capability."hub.apps".methods.installed]
+  summary = "裝置上實際有什麼（對裝置讀回 sys.install.list 並更新 Hub 的紀錄；手動複製到 SD 的 app 第一次出現就登記，來源記成 device）。每項有 version、rev、store、prev、source（hub＝Hub 推送的、device＝別的方式放上去的）、at；sd 是 SD 卡在不在，builtin 是內建 app 的 id。離線時給最後一次讀回的紀錄（stale）。"
+  args   = { node = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", online = "bool", stale = "bool", sd = "bool?", apps = "list<any>", builtin = "list<text>?" }
+
+  [capability."hub.apps".methods.install]
+  summary = """把一個 app 的某一版（version 沒給就是最新）推送安裝到裝置，已經裝了就是更新。target 是 sd 或 internal（預設 sd，SD 不在退回 internal，回覆的 installed.store 說明）；
+permissions 是安裝時選好的權限 {net、notify、control: auto／ask／deny}，沒給的類別維持「先問我」；app 用到的權限類別還沒被確認過、也沒帶 permissions 或 confirm 時回 needs_confirm（不安裝），
+confirm 是同意用預設（先問我）的類別。檢查：版本存在、app.toml 合格、這台裝得了；打包、begin、chunk、commit、等裝置換上、讀回，讀回的版本識別對得上才算成功。成功後 installed 是讀回的那一項。"""
+  args   = { node = "text", app = "text", version = "text?", target = "text?", permissions = "map<text>?", confirm = "list<text>?", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", needs_confirm = "list<text>", installed = "any?" }
+
+  [capability."hub.apps".methods.remove]
+  summary = "移除裝置上的 app（內建的不能移除）。讀回確認它不在了才算成功。"
+  args   = { node = "text", app = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
+
+  [capability."hub.apps".methods.rollback]
+  summary = "退回裝置上這個 app 的上一版（裝置自己留的 .prev）。讀回確認版本識別真的變了才算成功；沒有上一版回 no_previous。"
+  args   = { node = "text", app = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", installed = "any?" }
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 

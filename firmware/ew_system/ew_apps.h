@@ -1,5 +1,10 @@
-/* 裝置端系統 app 與契約目錄的資料型別。內容由 runtime/embed_apps.py 從 firmware/sysapps/ 與 contract/capabilities.toml 產生（sysapps_table.c），
- * 編進韌體映像：跟著韌體 OTA 一起更新、一起回滾。可攜 C：沒有任何平台標頭。 */
+/* app 與契約目錄的資料型別。可攜 C：沒有任何平台標頭。
+ *
+ * 一個 app 是一份「清單」（app.cbor，runtime/app_manifest.py 寫的）加它的檔案。清單有三個來源，用同一支解析器（appcat.c）讀成 ew_app_def，之後走同一條啟動路徑：
+ *   - 內建（EW_SRC_BUILTIN）：runtime/embed_apps.py 從 firmware/sysapps/ 與 contract/capabilities.toml 產生 sysapps_table.c，編進韌體映像（ew_builtin_apps），
+ *     跟著韌體 OTA 一起更新、一起回滾；
+ *   - SD 卡（EW_SRC_SD）與內建儲存（EW_SRC_INTERNAL）：<根>/apps/<id>/app.cbor，檔案在同一個資料夾（ew_fs，見 ew_system.h）。
+ * 同名的 app 只有一個贏：外部的版本比內建的新才蓋過內建；SD 與內建儲存都有時版本新的贏、一樣新就 SD。 */
 #ifndef EW_APPS_H
 #define EW_APPS_H
 
@@ -63,7 +68,24 @@ typedef struct {
     uint32_t refresh_max_s;      /* [refresh] max_seconds（0＝沒宣告） */
     const uint8_t *icon;         /* app.toml 的 icon 轉成的 48×48、1 bit 點陣（288 位元組：每列 6 位元組、最高位元在左、1＝黑；直接就是 mask 元素的 bits）；NULL＝沒有，系統畫預設圖示 */
     uint16_t icon_len;
+    const char *version;         /* app.toml 的 version（給人看的版本，"" ＝沒寫）；比新舊用它 */
+    const char *rev;             /* 安裝來源的版本識別（例如 commit）；"" ＝內建或手動複製的 */
+    uint8_t src;                 /* EW_SRC_* ：這個 app 從哪裡來 */
+    uint8_t has_prev;            /* 有上一版可以退回（<id>.prev 在同一個儲存） */
 } ew_app_def;
+
+/* app 的來源（ew_app_def.src）；SD 與內建儲存的編號是 EW_SRC_SD、EW_SRC_INTERNAL ＝ ew_fs 的索引 + 1 */
+#define EW_SRC_BUILTIN 0
+#define EW_SRC_SD 1
+#define EW_SRC_INTERNAL 2
+
+/* 內嵌的 app：清單（app.cbor 的位元組）與它的檔案（只有 .lua；內嵌檔跟著映像，不用讀儲存） */
+typedef struct {
+    const uint8_t *manifest;
+    size_t manifest_len;
+    const ew_app_file *files;
+    unsigned nfiles;
+} ew_app_pkg;
 
 /* app 的外框（ui.chrome）：狀態列與標題列由系統畫 */
 #define EW_CHROME_FULL 0u        /* 狀態列＋app 標題列 */
@@ -94,8 +116,8 @@ extern const unsigned ew_catalog_count;
 /* 契約裡型別是 bytes 的欄位名稱（其餘欄位的 Lua 字串送進節點前要轉成 text） */
 extern const char *const ew_bytes_fields[];
 extern const unsigned ew_bytes_fields_count;
-extern const ew_app_def ew_sysapps[];
-extern const unsigned ew_sysapps_count;
+extern const ew_app_pkg ew_builtin_apps[];
+extern const unsigned ew_builtin_apps_count;
 
 #ifdef __cplusplus
 }

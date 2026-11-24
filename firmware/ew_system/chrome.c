@@ -387,7 +387,7 @@ static void act_tap(ew_system *s, int x, int y)
         ncbor_w_text(&w, "title");
         ncbor_w_text(&w, s->chrome_title);
         deliver_kind(s, "ui.chrome", "back", buf, w.len);
-    } else if (in_rect(s->hit_gear, x, y) && s->fg_def != NULL && ew_fg_find("settings") != NULL) {
+    } else if (in_rect(s->hit_gear, x, y) && s->fg_def != NULL && ew_app_find(s, "settings") != NULL) {
         snprintf(s->open_arg, sizeof(s->open_arg), "%s", s->fg_def->id);
         ew_fg_launch(s, "settings", NULL);
     }

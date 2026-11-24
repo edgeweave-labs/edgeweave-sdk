@@ -31,6 +31,7 @@ FW_METHODS = {
     "sys.log": ["tail"],
     "sys.clock": ["now"],
     "ui.widget": ["publish", "clear"],        # list／get／place／reset 只給裝置自己的系統 app，不經網路
+    "sys.install": ["list", "status", "begin", "chunk", "commit", "abort", "remove", "rollback"],   # Hub 推送安裝（firmware/ew_system/install.c，經 ext_call）
 }
 
 

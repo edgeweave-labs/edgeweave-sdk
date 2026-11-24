@@ -97,9 +97,9 @@ static ew_widget *w_slot(ew_system *s, const char *app)
     return w;
 }
 
-static const char *w_name(const ew_widget *w)
+static const char *w_name(const ew_system *s, const ew_widget *w)
 {
-    const ew_app_def *d = ew_fg_find(w->app);
+    const ew_app_def *d = ew_app_find(s, w->app);
     if (d != NULL) {
         return d->name;
     }
@@ -460,6 +460,24 @@ static void apply_layout(ew_system *s)
     }
 }
 
+void ew_widgets_declare(ew_system *s)
+{
+    unsigned i;
+
+    ew_lock(s);
+    for (i = 0; i < ew_app_count(s); ++i) {
+        const ew_app_def *d = ew_app_at(s, i);
+        if (d->widget_sizes != 0) {
+            ew_widget *w = w_slot(s, d->id);
+            if (w != NULL && !w->declared) {
+                w->declared = 1;
+                w->size = (d->widget_sizes & EW_WSIZE_SMALL) ? EW_WSIZE_SMALL : EW_WSIZE_WIDE;
+            }
+        }
+    }
+    ew_unlock(s);
+}
+
 void ew_widgets_init(ew_system *s)
 {
     unsigned i;
@@ -468,18 +486,7 @@ void ew_widgets_init(ew_system *s)
         return;
     }
     s->widgets_ready = 1;
-    ew_lock(s);
-    for (i = 0; i < ew_sysapps_count; ++i) {
-        const ew_app_def *d = &ew_sysapps[i];
-        if (d->widget_sizes != 0) {
-            ew_widget *w = w_slot(s, d->id);
-            if (w != NULL) {
-                w->declared = 1;
-                w->size = (d->widget_sizes & EW_WSIZE_SMALL) ? EW_WSIZE_SMALL : EW_WSIZE_WIDE;
-            }
-        }
-    }
-    ew_unlock(s);
+    ew_widgets_declare(s);
     if (s->p.kv_get != NULL) {
         /* 存過快照的 app：先讀 layout 取得名單（含 Hub 上的遠端 app），再各讀自己的快照 */
         uint8_t buf[EW_MAX_WIDGETS * (EW_APP_ID_MAX + 4) * 2 + 64];
@@ -591,7 +598,7 @@ static size_t publish_core(ew_system *s, const char *app, int remote, const pub_
 {
     int cw, ch;
     unsigned bad = 0;
-    const ew_app_def *d = remote ? NULL : ew_fg_find(app);
+    const ew_app_def *d = remote ? NULL : ew_app_find(s, app);
     ew_widget *w;
     uint8_t *copy;
     char msg[64];
@@ -785,7 +792,7 @@ static size_t do_list(ew_system *s)
         ncbor_w_text(&w, "app");
         ncbor_w_text(&w, e->app);
         ncbor_w_text(&w, "name");
-        ncbor_w_text(&w, w_name(e));
+        ncbor_w_text(&w, w_name(s, e));
         ncbor_w_text(&w, "size");
         ncbor_w_text(&w, size_name(e->size));
         ncbor_w_text(&w, "h");
@@ -833,7 +840,7 @@ static size_t do_get(ew_system *s, const uint8_t *args, size_t n)
     ncbor_w_text(&w, "remote");
     ncbor_w_bool(&w, e->remote);
     ncbor_w_text(&w, "name");
-    ncbor_w_text(&w, w_name(e));
+    ncbor_w_text(&w, w_name(s, e));
     ncbor_w_text(&w, "scene");
     ncbor_w_raw(&w, e->scene, e->len);
     ew_unlock(s);
@@ -929,9 +936,9 @@ static size_t do_reset(ew_system *s)
     {
         ew_widget sorted[EW_MAX_WIDGETS];
         unsigned ns = 0;
-        for (i = 0; i < ew_sysapps_count; ++i) {
+        for (i = 0; i < ew_app_count(s); ++i) {
             for (j = 0; j < s->nwidgets; ++j) {
-                if (strcmp(s->widgets[j].app, ew_sysapps[i].id) == 0) {
+                if (strcmp(s->widgets[j].app, ew_app_at(s, i)->id) == 0) {
                     sorted[ns++] = s->widgets[j];
                     s->widgets[j].app[0] = '\0';
                 }
@@ -1007,7 +1014,13 @@ int ew_system_ext_call(void *sv, const char *kind, const char *method, const uin
     ew_system *s = (ew_system *)sv;
     size_t n;
 
-    if (s == NULL || strcmp(kind, "ui.widget") != 0) {
+    if (s == NULL) {
+        return -1;
+    }
+    if (strcmp(kind, "sys.install") == 0) {               /* Hub 推送安裝、更新、退回、移除（install.c） */
+        return ew_install_call(s, method, args, args_len, out, out_cap, out_len);
+    }
+    if (strcmp(kind, "ui.widget") != 0) {
         return -1;
     }
     if (strcmp(method, "publish") == 0) {
@@ -1016,14 +1029,14 @@ int ew_system_ext_call(void *sv, const char *kind, const char *method, const uin
             n = put_err(out, out_cap, "bad_args");
         } else if (p.app[0] == '\0') {
             n = put_err(out, out_cap, "bad_args: Hub 上的 app 發布時要帶 app（自己的名稱）");
-        } else if (ew_fg_find(p.app) != NULL) {
+        } else if (ew_app_exists(s, p.app)) {
             n = put_err(out, out_cap, "denied: 這個名字是裝置上的 app");      /* 遠端 app 不能蓋掉本機 app 的快照 */
         } else {
             n = publish_core(s, p.app, 1, &p, out, out_cap);
         }
     } else if (strcmp(method, "clear") == 0) {
         char app[EW_APP_ID_MAX];
-        if (arg_str(args, args_len, "app", app, sizeof(app)) != 0 || ew_fg_find(app) != NULL) {
+        if (arg_str(args, args_len, "app", app, sizeof(app)) != 0 || ew_app_exists(s, app)) {
             n = put_err(out, out_cap, "bad_args: app");
         } else {
             n = clear_core(s, app, out, out_cap);

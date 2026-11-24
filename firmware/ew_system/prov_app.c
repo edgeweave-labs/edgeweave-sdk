@@ -18,7 +18,7 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
 
     if (strcmp(method, "get") == 0) {
         const ew_app_def *d = s->fg_def;
-        unsigned fields = 4u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u);
+        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u);
 
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
         ncbor_w_map(&w, fields + 1u);
@@ -30,6 +30,12 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         ncbor_w_bool(&w, d != NULL && d->system);
         ncbor_w_text(&w, "chrome");
         ncbor_w_text(&w, ew_chrome_mode_name(d != NULL ? d->chrome : EW_CHROME_FULL));
+        ncbor_w_text(&w, "version");                         /* app.toml 的 version（沒寫＝""） */
+        ncbor_w_text(&w, d != NULL ? d->version : "");
+        ncbor_w_text(&w, "rev");                             /* 安裝來源的版本識別（內建與手動複製的是 ""） */
+        ncbor_w_text(&w, d != NULL ? d->rev : "");
+        ncbor_w_text(&w, "store");                           /* 這個 app 裝在哪裡：builtin（韌體映像）、sd、internal */
+        ncbor_w_text(&w, d == NULL || d->src == EW_SRC_BUILTIN ? "builtin" : (d->src == EW_SRC_SD ? "sd" : "internal"));
         if (d != NULL && d->refresh_min_s > 0) {
             ncbor_w_text(&w, "refresh_min_seconds");
             ncbor_w_uint(&w, d->refresh_min_s);
