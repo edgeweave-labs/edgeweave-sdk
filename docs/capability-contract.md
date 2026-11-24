@@ -32,7 +32,7 @@ Two things are derived from the contract at build time rather than by `gen.py` i
 - **Per-board C headers** (`build/gen/board_*.h`): `firmware/tools/gen_board.py` reads a board profile (`boards/*.toml`), checks each
   capability's `spec` against the contract, and encodes it as CBOR. Data-point names and their order come from the contract, so the Hub, the
   simulator and the firmware assign the same topics.
-- **The system-app table** (`build/gen/sysapps_table.c`): `runtime/embed_apps.py` embeds the device's system apps together with a catalogue of
+- **The system-app table** (`build/gen/sysapps_table.c`): `tools/embed_sysapps.py` (platform; it reads the apps) and `runtime/embed_apps.py` (SDK; the embedding format) embed the device's system apps together with a catalogue of
   each capability's data-point names and method argument names, in contract order.
 
 Payloads on the wire are CBOR. The encoder/decoder is a small hand-written subset (RFC 8949: integers, bytes, text, arrays, maps, booleans,
