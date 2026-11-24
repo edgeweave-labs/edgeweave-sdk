@@ -51,7 +51,7 @@ The Linux platform layer `firmware/host` sits at the same level as the glue laye
 
 ## Borrowing capabilities from the Hub
 
-An app on the device may use capabilities of other nodes and of the Hub ([apps that use the Hub](metalio-remote.md)). The layers split it like this:
+An app on the device may use capabilities of other nodes and of the Hub ([apps that use the Hub](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-remote.md)). The layers split it like this:
 
 | Layer | Does | Does not |
 |---|---|---|

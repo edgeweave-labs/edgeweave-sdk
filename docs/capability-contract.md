@@ -6,7 +6,7 @@ defines them all: [`contract/capabilities.toml`](../contract/capabilities.toml).
 
 Together with the device-side runtime (`runtime/`, `firmware/node_core`) the contract forms the **EdgeWeave SDK**: it is what a firmware
 author, an app author and the Hub all agree on. For how the pieces fit together at run time (devices, Hub, capability pool, apps) read
-[the architecture overview](architecture.md); this page is about the contract file itself: how to read it, how it turns into code, and how to
+[the architecture overview](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/architecture.md); this page is about the contract file itself: how to read it, how it turns into code, and how to
 extend it.
 
 ## One file, everything else generated
@@ -22,7 +22,7 @@ make gen          # runs: python3 contract/gen.py
 | --- | --- | --- |
 | `build/gen/contract_defs.py` | The whole contract as one Python dictionary (`CONTRACT`) | Hub, simulated devices, the app runner, the type checker (`contract/__init__.py`), the board and system-app generators |
 | `build/gen/weave_contract.h` | `WEAVE_CONTRACT_VERSION`, one `WEAVE_TOPIC_*` constant per reserved topic, one enum per `[enums]` entry (`WEAVE_ELEM_*`, `WEAVE_TIER_*`, ...) with `*_NAMES` string tables | The scene renderer, the device-side node core, firmware |
-| `build/gen/api.md` | The Lua API of every capability, as the app author sees it: types, permissions, `.spec` fields, `obj:method(args)` signatures, data points | Humans and coding agents writing apps ([write an app](guides/write-an-app.md)) |
+| `build/gen/api.md` | The Lua API of every capability, as the app author sees it: types, permissions, `.spec` fields, `obj:method(args)` signatures, data points | Humans and coding agents writing apps ([write an app](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/write-an-app.md)) |
 
 The output is deterministic (same input, byte-identical files) and the build regenerates it whenever `capabilities.toml`, `gen.py` or
 `types.py` change. `weave doctor` reports a stale `build/gen/`. Never edit a generated file; change the contract and regenerate.
@@ -97,7 +97,7 @@ across all capabilities a node declares); method arguments are positional in fil
 Append new things at the end; never reorder or remove.
 
 A second pattern that is worth knowing: a method argument called `next_wake_seconds` (optional) tells a sleeping device when the caller
-expects to come back, on any capability. See [Devices that sleep](reference/sleep-cycle.md).
+expects to come back, on any capability. See [Devices that sleep](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/sleep-cycle.md).
 
 ### Topics
 
@@ -110,7 +110,7 @@ traffic and leaves everything from `data_first` upward to the data points that n
 | `0x0002` | `rpc_request` | A method call. The Hub routes it and fills in the verified sender. |
 | `0x0003` | `rpc_reply` | The answer. |
 | `0x0004` | `directory` | The Hub publishes the whole capability pool whenever it changes (`LATEST`, so a new subscriber gets it at once). |
-| `0x0005` | `auth` | Challenge-response handshake; only accepted right after a session starts, before the announcement. See [auth](reference/auth.md). |
+| `0x0005` | `auth` | Challenge-response handshake; only accepted right after a session starts, before the announcement. See [auth](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/auth.md). |
 | `0x0100` | `data_first` | First data-point topic. Each node numbers its data points from here, in contract order. |
 
 The payload types of the reserved topics (`Manifest`, `CapDecl`, `RpcRequest`, `RpcReply`, `Directory`, `DirNode`, `AuthHello`,
@@ -131,7 +131,7 @@ the platform's capabilities and for a plugin's alike).
 ## Versioning
 
 `contract_version` is one integer. A plugin declares `requires_contract` and is refused when it differs (see
-[Write a plugin](guides/write-a-plugin.md)). The rule the file follows is *compatible additions never bump it*; the version changes only when
+[Write a plugin](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/write-a-plugin.md)). The rule the file follows is *compatible additions never bump it*; the version changes only when
 something that worked before could stop working.
 
 | Change | Bump? |
@@ -192,16 +192,16 @@ Strictness is unchanged for known fields and for app and CI checks. It was only 
 | `raster.text` | Render any text (including CJK) to a 1-bit mask | Host services; the device's system layer | `read` |
 | `photo.library` | The next photo from a folder or a web source, converted for a given screen | Host services | `read` |
 | `host.status` | CPU, memory, power, temperature, Hub uptime of the host | Host services | `read` |
-| `host.actions` | A catalogue of actions an app can offer as keys, defined in a host config file ([host actions](reference/host-actions.md)) | Host services | `control` |
+| `host.actions` | A catalogue of actions an app can offer as keys, defined in a host config file ([host actions](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/host-actions.md)) | Host services | `control` |
 | `ha.entity` | Read Home Assistant entities, subscribe to changes, daily forecast | Host services | `read` |
 | `ha.control` | Call Home Assistant services on an allow-listed set of entities | Host services | `control` |
 | `ai.llm` | A language-model completion | Declared, no provider ships yet | `network` |
 | `sys.apps`, `sys.status`, `sys.notify`, `ui.widget`, `sys.softkeys`, `ui.chrome`, `sys.app`, `net.status`, `haptic.pulse` | The device's own system layer: app list and launcher, device facts, notification centre, home-screen widgets, an app's own labels for the two grey cover keys, the status bar and title row with the app's usable rectangle, app lifecycle and keep-awake, network state, the vibration motor (boards that have one) | Device system layer only (not announced to the Hub; widgets can also be published from a Hub app through the device) | `control`, `read`, `read`, `control`, `control`, `control`, `control`, `read`, `control` |
 | `net.http` | App HTTP requests, queued and sent in the system's sync windows (the radio is never controlled by an app); permission `net` is asked per app | Device system layer (a Wi-Fi, later 4G and borrowed-link provider) | `network` |
 | `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
-| `sys.install` | Install, update, roll back and remove apps on the device itself (SD card or internal storage): `begin`, `chunk`, `commit` take a package, `remove`, `rollback`, `status`, `list` ([apps on the device](design/metalio-apps.md)); not firmware OTA | The device (declared to the Hub; the Hub's installer calls it) | `control` |
+| `sys.install` | Install, update, roll back and remove apps on the device itself (SD card or internal storage): `begin`, `chunk`, `commit` take a package, `remove`, `rollback`, `status`, `list` ([apps on the device](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-apps.md)); not firmware OTA | The device (declared to the Hub; the Hub's installer calls it) | `control` |
 | `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |
-| `hub.apps` | The apps that live on devices: catalogue, install, roll back, remove | The Hub; not in the pool, but the Hub lends it: an app on a device can `need` it and is bound to it ([apps that use the Hub](design/metalio-remote.md)) | `control` |
+| `hub.apps` | The apps that live on devices: catalogue, install, roll back, remove | The Hub; not in the pool, but the Hub lends it: an app on a device can `need` it and is bound to it ([apps that use the Hub](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-remote.md)) | `control` |
 | `hub.bind` | A device's system layer binds an app's needs (`bind`) and ends it (`release`); the Hub's one rule of binding, the node's own providers first | The Hub; for the device's system layer, apps cannot `need` it | `read` |
 
 The generated [`build/gen/api.md`](#one-file-everything-else-generated) has the exact `spec` fields, methods and types of each kind.
@@ -213,7 +213,7 @@ The generated [`build/gen/api.md`](#one-file-everything-else-generated) has the 
 A plugin ships its own `contract.toml` with the same syntax: types, enums and `[capability."<id>.<name>"]` entries. The platform merges it
 into the contract when the plugin loads (`contract.load()`), so Hub, simulator, type checker and app runner see the new kinds like built-in
 ones. A plugin cannot change topics, permission classes or colours, cannot override a name the platform defines, and must prefix every kind
-with its plugin id. The full rules, the provider API and a worked layout are in [Write a plugin](guides/write-a-plugin.md).
+with its plugin id. The full rules, the provider API and a worked layout are in [Write a plugin](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/write-a-plugin.md).
 
 ### Adding a capability to the platform
 
@@ -242,5 +242,5 @@ Do the steps in this order; each one has a test that fails when the next is miss
    the capability.
 6. **Regenerate and rebuild.** `make` rebuilds everything that depends on the generated files; run the test suite.
 
-See also: [architecture overview](architecture.md), [host actions](reference/host-actions.md), [Devices that sleep](reference/sleep-cycle.md),
-[Add a device](guides/add-a-device.md), [glossary](reference/glossary.md).
+See also: [architecture overview](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/architecture.md), [host actions](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/host-actions.md), [Devices that sleep](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/sleep-cycle.md),
+[Add a device](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/add-a-device.md), [glossary](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/glossary.md).
