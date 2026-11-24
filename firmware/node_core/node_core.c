@@ -714,12 +714,18 @@ static int publish_woke(node *n, int reason)
     ncbor_w w;
     const char *reset = NULL;
     uint32_t boot = 0u;
+    node_power_record pw;
+    int have_power;
+    unsigned i;
 
+    memset(&pw, 0, sizeof(pw));
     if (n->plat.boot_info != NULL) {
         n->plat.boot_info(n->plat.ctx, &reset, &boot);
     }
     ncbor_w_init(&w, n->out, sizeof(n->out));
-    ncbor_w_map(&w, 4 + (reset != NULL ? 1 : 0) + (boot != 0u ? 1 : 0));
+    have_power = n->plat.power_record != NULL && n->plat.power_record(n->plat.ctx, &pw) == 0;
+
+    ncbor_w_map(&w, 4 + (reset != NULL ? 1 : 0) + (boot != 0u ? 1 : 0) + (have_power ? 1 : 0));
     ncbor_w_text(&w, "reason");
     ncbor_w_text(&w, WAKE_NAMES[reason >= 0 && reason < 4 ? reason : 3]);
     ncbor_w_text(&w, "missed");
@@ -735,6 +741,31 @@ static int publish_woke(node *n, int reason)
     if (boot != 0u) {
         ncbor_w_text(&w, "boot");
         ncbor_w_uint(&w, boot);
+    }
+    if (have_power) {
+        ncbor_w_text(&w, "power");
+        ncbor_w_map(&w, 5 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0));
+        ncbor_w_text(&w, "mv");
+        ncbor_w_uint(&w, pw.mv);
+        if (pw.pct >= 0) {
+            ncbor_w_text(&w, "pct");
+            ncbor_w_uint(&w, (uint64_t)pw.pct);
+        }
+        if (pw.vbus >= 0) {
+            ncbor_w_text(&w, "vbus");
+            ncbor_w_bool(&w, pw.vbus);
+        }
+        ncbor_w_text(&w, "awake_ms");
+        ncbor_w_array(&w, 4);
+        for (i = 0; i < 4; ++i) {
+            ncbor_w_uint(&w, pw.awake_ms[i]);
+        }
+        ncbor_w_text(&w, "asleep_ms");
+        ncbor_w_uint(&w, pw.asleep_ms);
+        ncbor_w_text(&w, "ticks");
+        ncbor_w_uint(&w, pw.ticks);
+        ncbor_w_text(&w, "syncs");
+        ncbor_w_uint(&w, pw.syncs);
     }
     return publish_data(n, "node.sleep", "woke", n->out, w.len);
 }
@@ -1096,6 +1127,13 @@ static int rpc_hint(node *n, const rpc_req *q)
     }
     note_hint(n, (uint32_t)v);
     n->answered = 1;
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+/* node.sleep.settled：Hub 說這次同步沒有更多東西要送。只記旗標、回 ok；睡不睡由電源政策決定（核心自己的睡眠規則不變）。 */
+static int rpc_settled(node *n, const rpc_req *q)
+{
+    n->hub_settled = 1;
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
@@ -1919,6 +1957,7 @@ static int dispatch_req(node *n, const rpc_req *q)
         if (strcmp(q->method, "hint") == 0) { return rpc_hint(n, q); }
         if (strcmp(q->method, "status") == 0) { return rpc_status(n, q); }
         if (strcmp(q->method, "hold") == 0) { return rpc_hold(n, q); }
+        if (strcmp(q->method, "settled") == 0) { return rpc_settled(n, q); }
     }
     snprintf(msg, sizeof(msg), "%s: %.30s.%.30s", n->call_origin == NODE_ORIGIN_LOCAL ? "not_supported" : "no_such_method", q->cap, q->method);
     return reply_error(n, q->id, msg);
@@ -2365,7 +2404,7 @@ static int node_cycle_once(node *n)
 
     lock_(n);                                /* 一輪開頭：重設結果與狀態、從存檔還原畫面（和 node_local_call 共用這些） */
     memset(&n->result, 0, sizeof(n->result));
-    n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0;
+    n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0; n->hub_settled = 0;
     ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
     n->ota_active = 0; n->ota_restart = 0; n->ota_rescue = 0; n->wired_again = 0; n->hold_t = 0u;
     n->t_start = now(n);
@@ -2816,6 +2855,23 @@ int node_request_rescue(node *n)
         n->plat.restart(n->plat.ctx);           /* 裝置上不返回 */
     }
     return 0;
+}
+
+int node_hub_settled(node *n)
+{
+    int v;
+
+    lock_(n);
+    v = n->hub_settled;
+    unlock_(n);
+    return v;
+}
+
+void node_hub_settled_clear(node *n)
+{
+    lock_(n);
+    n->hub_settled = 0;
+    unlock_(n);
 }
 
 int node_local_sample(node *n)

@@ -26,6 +26,9 @@
 #   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 docs/reference/host-actions.md）。
 # node.sleep 的 woke 加選用的 reset／boot（診斷：節點為什麼開機、第幾次開機；Hub 的 weave device timeline 讀它）：
 #   - 選用欄位，舊韌體不帶照舊通過，所以 contract_version 不變。
+# Metalio 電源架構第 1 階段（docs/design/metalio-power.md）：
+#   - node.sleep 加方法 settled（Hub 說「這次同步沒有更多東西要送」，節點可以提早睡）與 woke 的選用欄位 power（型別 PowerRecord：電量與各層醒著的時間）。
+#   - 都是新增的方法與選用欄位：舊節點的宣告沒有 settled（Hub 不送），舊 Hub 不送它（節點退回時間上限），所以 contract_version 不變。
 # display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
 #   - 選用欄位，沒寫就是「不發光」，舊板子與舊節點的宣告照舊通過，所以 contract_version 不變。
 #   - 它只是事實宣告，不規定配色；要不要換深色主題由 app 自己選（weave.layout.theme）。
@@ -405,6 +408,22 @@ permission = "control"
   args   = { seconds = "int" }
   result = { ok = "bool", error = "text?" }
 
+  [capability."node.sleep".methods.settled]
+  summary = """Hub 告訴節點：這次醒來連上之後，沒有更多東西要送給你了（排隊的通知、小工具快照、app 資料與 OTA 都已經送完，也沒有在途的呼叫）。\
+節點可以立刻睡；它只是提示，節點照自己的電源規則決定（OTA 下載中、使用者還在碰螢幕時不會因此睡）。舊 Hub 不會送它，節點就用時間上限收尾。\
+只有宣告了這個方法的節點才會收到（宣告裡的 methods 有 settled）。"""
+  args   = {}
+  result = { ok = "bool" }
+
+[types.PowerRecord]
+mv        = "int"          # 電池電壓（mV）
+pct       = "int?"         # 電量百分比；讀不到就省略
+vbus      = "bool?"        # 有沒有外部供電；讀不到就省略
+awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分四層：[T0 時鐘每分鐘, T1 同步, T2 使用者, T3 維護（OTA 等）]
+asleep_ms = "int"          # 自開機起累計、睡著（light sleep）的毫秒
+ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（T0）
+syncs     = "int"          # 自開機起累計的同步次數（T1）
+
 [types.StatusChange]
 wifi = "bool"            # Wi-Fi 已拿到 IP
 hub  = "bool"            # 已連上主機（Hub）
@@ -416,6 +435,7 @@ failures = "int"          # 這次連上之前，連續連線失敗了幾次
 offline  = "bool"         # 畫面上目前有沒有離線標記
 reset    = "ResetReason?" # 這次「開機」的原因；每一輪都帶（同一次開機裡的待命 check-in 都是同一個值）。省略＝這台韌體不回報（舊版）或不知道
 boot     = "int?"         # 第幾次開機：裝置上有保存 log 的記憶體斷電後歸 1，之後每開機一次加 1；兩輪之間跳號＝中間重開機過。省略＝不回報
+power    = "PowerRecord?" # 電源紀錄（累計值，同一次開機裡相鄰兩筆相減得到這段時間的用量）；省略＝這台韌體不回報
 
 # ---------------------------------------------------------------- host 提供：主機動作目錄
 

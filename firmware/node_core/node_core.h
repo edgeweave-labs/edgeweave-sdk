@@ -109,6 +109,18 @@ typedef struct {
     const char *source;
 } node_clock;
 
+/* 電源紀錄（node.sleep.woke 的 power 欄位，契約 PowerRecord）：自開機起累計的值，Hub 用同一次開機裡相鄰兩筆相減。
+ * awake_ms 分四層：[0]＝T0 時鐘每分鐘、[1]＝T1 同步、[2]＝T2 使用者、[3]＝T3 維護（OTA 等）。pct、vbus 為 -1＝讀不到。 */
+typedef struct {
+    uint32_t mv;
+    int pct;
+    int vbus;
+    uint32_t awake_ms[4];
+    uint32_t asleep_ms;
+    uint32_t ticks;
+    uint32_t syncs;
+} node_power_record;
+
 /* ---- 平台函式表 */
 typedef struct {
     void *ctx;
@@ -132,6 +144,8 @@ typedef struct {
     /* 這次開機的診斷資訊（可為 NULL＝不回報；woke 就不帶 reset／boot）。*reset 填契約 ResetReason 裡的名字
      * （字串常數，不知道就填 NULL）；*boot 填第幾次開機（裝置上保存 log 的記憶體斷電後歸 1，之後每開機加 1；0＝不知道）。 */
     void (*boot_info)(void *ctx, const char **reset, uint32_t *boot);
+    /* 電源紀錄（可為 NULL＝不回報；woke 就不帶 power）：填 *out 並回 0，讀不到回非 0。每次發布 woke 時呼叫一次。 */
+    int (*power_record)(void *ctx, node_power_record *out);
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
     /* 多顆按鍵（可為 NULL）：板子宣告了幾個 input.button 能力就有幾顆，key 是依宣告順序從 0 起算的第幾顆，
      * 事件發在那個能力自己的 topic 上。有事件回 1 並填 *key 與 *code（同 poll_button：1 down、2 up、3 click、4 long），否則回 0。
@@ -360,6 +374,7 @@ struct node {
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, ota_rescue, wired_again;
+    int hub_settled;                  /* node.sleep.settled 收到了（node_hub_settled）；每輪開頭歸零 */
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
     uint32_t hold_t;                  /* 電池模式：最近一次還看到「螢幕亮著、不該收尾」的時間（0＝沒有）；收尾的等待從它起算 */
@@ -404,6 +419,12 @@ int node_run_cycle(node *n);
 int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
                     uint8_t *out, size_t out_cap, size_t *out_len);
 int node_local_sample(node *n);
+
+/* Hub 已經說「這次同步沒有更多東西要送」（node.sleep.settled）了嗎：每次連上 Hub（一輪開始）歸零，收到 settled 設 1。
+ * 電源迴圈在待機的計時器醒來時，拿它決定能不能提早睡（舊 Hub 從不送它，電源政策退回時間上限）。任何 task 都可以呼叫。 */
+int node_hub_settled(node *n);
+/* 把 settled 旗標歸零（電源迴圈每次醒來時呼叫：上一條連線留下的旗標不能算數）。 */
+void node_hub_settled_clear(node *n);
 
 /* 本機的救援入口（系統層的開機組合鍵用；和 sys.firmware.rescue 同一件事，只是不經網路、不等一輪結束）：
  * 丟掉進行中的 OTA、把開機分區指到 factory（plat.ota_boot_factory）、重開機（plat.restart）。成功時裝置上不返回；

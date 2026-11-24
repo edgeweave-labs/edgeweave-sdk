@@ -44,6 +44,7 @@ typedef struct {
     int wake;
     const char *reset;          /* --reset NAME：woke 帶的 reset（契約 ResetReason）；沒給就不帶 */
     uint32_t boot;              /* --boot N：woke 帶的 boot；0＝不帶 */
+    int power_record;           /* --power-record：woke 帶一筆固定的電源紀錄（測試契約的 PowerRecord） */
     double temp, humidity, battery, battery_mv;
     int have_temp, have_humidity, have_battery, have_battery_mv;
     char line[256];
@@ -432,6 +433,19 @@ static int h_screen_poll(void *ctx, int *on, int *why)
     *on = h->scr_pend_on;
     *why = h->scr_pend_why;
     return 1;
+}
+
+static int h_power_record(void *ctx, node_power_record *out)
+{
+    (void)ctx;
+    out->mv = 4012u;
+    out->pct = 87;
+    out->vbus = 0;
+    out->awake_ms[0] = 0u; out->awake_ms[1] = 3000u; out->awake_ms[2] = 61000u; out->awake_ms[3] = 0u;
+    out->asleep_ms = 1200000u;
+    out->ticks = 0u;
+    out->syncs = 2u;
+    return 0;
 }
 
 static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
@@ -968,10 +982,11 @@ static void h_sleep(void *ctx, uint32_t seconds)
     }
     printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
            "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\","
-           "\"present\":\"%s\",\"rect\":[%d,%d,%d,%d],\"partial_n\":%u}\n",
+           "\"present\":\"%s\",\"rect\":[%d,%d,%d,%d],\"partial_n\":%u,\"settled\":%d}\n",
            r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
            r->presented, W[r->wake_reason & 3], r->boot_id,
-           P[r->present_mode & 3], r->present_rect.x, r->present_rect.y, r->present_rect.w, r->present_rect.h, r->partial_n);
+           P[r->present_mode & 3], r->present_rect.x, r->present_rect.y, r->present_rect.w, r->present_rect.h, r->partial_n,
+           node_hub_settled(&N));
     fflush(stdout);
     for (;;) {
         int rc = read_line(h, l, sizeof(l), 1);
@@ -1018,7 +1033,7 @@ static void usage(const char *a0)
 {
     fprintf(stderr,
             "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
-            "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--wait-ms MS] [--linger-ms MS]\n"
+            "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--power-record 1] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
@@ -1102,6 +1117,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--power-record") == 0) { G.power_record = atoi(v) != 0; ++i; }
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
@@ -1169,6 +1185,7 @@ int main(int argc, char **argv)
     plat.scene_gate = h_scene_gate; plat.scene_stash = h_scene_stash;
     if (G.sim_boot) { boot_sim(&G, G.wake == NODE_WAKE_FIRST_BOOT ? "first_boot" : G.wake == NODE_WAKE_TIMER ? "timer" : "other"); }
     if (G.sim_boot || G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
+    if (G.power_record) { plat.power_record = h_power_record; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
     }

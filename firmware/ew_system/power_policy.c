@@ -53,8 +53,14 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         d.action = EW_POWER_DEEP_SLEEP;                  /* 規則 3：到點就深睡 */
         return d;
     }
-    if (in->since_wake_ms < EW_POWER_WAKE_GRACE_MS) {
-        return d;
+    if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* 睡過：還在醒來之後的窗口裡嗎 */
+        if (in->wake_user || in->idle_ms < in->since_wake_ms) {
+            if (in->idle_ms < EW_POWER_USER_GRACE_MS || in->since_wake_ms < EW_POWER_USER_GRACE_MS) {
+                return d;                                /* 使用者還在（輸入之後閒置不夠久）：不睡，Hub 的標記不算 */
+            }
+        } else if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !(in->hub_settled && in->since_wake_ms >= EW_POWER_REDRAW_MS)) {
+            return d;                                    /* 同步窗口：等 Hub 說沒有更多了（最多到上限） */
+        }
     }
     d.action = EW_POWER_LIGHT_SLEEP;
     d.timer_s = EW_POWER_SLEEP_TIMER_S;
@@ -76,4 +82,23 @@ int ew_power_low_battery(uint32_t vbat_mv, int current_known, int current_ma)
         return 0;                                        /* 在充電 */
     }
     return 1;
+}
+
+int ew_power_tier(int in_standby, int wake_user, int ota_active)
+{
+    if (ota_active) {
+        return EW_TIER_T3;
+    }
+    if (!in_standby || wake_user) {
+        return EW_TIER_T2;
+    }
+    return EW_TIER_T1;
+}
+
+int ew_power_cpu_mhz(int tier, int idle_mhz)
+{
+    if (tier == EW_TIER_T0) {
+        return (idle_mhz == 80 || idle_mhz == 160 || idle_mhz == 240) ? idle_mhz : EW_CPU_MHZ_IDLE_DEFAULT;
+    }
+    return EW_CPU_MHZ_FULL;
 }
