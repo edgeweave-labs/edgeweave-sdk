@@ -80,7 +80,6 @@
 "tests/test_ew_pivot.py" = "sdk"
 "tests/test_ew_powerlog.py" = "sdk"
 "tests/test_ew_shell.py" = "sdk"
-"tests/test_rpc_app_compat.py" = "sdk"       # the Hub and node_core only
 "tests/test_sdk_boundary.py" = "sdk"
 "tests/support_shell.py" = "sdk"
 "tests/support_metalio_shell.py" = "metalio"
