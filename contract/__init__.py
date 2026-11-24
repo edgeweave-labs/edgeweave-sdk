@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GEN = ROOT / "build" / "gen"
+# Build output: ./build, or EDGEWEAVE_BUILD (a platform that embeds the SDK points it at its own build folder, so the Python and C sides agree)
+BUILD = Path(os.environ.get("EDGEWEAVE_BUILD") or ROOT / "build")
+GEN = BUILD / "gen"
 _SRC = ROOT / "contract" / "capabilities.toml"
 _base = None
 _cache = None

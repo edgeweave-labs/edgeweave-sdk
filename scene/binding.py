@@ -4,12 +4,13 @@ Python 這一側只做資料轉換：把 dict 形式的場景與規格填進 C �
 驗證與渲染的規則全在 C（裝置和模擬器是同一份）。
 """
 import ctypes
+import os
 from pathlib import Path
 
 import contract
 
 ROOT = Path(__file__).resolve().parent.parent
-LIB_PATH = ROOT / "build" / "libweave_scene.so"
+LIB_PATH = Path(os.environ.get("EDGEWEAVE_BUILD") or ROOT / "build") / "libweave_scene.so"
 
 INT32_MAX, INT32_MIN = 2 ** 31 - 1, -2 ** 31
 
@@ -263,6 +264,6 @@ def lib():
     global _lib
     if _lib is None:
         import subprocess
-        subprocess.run(["make", "-s", "build/libweave_scene.so"], cwd=ROOT, check=True)
+        subprocess.run(["make", "-s", str(LIB_PATH)], cwd=ROOT, check=True)
         _lib = SceneLib()
     return _lib

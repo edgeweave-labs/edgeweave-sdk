@@ -7,6 +7,7 @@
 
 只有這個檔案會讀 toml；其他程式都讀產生的檔案。
 """
+import os
 import pprint
 import sys
 import tomllib
@@ -14,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "contract" / "capabilities.toml"
-OUT = ROOT / "build" / "gen"
+OUT = Path(os.environ.get("EDGEWEAVE_BUILD") or ROOT / "build") / "gen"
 
 sys.path.insert(0, str(ROOT))
 from contract import types as T  # noqa: E402

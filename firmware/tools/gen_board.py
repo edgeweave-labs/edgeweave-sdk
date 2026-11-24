@@ -5,7 +5,9 @@
 只收韌體做得到的能力（見 FW_METHODS）；板子描述裡有韌體不會做的能力（例如 raster.text）就拒絕，不靜默略過。
 每個能力的 spec 先用契約檢查過，再編成 CBOR；數據點的名稱與順序取自契約（Hub 與模擬節點用同一個順序分配 topic）。
 """
+import os
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -13,7 +15,6 @@ sys.path.insert(0, str(ROOT))
 
 import contract  # noqa: E402
 from contract import cbor  # noqa: E402
-from sim.node import load_board  # noqa: E402
 
 # 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法
 FW_METHODS = {
@@ -35,14 +36,38 @@ FW_METHODS = {
 }
 
 
+def board_path(ref, extra_dirs=()):
+    """A board profile file, or a board id: boards/<id>.toml of this repository, then `board.toml`/`<id>.toml` in each directory of `extra_dirs`
+    and of EDGEWEAVE_BOARD_DIRS (os.pathsep separated; a board pack is a directory with a board.toml)."""
+    p = Path(ref)
+    if p.is_file():
+        return p
+    dirs = [ROOT / "boards"] + [Path(d) for d in extra_dirs] + [Path(d) for d in os.environ.get("EDGEWEAVE_BOARD_DIRS", "").split(os.pathsep) if d]
+    for d in dirs:
+        for q in (d / (ref + ".toml"), d / "board.toml"):
+            if q.is_file():
+                if q.name != "board.toml" or tomllib.loads(q.read_text(encoding="utf-8")).get("id") == ref:
+                    return q
+    raise SystemExit("board profile not found: %s (looked in %s)" % (ref, ", ".join(str(d) for d in dirs)))
+
+
+def load_board(ref, extra_dirs=()):
+    with open(board_path(ref, extra_dirs), "rb") as f:
+        b = tomllib.load(f)
+    for k in ("id", "capability"):
+        if k not in b:
+            raise SystemExit("board profile lacks %s" % k)
+    return b
+
+
 def cstr(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def generate(board_ref):
+def generate(board_ref, extra_dirs=()):
     c = contract.load()
     ck = contract.checker()
-    b = load_board(board_ref)
+    b = load_board(board_ref, extra_dirs)
     out = ["/* 由 firmware/tools/gen_board.py 從 boards/%s.toml 產生，不要手改。 */" % b["id"],
            "#include \"node_core.h\"", ""]
     descs, screen = [], None
