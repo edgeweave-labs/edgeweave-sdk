@@ -20,7 +20,7 @@
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
 
-enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_REMOTE };
+enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_REMOTE };
 
 typedef struct {
     const char *id;
@@ -154,6 +154,7 @@ struct ew_system {
     char fail[160];                      /* 這一輪 app 出的錯（空＝沒有） */
     char notice[160];
     char pending_launch[40];
+    char open_arg[40];                   /* sys.settings.open：設定 app 要直接停在哪個 App 的設定頁（init 時只用一次） */
     int sample_req;
     uint32_t last_sample;
     uint32_t launched_ms;
@@ -180,6 +181,11 @@ struct ew_system {
     int launch_pass;                     /* 這一次啟動是 pass（init 的 settings 帶 pass="1"） */
     char pass_notice[160];
     unsigned passes;
+    /* 設定 */
+    uint8_t sysset[EW_SYSSET_COUNT];     /* 系統設定的選項編號 */
+    volatile int settings_event;         /* 前景 app 的設定被改了：這一輪處理完送 settings 訊息給它 */
+    int boot_noted;                      /* 這次開機已經記進「最近 24 小時開機次數」 */
+    uint32_t boot_try_at;                /* 下一次嘗試記的時間（時鐘還沒校準時隔一段再試） */
 
     /* 救援組合鍵 */
     uint32_t vold_t;                     /* 音量－按下的時間（0＝沒按著） */
@@ -208,6 +214,7 @@ void ew_unlock(ew_system *s);
 size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, size_t n);
+size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_result_error(ew_system *s, const char *error);
 /* 把一行文字點陣化後畫成一張簡單的整頁畫面（fgapp 的備援畫面用）；回 0＝成功 */
 int ew_show_text(ew_system *s, const char *title, const char *line);
@@ -218,6 +225,16 @@ size_t ew_prov_notify(ew_system *s, const char *method, const uint8_t *args, siz
 void ew_widgets_init(ew_system *s);       /* ew_system_start：宣告了 [widget] 的 app 先佔一格，再從 kv 讀回上次的快照與順序 */
 void ew_widgets_free(ew_system *s);
 int ew_caller_is_system(const ew_system *s);
+int ew_widget_shown(ew_system *s, const char *app);            /* 設定頁的「放在首頁」：1＝放著、0＝拿掉、-1＝沒有這一格 */
+int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功 */
+/* prov_settings.c（設定：系統設定、App 設定、開機次數記錄） */
+void ew_settings_load(ew_system *s);                      /* 開機：讀系統設定、套用（按鍵對照、殘影清除） */
+/* app 的有效設定（預設值疊上使用者改過且仍然合法的值）：寫成 CBOR map 到 out；回長度，放不下回 0。init 訊息與 settings 事件用。 */
+size_t ew_settings_effective(ew_system *s, const ew_app_def *def, uint8_t *out, size_t cap);
+void ew_settings_deliver(ew_system *s);                   /* 把前景 app 的 settings 事件送出去（ew_fg_after_turn 呼叫） */
+void ew_settings_note_boot(ew_system *s, uint32_t now);   /* 時鐘校準後記一筆這次開機（ew_system_step 呼叫，成功後不再做事） */
+int ew_settings_boot_wait_ms(const ew_system *s, uint32_t now);
+int ew_setting_check_cbor(const ew_setting_decl *d, const uint8_t *val, size_t n);   /* 測試用：一個 CBOR 值合不合宣告 */
 
 /* apphost.c */
 void ew_apphost_build_caps(ew_system *s);

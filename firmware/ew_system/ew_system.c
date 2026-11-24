@@ -35,6 +35,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     ew_keyroute_init(&s->kr, &km);
     s->boot_ms = s->p.now_ms(s->p.ctx);
     ew_apphost_build_caps(s);
+    ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
     return s;
 }
 
@@ -141,6 +142,13 @@ void ew_system_woke(ew_system *s, int by_touch)
 {
     ew_lock(s);
     s->swallow = by_touch != 0;
+    ew_unlock(s);
+}
+
+void ew_system_keymap_get(ew_system *s, ew_keymap *out)
+{
+    ew_lock(s);
+    *out = s->kr.map;
     ew_unlock(s);
 }
 
@@ -494,6 +502,7 @@ void ew_system_step(ew_system *s)
         rt_tick(s->rt);
         ew_fg_after_turn(s);
     }
+    ew_settings_note_boot(s, now);
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
         (s->sample_req || (uint32_t)(now - s->last_sample) >= EW_SAMPLE_MS)) {
         s->sample_req = 0;
@@ -530,6 +539,7 @@ int ew_system_wait_ms(ew_system *s)
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
     w = min_wait(w, ew_keyroute_wait_ms(&s->kr, now));
+    w = min_wait(w, ew_settings_boot_wait_ms(s, now));
     if (s->vold_t != 0 && !s->rescue_done) {
         const int32_t d = (int32_t)(s->vold_t + EW_RESCUE_HOLD_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);

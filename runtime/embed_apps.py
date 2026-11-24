@@ -8,6 +8,7 @@
     name（顯示名稱，繁體中文）、mark（圖示上的一個字）、order（首頁清單的順序，小的在前）、heap_kb（這個 app 的 Lua heap 上限，KB）、
     hidden（true＝不列在 sys.apps.list，例如首頁自己）。[widget]（sizes、pass）照 hub/apphost.py 的 load_widget 讀：sizes＝會發哪幾種小工具快照、
     pass＝系統在回首頁之前可以讓它安靜地跑一下（只發布快照、不畫整頁；app 從 weave.settings.pass 看得出來）。
+    system（預設 true；false＝一般 app，只能改自己的設定）。宣告式設定（[settings.<鍵>]，規則在 hub/settingsdecl.py）一併嵌進表裡，設定頁依它畫。
 輸出同時帶「契約目錄」：每個能力種類的數據點名稱與方法的參數名稱（裝置端的 init 訊息要照契約的順序給 weave.lua），
 以及契約裡型別是 bytes 的欄位名稱（Lua 字串一律編成 bytes，送進節點前要把其他欄位轉回 text）。
 產生是決定性的：同樣的輸入、逐位元組相同的輸出。
@@ -116,6 +117,29 @@ def load_apps(dirs):
     return apps
 
 
+def emit_decls(o, ident, decls):
+    """宣告式設定 → C 的 ew_setting_decl 陣列（sd_<id>）。choice 的預設存編號，text 的預設存字串。"""
+    if not decls:
+        return 0
+    rows = []
+    for j, (key, d) in enumerate(decls.items()):
+        kind = d["kind"]
+        opts, nopts, def_i, mn, mx, st, def_s, max_len = "NULL", 0, 0, 0, 0, 0, '""', 0
+        if kind == "choice":
+            o.append("static const char *const so_%s_%d[] = {%s};" % (ident, j, ", ".join(cstr(x) for x in d["options"])))
+            opts, nopts, def_i = "so_%s_%d" % (ident, j), len(d["options"]), d["options"].index(d["default"])
+        elif kind == "toggle":
+            def_i = 1 if d["default"] else 0
+        elif kind == "number":
+            mn, mx, st, def_i = d["min"], d["max"], d["step"], d["default"]
+        else:
+            def_s, max_len = cstr(d["default"]), d["max_len"]
+        rows.append("{%s, %s, %s, EW_SET_%s, %d, %d, %s, %d, %d, %d, %d, %s}" % (
+            cstr(key), cstr(d["label"]), cstr(d.get("unit", "")), kind.upper(), nopts, max_len, opts, def_i, mn, mx, st, def_s))
+    o.append("static const ew_setting_decl sd_%s[] = {%s};" % (ident, ", ".join(rows)))
+    return len(decls)
+
+
 def generate(dirs):
     c = contract.load()
     apps = load_apps(dirs)
@@ -137,7 +161,7 @@ def generate(dirs):
     caps = sorted(c["capabilities"].items())
     for kind, k in caps:
         ident = kind.replace(".", "_")
-        o.append("    {%s, cd_%s, %d, cm_%s, %d}," % (cstr(kind), ident, len(k["data"]), ident, len(k["methods"])))
+        o.append("    {%s, cd_%s, %d, cm_%s, %d, %s}," % (cstr(kind), ident, len(k["data"]), ident, len(k["methods"]), cstr(k.get("permission", "read"))))
     o.append("};")
     o.append("const unsigned ew_catalog_count = %d;" % len(caps))
     bf = bytes_field_names(c)
@@ -157,6 +181,7 @@ def generate(dirs):
                                                        1 if n["optional"] else 0,
                                                        ("w_%s_%d" % (ident, i)) if wh else "NULL", len(wh)))
         o.append("static const ew_app_need n_%s[] = {%s};" % (ident, ", ".join(needs_c) if needs_c else "{NULL, NULL, 0, 0, NULL, 0}"))
+        nd = emit_decls(o, ident, s["decls"])
         settings = cbor.dumps(s["settings"])
         o.append(carray("s_%s" % ident, settings))
         fcs = []
@@ -170,11 +195,12 @@ def generate(dirs):
         ident = s["id"].replace("-", "_")
         w = a["widget"] or {"sizes": [], "pass": False}
         wmask = sum({"small": 1, "wide": 2}[x] for x in w["sizes"])
-        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d}," % (
+        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d, %s, %d}," % (
             cstr(s["id"]), cstr(a["name"]), cstr(a["mark"]), a["order"], 1 if a["system"] else 0, 1 if a["hidden"] else 0, a["heap_kb"] * 1024,
-            ident, ident, ident, len(s["needs"]), ident, len(a["files"]), wmask, 1 if w["pass"] else 0))
+            ident, ident, ident, len(s["needs"]), ident, len(a["files"]), wmask, 1 if w["pass"] else 0,
+            ("sd_%s" % ident) if s["decls"] else "NULL", len(s["decls"])))
     if not order:
-        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0},")
+        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0, NULL, 0},")
     o.append("};")
     o.append("const unsigned ew_sysapps_count = %d;" % len(order))
     return "\n".join(o) + "\n"
