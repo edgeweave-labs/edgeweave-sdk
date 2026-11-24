@@ -42,7 +42,6 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
         s->p.status(s->p.ctx, &st);
         s->wifi = st.wifi != 0;
     }
-    node_set_quiet_clean(n, EW_QUIET_CLEAN_MS);   /* 互動中不洗殘影：使用者最後一次輸入之後安靜 2 秒才整頁洗（node_refresh.h 的 quiet_after_ms） */
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
     return s;
@@ -112,7 +111,6 @@ void ew_system_post_key(ew_system *s, int pkey, int code)
     e.pkey = (int8_t)pkey;
     e.code = (uint8_t)code;
     e.t = s->p.now_ms(s->p.ctx);
-    node_note_input(s->node);                 /* 使用者正在操作：節點先不洗殘影 */
     if (pkey == EW_PKEY_LEFT && code == EW_KEY_CLICK) {
         /* HOME 永遠回得來：不等 ui task 空下來，現在就叫正在跑的那一輪停（app 看不到這顆鍵） */
         ew_lock(s);
@@ -135,7 +133,6 @@ void ew_system_post_touch(ew_system *s, int kind, int x, int y)
     e.x = (int16_t)x;
     e.y = (int16_t)y;
     e.t = s->p.now_ms(s->p.ctx);
-    node_note_input(s->node);
     push_ev(s, &e);
 }
 
@@ -641,9 +638,11 @@ static int is_interaction(const ew_ev *e)
     return e->type == EW_EV_TOUCH;       /* 輕點、放開、滑動（move 判成滑動）都是；沒有造成刷新的不會被數 */
 }
 
+/* 這次整頁是頁面自己要的（app 要求、沒有舊畫面、整頁都換了、不支援局部），或是搭著大更新一起洗的（piggyback）：使用者本來就在看內容換掉。
+ * 剩下的整頁（why＝debt：小更新碰到債太高的格子）是使用中多出來的一次閃，full_in_use 數的就是它。 */
 static int page_needs_full(int why)
 {
-    return why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL;
+    return why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL || why == NODE_WHY_PIGGYBACK;
 }
 
 static void lat_summary(ew_system *s)
@@ -678,7 +677,7 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
             ++s->lat.partial;
         } else {
             ++s->lat.full;
-            if ((uint32_t)(after.t_start - e->t) < EW_QUIET_CLEAN_MS && !page_needs_full(after.why)) {
+            if (!page_needs_full(after.why)) {
                 ++s->lat.full_in_use;
             }
         }
@@ -686,9 +685,9 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
         if (total > s->lat.total_max) {
             s->lat.total_max = total;
         }
-        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s", kind, (unsigned)e->t, (unsigned)after.t_draw,
+        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u", kind, (unsigned)e->t, (unsigned)after.t_draw,
                 (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)total, after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
-                node_refresh_why_name(after.why));
+                node_refresh_why_name(after.why), after.area_pct, after.ghost);
         if (s->lat.inputs - s->lat.last_summary >= EW_LAT_SUMMARY_EVERY) {
             lat_summary(s);
         }
@@ -721,9 +720,6 @@ void ew_system_step(ew_system *s)
 
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
         handle_event_measured(s, &e);
-    }
-    if (!s->standby && node_idle_clean_wait_ms(s->node) == 0L) {
-        (void)node_idle_clean(s->node);       /* 互動中延後的洗殘影：使用者閒置夠久了才整頁洗一次（待機頁本來就是整頁，不用另外洗） */
     }
     if (s->vold_t != 0 && !s->rescue_done && (uint32_t)(now - s->vold_t) >= EW_RESCUE_HOLD_MS) {
         trigger_rescue(s);
@@ -767,9 +763,6 @@ int ew_system_wait_ms(ew_system *s)
     ew_unlock(s);
     if (s->rt != NULL) {
         w = min_wait(w, rt_timeout_ms(s->rt));
-    }
-    if (!s->standby) {
-        w = min_wait(w, (int)node_idle_clean_wait_ms(s->node));
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
     if (s->vold_t != 0 && !s->rescue_done) {

@@ -68,11 +68,10 @@ typedef struct {
     weave_spec scene;                 /* display.scene 的規格（渲染用） */
     const char *screen_cap_id;
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
-    unsigned partial_max;             /* 連續局部刷新的上限；0＝這塊板子不支援局部刷新（boards toml 的 spec.partial_max，契約 display.scene.spec.partial_max） */
-    int partial_clean;                /* 1＝上一次刷新是局部，下一次醒來就算內容沒變也整頁一次洗掉殘色（boards toml 的 spec.partial_clean，契約 display.scene.spec.partial_clean）；0＝沒變就不刷 */
+    unsigned ghost_low;               /* 殘影債的低門檻：大更新時全螢幕最大的格子債到這裡就搭便車整頁（boards toml 的 spec.ghost_low，契約 display.scene.spec.ghost_low；node_refresh.h） */
+    unsigned ghost_hard;              /* 殘影債的高門檻：小更新碰到的格子債到這裡就整頁；0＝這塊板子不支援局部刷新（spec.ghost_hard） */
+    int partial_clean;                /* 1＝沒變但債到了低門檻，醒來時整頁一次洗掉（給不會在使用者眼前更新的板子；spec.partial_clean）；0＝沒變就不刷 */
     unsigned partial_area_pct;        /* 單次局部的改變外框最多佔整頁幾％（spec.partial_area_pct）；0＝預設 50；100 以上＝不限 */
-    unsigned partial_budget_pct;      /* 局部累積改變的面積到整頁幾％就整頁（spec.partial_budget_pct）；0＝不用 */
-    unsigned full_after_s;            /* 距離上一次整頁幾秒就整頁（spec.full_after_s）；0＝不用 */
     int clean_fast;                   /* 1＝清殘影的整頁用快速整頁（spec.clean_fast；板子的 display_present_ex 看 node_present.fast） */
 } node_board;
 
@@ -96,7 +95,7 @@ typedef struct {
 typedef struct {
     int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
     node_rect rect;                   /* 改變的外框（沒對齊；板子自己依面板的限制放大，例如 E1002 的 x 要 8 的倍數） */
-    unsigned partial_n;               /* 這一次之後的連續局部次數（整頁＝0） */
+    unsigned ghost;                   /* 這一次刷新之後，全螢幕最大的格子殘影債（整頁＝0；log 用） */
     int fast;                         /* 整頁時：1＝清殘影，板子可以用快速整頁（只有板子宣告 clean_fast 才會是 1）；板子沒有快速整頁就當一般整頁 */
 } node_present;
 
@@ -108,6 +107,8 @@ typedef struct {
     int partial;                      /* 1＝局部 */
     int why;                          /* NODE_WHY_* */
     int fast;                         /* 快速整頁 */
+    unsigned area_pct;                /* 改變的外框佔整頁幾％ */
+    unsigned ghost;                   /* 決策當下全螢幕最大的格子殘影債 */
     node_rect rect;
 } node_present_stat;
 
@@ -145,7 +146,7 @@ typedef struct {
     /* 把 framebuffer（每像素 1 byte，palette 索引）交給面板；會阻塞到刷新完成。 */
     int (*display_present)(void *ctx, const uint8_t *fb, int width, int height);
     /* 同上，但帶刷新指示（可為 NULL＝不支援局部刷新）：給了就一律用它（整頁也是），info 一定有；沒給就用 display_present、一律整頁。
-     * 板子宣告了 spec.partial_max 卻沒給這個函式，核心不會要求局部刷新。局部時 fb 仍是完整的新畫面，rect 是要驅動的外框。 */
+     * 板子宣告了 spec.ghost_hard 卻沒給這個函式，核心不會要求局部刷新。局部時 fb 仍是完整的新畫面，rect 是要驅動的外框。 */
     int (*display_present_ex)(void *ctx, const uint8_t *fb, int width, int height, const node_present *info);
     /* 小量持久資料（NVS）：get 回傳長度或 -1；put 回傳 0 成功。 */
     int (*store_get)(void *ctx, const char *key, void *buf, size_t cap);
@@ -289,7 +290,7 @@ typedef struct {
     int presented;                    /* 這次有沒有刷新面板（跳過＝沒變＝0） */
     int present_mode;                 /* NODE_PRESENT_NONE／SKIP／FULL／PARTIAL：這次面板怎麼處理（沒變就不刷新、局部刷新） */
     node_rect present_rect;           /* 局部時是驅動的外框，整頁時是整頁，其他是空的 */
-    unsigned partial_n;               /* 這次之後的連續局部刷新次數（持久，跨深睡） */
+    unsigned ghost_max;               /* 這次之後全螢幕最大的格子殘影債（持久，跨深睡；整頁＝0） */
     int wake_reason;
     char boot_id[17];
 } node_result;
@@ -323,11 +324,9 @@ struct node {
     node_platform plat;
     uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
     size_t fb_size;
-    volatile unsigned partial_override;   /* node_set_partial_max：0＝用板子的 partial_max */
-    volatile unsigned quiet_after_ms;     /* node_set_quiet_clean：互動中延後洗殘影；0＝不延後 */
-    volatile uint32_t last_input_ms;      /* node_note_input：使用者最後一次輸入的 now_ms */
-    volatile int has_input;
-    int clean_owed;                       /* 有一次洗殘影因為互動而延後，還欠著（整頁刷新會清掉） */
+    volatile unsigned ghost_scale_pct;    /* node_set_ghost_scale：殘影債門檻的比例（％）；0＝照板子 */
+    node_ghost ghost;                     /* 殘影債的帳本：刷新層唯一的一份（node_refresh.h）；ghost_ok＝這塊板子有帳本（不是發光螢幕、支援局部、放得下） */
+    int ghost_ok;
     node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
     uint32_t draw_ms;                     /* 本機 show 剛把場景畫進 framebuffer 的時間（0＝這一輪沒有） */
     int fb_scratch_warned;            /* 存檔沒有暫存區的警告已經印過（每次開機一次） */
@@ -384,9 +383,6 @@ struct node {
     int offline;
     ew_tcal tcal;                     /* 觸控校準（store "tcal"；node_init 讀進來）：預設是板子的預設，tcal_stored＝存過 */
     int tcal_stored;
-    long partial_area;                /* 上一次整頁以來，局部刷新的外框面積總和（像素；只在 RAM，開機歸零：partial_budget_pct 的記帳） */
-    uint32_t full_ms;                 /* 上一次整頁（或開機）的 now_ms：full_after_s 的記帳 */
-    unsigned partial_n;               /* 連續局部刷新次數（state 的第 11 個 byte）：整頁歸零；面板上累積了幾次局部刷新，不能只靠 RAM */
     int panel_unsure;                 /* 1＝面板上現在是什麼不確定（上次刷新失敗，或畫了離線標記但存檔沒跟上）：下一次一定整頁（state 的第 12 個 byte） */
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
@@ -448,18 +444,11 @@ void node_hub_settled_clear(node *n);
  * 回 -1＝這台沒有救援映像或切不過去（留 log，維持原狀）。 */
 int node_request_rescue(node *n);
 
-/* 連續局部刷新的上限換成 max（系統設定「殘影清除」：少／平衡／多＝8／4／2）；0＝用板子宣告的預設。
- * 這只是 node_refresh_decide 輸入的 partial_max 的覆寫（沒有第二份決策）：板子宣告的 partial_budget_pct 也按比例跟著放大縮小（max 等於板子的 partial_max 時完全不變）。
- * 板子不支援局部刷新（partial_max＝0）時沒有作用；比板子的預設大也照給（使用者選的）。可以從任何 task 呼叫（只是一個整數）。 */
-void node_set_partial_max(node *n, unsigned max);
-
-/* 互動中不洗殘影（node_refresh.h 的 quiet_after_ms）：平台（系統層）把「使用者碰過畫面」告訴節點，節點決定刷新時就知道使用者還在操作。
- * node_set_quiet_clean：使用者最後一次輸入之後要安靜 ms 毫秒才洗殘影；0＝不延後（預設，行為照舊）。node_note_input：現在有輸入（從任何 task 呼叫）。
- * node_idle_clean_wait_ms：欠著一次洗的話還要等幾毫秒（0＝現在可以洗；-1＝沒欠）。node_idle_clean：欠著而且已經閒置夠久就整頁洗一次（快速整頁若板子宣告 clean_fast），回 1＝洗了。 */
-void node_set_quiet_clean(node *n, unsigned ms);
-void node_note_input(node *n);
-long node_idle_clean_wait_ms(node *n);
-int node_idle_clean(node *n);
+/* 殘影債門檻的比例（系統設定「殘影清除」：少／平衡／多＝200／100／50）：板子宣告的 ghost_low、ghost_hard 乘上 pct％（node_ghost_limit）；0＝照板子。
+ * 這只是 node_refresh_decide 輸入的門檻的縮放（沒有第二份決策）；板子不支援局部刷新時沒有作用。可以從任何 task 呼叫（只是一個整數）。 */
+void node_set_ghost_scale(node *n, unsigned pct);
+/* 目前生效的兩個門檻（已套用比例）：給系統層與測試看；板子沒有帳本時都是 0。 */
+void node_ghost_limits(const node *n, unsigned *low, unsigned *hard);
 /* 最近一次交給面板的刷新（量測互動延遲用）：seq 每次加一；t_start／t_end 是平台的 now_ms（呼叫 display_present 前後）。 */
 void node_last_present(node *n, node_present_stat *out);
 

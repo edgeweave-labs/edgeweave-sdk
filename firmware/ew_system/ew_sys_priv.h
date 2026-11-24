@@ -123,7 +123,7 @@ typedef struct {
     unsigned inputs;                     /* 互動輸入的次數（輕點、放開、按鍵點擊／長按、滑動） */
     unsigned painted;                    /* 其中造成面板刷新的次數 */
     unsigned partial, full;              /* 刷新是局部還是整頁 */
-    unsigned full_in_use;                /* 整頁而且離輸入不到 2 秒、又不是頁面自己需要的（forced_full／no_baseline／over_half／no_partial）：這個數字該是 0 */
+    unsigned full_in_use;                /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */
     unsigned long total_sum;             /* 輸入到刷新結束的毫秒總和 */
     unsigned total_max;
     unsigned last_summary;               /* 上一次寫摘要時的 inputs */

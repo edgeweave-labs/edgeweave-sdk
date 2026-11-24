@@ -142,7 +142,7 @@ something that worked before could stop working.
 | Making an optional field required, changing a type, renaming or removing anything, reordering, changing what an existing value means | Yes |
 
 Old firmware keeps working because of the first three rows: when a field is optional, *omitted* has to mean *the old behaviour*. Say so in
-the field's comment. Examples already in the file: `display.scene.spec.emissive` (omitted: the screen is reflective), `partial_max`
+the field's comment. Examples already in the file: `display.scene.spec.emissive` (omitted: the screen is reflective), `ghost_hard`
 (omitted or `0`: no partial refresh), `node.sleep.woke.reset` and `boot` (omitted: the firmware does not report them),
 `hub.deploy.*.lang` (omitted: English).
 

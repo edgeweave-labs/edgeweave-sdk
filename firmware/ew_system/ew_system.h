@@ -148,7 +148,6 @@ typedef struct {
 
 
 #define EW_KV_MAX 1024u
-#define EW_QUIET_CLEAN_MS 2000u      /* 互動中不洗殘影：使用者最後一次輸入之後安靜這麼久才整頁洗（也是「輸入後多久內不該有整頁」的判斷） */
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
 #define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
@@ -219,8 +218,8 @@ enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_NOT
 int ew_system_setting(const ew_system *s, int which);
 /* 待機分鐘（1、3、10）：電源政策（power_policy）的 standby_min。 */
 unsigned ew_system_standby_min(const ew_system *s);
-/* 連續局部刷新的上限（殘影清除 少／平衡／多＝8／4／2）：開機與改設定時已經交給 node_core，這裡只給測試與顯示用。 */
-unsigned ew_system_partial_max(const ew_system *s);
+/* 殘影債門檻的比例（殘影清除 少／平衡／多＝200／100／50％）：開機與改設定時已經交給 node_core（node_set_ghost_scale），這裡只給測試與顯示用。 */
+unsigned ew_system_ghost_scale_pct(const ew_system *s);
 /* 某個 app 放在首頁的大小：0 不放、1 小格、2 整排。沒有設過或 app 沒有小工具＝0（小工具首頁照它排）。 */
 int ew_system_home_slot(ew_system *s, const char *app_id);
 
@@ -246,7 +245,7 @@ typedef struct {
     unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
     unsigned lat_inputs;          /* 互動延遲的量測：造成面板刷新的互動次數（log 的 lat 行與 lat summary 行） */
     unsigned lat_partial, lat_full;   /* 其中局部與整頁的次數 */
-    unsigned lat_full_in_use;     /* 整頁而且離輸入不到 2 秒、又不是頁面自己需要的整頁：這個數字該是 0 */
+    unsigned lat_full_in_use;     /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */
     unsigned lat_avg_ms, lat_max_ms;   /* 輸入到刷新結束的毫秒（平均、最長） */
 } ew_system_info;
 void ew_system_info_get(const ew_system *s, ew_system_info *out);
