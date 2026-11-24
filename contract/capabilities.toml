@@ -706,6 +706,8 @@ pending 是還沒被確認的新版（確認前重開機就回滾）、image 是
   result = { version = "text", slot = "text", pending = "bool", image = "text", rejected = "bool" }
 
   [capability."sys.firmware".methods.begin]
+  summary = """開始一次推送。節點可以現在不收（例如電量太低：Metalio 要高於 30% 或插電）：回 ok=false、error 以 `ota_deferred:` 開頭，什麼都還沒開始；
+Hub 把它當「晚點再推」，不是失敗、也不用 abort。"""
   args   = { version = "text", size = "int", sha256 = "text" }
   result = { ok = "bool", error = "text?", received = "int?" }
 
@@ -928,6 +930,7 @@ at     = "int"
 remote = "bool"    # 這張快照是 Hub 上的 app 發來的
 has    = "bool"    # 已經有快照
 shown  = "bool"    # 放在首頁上
+live   = "bool?"   # 快照只由系統在開首頁前更新（app.toml [widget] pass）：說的是使用中的裝置狀態，鎖定畫面不顯示它
 
 [capability."sys.notify"]
 summary = """裝置本機的通知中心。清單、未讀數、全部看過了；app 可以發自己的通知（post：kind、title、detail＝內文）也可以清掉自己發的（clear），要有「發通知」權限（自動、先問我或不允許）。

@@ -1439,6 +1439,15 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
         if (hi < 0 || lo < 0) { return reply_ota(n, q->id, 0, "bad_ota: sha256 is not hex", 0); }
         n->ota_expect[k] = (uint8_t)(hi * 16 + lo);
     }
+    if (n->plat.ota_gate != NULL) {
+        char why[96], msg[128];
+        why[0] = '\0';
+        if (n->plat.ota_gate(n->plat.ctx, why, sizeof(why)) != 0) {
+            snprintf(msg, sizeof(msg), "ota_deferred: %s", why[0] != '\0' ? why : "not now");
+            logf_(n, "ota: refused for now (%s)", why);
+            return reply_ota(n, q->id, 0, msg, 0);   /* nothing was started: the Hub asks again later */
+        }
+    }
     ota_drop(n);
     if (n->plat.ota_begin(n->plat.ctx, (uint32_t)size) != 0) {
         return reply_ota(n, q->id, 0, "ota_begin_failed: image does not fit the inactive slot", 0);

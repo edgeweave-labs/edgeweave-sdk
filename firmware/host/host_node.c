@@ -70,6 +70,7 @@ typedef struct {
     unsigned connects;          /* h_connect 被呼叫幾次＝跑過幾輪（有線待命的定時 check-in 測試數這個） */
     int ota_switched, ota_validated;
     int rescue_delay_ms;        /* --rescue-delay-ms N：sys.firmware.rescue 切 factory 前先等 N 毫秒（證明回覆比切換先送出） */
+    int ota_gate_refuse;        /* --ota-gate-refuse N：頭 N 次 sys.firmware.begin 被平台閘門擋下（ota_deferred，像真機電量太低）；之後放行 */
     int factory_fail;           /* --factory fail：切 factory 回失敗；--factory none：不登記這個 hook（這台沒有救援映像） */
     int factory_none;
     uint32_t ota_expected;
@@ -934,6 +935,17 @@ static int h_ota_finish(void *ctx)
     return 0;
 }
 
+static int h_ota_gate(void *ctx, char *why, size_t cap)
+{
+    (void)ctx;
+    if (G.ota_gate_refuse > 0) {
+        --G.ota_gate_refuse;
+        snprintf(why, cap, "battery 12%%, an update needs more than 30%% or USB power");
+        return -1;
+    }
+    return 0;
+}
+
 static void h_ota_abort(void *ctx) { (void)ctx; ota_len = 0; ota_open = 0; }
 
 static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending, char *image, size_t image_cap, int *rejected)
@@ -1054,7 +1066,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--rescue-delay-ms MS] [--factory ok|fail|none]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
+            "          [--rescue-delay-ms MS] [--factory ok|fail|none] [--ota-gate-refuse N]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1134,6 +1146,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--power-record") == 0) { G.power_record = atoi(v); ++i; }
+        else if (strcmp(a, "--ota-gate-refuse") == 0) { G.ota_gate_refuse = atoi(v); ++i; }
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
@@ -1188,6 +1201,7 @@ int main(int argc, char **argv)
     plat.poll_touch = h_touch; plat.deep_sleep = h_sleep; plat.log = h_log;
     plat.wired_present = h_wired_present; plat.wired_wait = h_wired_wait;
     plat.ota_begin = h_ota_begin; plat.ota_write = h_ota_write; plat.ota_finish = h_ota_finish;
+    plat.ota_gate = G.ota_gate_refuse > 0 ? h_ota_gate : NULL;
     plat.ota_abort = h_ota_abort; plat.ota_info = h_ota_info; plat.ota_mark_valid = h_ota_mark_valid;
     plat.restart = h_restart;
     plat.ota_boot_factory = G.factory_none ? NULL : h_ota_boot_factory;
