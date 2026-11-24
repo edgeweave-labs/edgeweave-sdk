@@ -938,7 +938,7 @@ summary = """狀態列（時間、鈴鐺與未讀數、Wi-Fi、電量）與 app 
 app 選三種外框：full（狀態列＋標題列：左邊 app 名稱或 set 給的 title，右邊有設定頁的 app 多一個齒輪，點它打開那個 app 的設定）、bare（只有狀態列，自己畫標題）、
 fullscreen（什麼都不畫，閱讀、待機頁用）。預設值寫在 app.toml 的 [ui] chrome，沒寫就是 full；執行中可以用 set 改（例如閱讀時切成 fullscreen）。
 系統告訴 app 它可以畫的矩形 rect（x、y、w、h）：已經扣掉狀態列、標題列與 sys.softkeys 的窄帶；app 的座標照舊是整個螢幕的絕對座標，只是不要畫進矩形外面。
-點狀態列的鈴鐺由系統處理（回首頁的通知片），不會送給 app；標題列的齒輪也是系統處理。標題列左邊的返回箭頭（back）由 app 要求，點了送 back 資料點給 app。"""
+點狀態列的鈴鐺由系統處理（回首頁的通知片），除非 app 訂閱了 bell 資料點（那就送給 app，首頁用它在原地換到通知片）；標題列的齒輪一律由系統處理。標題列左邊的返回箭頭（back）由 app 要求，點了送 back 資料點給 app。從外框開始的觸控不會送給 app。"""
 permission = "control"
   [capability."ui.chrome".methods.set]
   summary = "改外框（opts 是一個表，例如 chrome:set({ title = 「第二頁」, back = true })）：mode 換三種之一；title 換標題列的字（最多 24 個字，空字串＝回到 app 名稱）；back＝true 在標題左邊畫「‹」，點它收到 back 資料點。沒給的欄位不變。回覆的 rect 是新的可用矩形（要重畫一次才看得到新外框）。"
@@ -997,7 +997,7 @@ permission = "control"
 reason = "text"                # foreground：launch（開啟）、unlock（待機解鎖後回來）；background：home（回首頁）、switch（換成別的 app）、lock（進待機）
 
 [capability."haptic.pulse"]
-summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」是「不震」時不影響 app 直接呼叫（那個設定只管通知）。"
+summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」只管 decide 通知會不會震，不影響 app 直接呼叫 play。"
 permission = "control"
   [capability."haptic.pulse".methods.play]
   args   = { ms = "int?" }

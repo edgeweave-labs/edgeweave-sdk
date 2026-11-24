@@ -484,7 +484,7 @@ function U:field(x, y, w, label, value)
   return 28 + 52 + 16
 end
 
--- 清單的一列（高 80）：標題（28 px）、說明（16 px）、下面一條細線；o.fn 有的話整列可以點、右邊畫「›」；o.tag 在右邊畫一個反白小標籤。回傳 80。
+-- 清單的一列（高 80）：標題（28 px）、說明（16 px）、下面一條細線；o.fn 有的話整列可以點、右邊畫「›」（o.chevron＝false 不畫）；o.tag 在右邊畫一個反白小標籤。回傳 80。
 function U:row(x, y, w, title, sub, o)
   o = o or {}
   local h = o.h or 80
@@ -495,7 +495,7 @@ function U:row(x, y, w, title, sub, o)
     local tw = self:text(0, y + 12, o.tag, 16, { right = x + w })
     self:rect(x + w - tw - 10, y + 8, tw + 20, 28, { filled = true, radius = 6 })
     self:text(0, y + 14, o.tag, 16, { right = x + w, color = "white" })
-  elseif o.fn then
+  elseif o.fn and o.chevron ~= false then
     self:text(0, y + 18, "›", 28, { right = x + w })
   end
   if o.fn then self:hotspot(x - 20, y, w + 40, h, o.id or title, o.fn) end
