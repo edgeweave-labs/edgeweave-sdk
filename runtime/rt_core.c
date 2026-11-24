@@ -11,19 +11,14 @@
 #include "rt_core.h"
 #include "wcbor.h"
 
-/* 編進來的內建 Lua 檔（runtime/lua 底下的 .lua，由 runtime/embed.py 產生；一份來源，Hub 與裝置共用） */
-extern const char rt_weave_src[];
-extern const size_t rt_weave_len;
-extern const char rt_layout_src[];
-extern const size_t rt_layout_len;
-extern const char rt_layout_panels_src[];
-extern const size_t rt_layout_panels_len;
-extern const char rt_layout_photo_half_src[];
-extern const size_t rt_layout_photo_half_len;
-extern const char rt_forecast_src[];
-extern const size_t rt_forecast_len;
-extern const char rt_ui_src[];
-extern const size_t rt_ui_len;
+/* 編進來的內建 Lua 檔（runtime/lua 底下的 .lua，由 runtime/embed.py 編成去掉除錯資訊的位元碼；一份來源，Hub 與裝置共用） */
+#define BUILTIN(name) extern const char rt_##name##_bc[]; extern const size_t rt_##name##_len
+BUILTIN(weave);
+BUILTIN(layout);
+BUILTIN(layout_panels);
+BUILTIN(layout_photo_half);
+BUILTIN(forecast);
+BUILTIN(ui);
 
 #define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
 #define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
@@ -333,15 +328,93 @@ static void open_sandbox_libs(lua_State *L)
     lua_setglobal(L, "require");
 }
 
-/* 載入內建的 Lua 檔並呼叫，回傳值留在堆疊上 */
-static int run_embedded(lua_State *L, const char *src, size_t len, const char *name, int nargs)
+/* 載入內建的位元碼並呼叫（參數 nargs 個，已在堆疊上），回傳值留在堆疊上 */
+static int run_embedded(lua_State *L, const char *bc, size_t len, int nargs)
 {
     int base = lua_gettop(L) - nargs;
-    if (luaL_loadbufferx(L, src, len, name, "t") != LUA_OK) {
+    if (luaL_loadbufferx(L, bc, len, "=?", "b") != LUA_OK) {
         return 0;
     }
     lua_insert(L, base + 1);
     return lua_pcall(L, nargs, 1, 0) == LUA_OK;
+}
+
+/* 內建模組：第一次用到才載入（每個 app 一個 Lua state，載入的位元碼算在這個 app 的記憶體上限裡，用不到的不該付）。
+ * 載入單位是一組檔案（依序執行，每個都收到 weave 當參數）。兩張表有「名稱 → 一組檔案」的對照：
+ *   weave：weave.layout、weave.forecast、weave.ui 讀到時載入（檔案自己把模組放進 weave，見各檔最後一行）；
+ *   weave.layout：它上面沒有的名稱（整頁版面 photo_full、card_grid…）讀到時，把 layout_panels 與 layout_photo_half 補進來（它們往 weave.layout 加函式）。
+ * 載入失敗是建置出了問題（內建檔都有測試），照一般的 Lua 錯誤丟出去。 */
+typedef struct builtin_chunk {
+    const char *bc;
+    const size_t *len;
+} builtin_chunk;
+
+typedef struct lazy_def {
+    const char *name;                 /* weave 上的欄位名；NULL＝這張表上沒有的任何名稱（只載一次） */
+    const builtin_chunk *chunks;
+    unsigned nchunks;
+    const struct lazy_def *sub;       /* 載入之後，weave.<name> 這張表自己的 lazy 對照 */
+    unsigned nsub;
+} lazy_def;
+
+static const builtin_chunk CH_LAYOUT[] = {{rt_layout_bc, &rt_layout_len}};
+static const builtin_chunk CH_FORECAST[] = {{rt_forecast_bc, &rt_forecast_len}};
+static const builtin_chunk CH_UI[] = {{rt_ui_bc, &rt_ui_len}};
+static const builtin_chunk CH_PAGES[] = {{rt_layout_panels_bc, &rt_layout_panels_len}, {rt_layout_photo_half_bc, &rt_layout_photo_half_len}};
+
+static const lazy_def LAZY_LAYOUT[] = {{NULL, CH_PAGES, 2, NULL, 0}};
+static const lazy_def LAZY_WEAVE[] = {{"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 1, NULL, 0}};
+
+static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
+
+/* 呼叫一個內建檔：參數是 weave 表，回傳值丟掉。 */
+static void run_builtin(lua_State *L, const builtin_chunk *c)
+{
+    if (luaL_loadbufferx(L, c->bc, *c->len, "=?", "b") != LUA_OK) {
+        lua_error(L);
+    }
+    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+    lua_call(L, 1, 0);
+}
+
+/* 表（第 1 個參數）的 __index：key 對上某個 lazy_def 就載入那一組，之後回 rawget(t, key)。upvalue 1、2：lazy_def 陣列與筆數。 */
+static int lazy_index(lua_State *L)
+{
+    const lazy_def *defs = (const lazy_def *)lua_touserdata(L, lua_upvalueindex(1));
+    unsigned n = (unsigned)lua_tointeger(L, lua_upvalueindex(2)), i, j;
+    const char *key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
+
+    for (i = 0; i < n; ++i) {
+        if (defs[i].name == NULL || (key != NULL && strcmp(defs[i].name, key) == 0)) {
+            if (defs[i].name == NULL) {
+                lua_pushnil(L);                          /* 只載一次：先拿掉 metatable，載入中讀到還沒有的名稱就不會再進來 */
+                lua_setmetatable(L, 1);
+            }
+            for (j = 0; j < defs[i].nchunks; ++j) {
+                run_builtin(L, &defs[i].chunks[j]);
+            }
+            if (defs[i].sub != NULL) {
+                lua_getfield(L, 1, defs[i].name);
+                install_lazy(L, defs[i].sub, defs[i].nsub);
+                lua_pop(L, 1);
+            }
+            break;
+        }
+    }
+    lua_pushvalue(L, 2);
+    lua_rawget(L, 1);
+    return 1;
+}
+
+/* 堆疊頂端的表裝上 lazy __index */
+static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n)
+{
+    lua_createtable(L, 0, 1);
+    lua_pushlightuserdata(L, (void *)defs);
+    lua_pushinteger(L, (lua_Integer)n);
+    lua_pushcclosure(L, lazy_index, 2);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
 }
 
 static void set_init_error(rt *r, const char *what, const char *msg)
@@ -397,40 +470,13 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
     lua_setfield(L, -2, "app");
     lua_pushcfunction(L, p_quit);
     lua_setfield(L, -2, "quit");
-    if (!run_embedded(L, rt_weave_src, rt_weave_len, "=weave", 1)) {
+    if (!run_embedded(L, rt_weave_bc, rt_weave_len, 1)) {
         set_init_error(r, "weave.lua", lua_tostring(L, -1));
         return r;
     }
     lua_pushvalue(L, -1);
     lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
-    if (!run_embedded(L, rt_layout_src, rt_layout_len, "=layout", 1)) {
-        set_init_error(r, "layout.lua", lua_tostring(L, -1));
-        return r;
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    if (!run_embedded(L, rt_layout_panels_src, rt_layout_panels_len, "=layout_panels", 1)) {
-        set_init_error(r, "layout_panels.lua", lua_tostring(L, -1));
-        return r;
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    if (!run_embedded(L, rt_layout_photo_half_src, rt_layout_photo_half_len, "=layout_photo_half", 1)) {
-        set_init_error(r, "layout_photo_half.lua", lua_tostring(L, -1));
-        return r;
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    if (!run_embedded(L, rt_forecast_src, rt_forecast_len, "=forecast", 1)) {
-        set_init_error(r, "forecast.lua", lua_tostring(L, -1));
-        return r;
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    if (!run_embedded(L, rt_ui_src, rt_ui_len, "=ui", 1)) {      /* weave.ui：給每個 app 的畫面零件庫（要在 layout 之後：它用 weave.layout 的點擊判定） */
-        set_init_error(r, "ui.lua", lua_tostring(L, -1));
-        return r;
-    }
+    install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
     lua_pop(L, 1);
     lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
     return r;
