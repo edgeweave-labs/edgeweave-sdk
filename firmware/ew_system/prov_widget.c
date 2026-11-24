@@ -958,6 +958,12 @@ static size_t do_reset(ew_system *s)
     return w.len;
 }
 
+/* app 被移除：它的小工具快照一起清掉 */
+void ew_widget_drop(ew_system *s, const char *app)
+{
+    (void)clear_core(s, app, s->outbuf, EW_OUT_MAX);
+}
+
 size_t ew_prov_widget(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
     char err[64];

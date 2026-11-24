@@ -716,13 +716,67 @@ static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int 
     }
 }
 
-static void put_perm(ncbor_w *w, const char *label, int used)
+/* 一項權限：內建的系統 app 一律「自動」（唯讀）；其他 app 用得到的才能改（key、options 給 app_perm 用）；用不到的就是「用不到」 */
+static void put_perm(ncbor_w *w, ew_system *s, const ew_app_def *def, const char *label, int used, int perm)
 {
-    ncbor_w_map(w, 2);
+    if (!used || def->system) {
+        ncbor_w_map(w, 2);
+        ncbor_w_text(w, "label");
+        ncbor_w_text(w, label);
+        ncbor_w_text(w, "value");
+        ncbor_w_text(w, used ? "自動" : "用不到");
+        return;
+    }
+    ncbor_w_map(w, 4);
     ncbor_w_text(w, "label");
     ncbor_w_text(w, label);
     ncbor_w_text(w, "value");
-    ncbor_w_text(w, used ? "自動" : "用不到");
+    ncbor_w_text(w, ew_perm_state_label(ew_perm_state(s, def, perm)));
+    ncbor_w_text(w, "key");
+    ncbor_w_text(w, ew_perm_name(perm));
+    ncbor_w_text(w, "options");
+    ncbor_w_array(w, 3);
+    ncbor_w_text(w, ew_perm_state_label(EW_PERM_AUTO));
+    ncbor_w_text(w, ew_perm_state_label(EW_PERM_ASK));
+    ncbor_w_text(w, ew_perm_state_label(EW_PERM_DENY));
+}
+
+/* 改某個非系統 App 的一項權限（設定 app 與詢問頁用） */
+static size_t sys_app_perm(ew_system *s, const sargs *a)
+{
+    const ew_app_def *def;
+    int perm, state = -1;
+
+    if (!a->has_id || !a->has_key || !a->has_value || a->value.type != SV_TEXT) {
+        return fail(s, "bad_args: id、key、value");
+    }
+    if (s->fg_def == NULL || !s->fg_def->system) {
+        return fail(s, "denied: 只有系統 app 可以改權限");
+    }
+    def = find_app(a->id, a->idn);
+    if (def == NULL) {
+        return fail(s, "找不到這個 app");
+    }
+    if (def->system) {
+        return fail(s, "denied: 內建的系統 app 一律自動");
+    }
+    perm = ew_perm_key(a->key, a->keyn);
+    if (perm < 0) {
+        return fail(s, "bad_args: key 要是 net、notify 或 control");
+    }
+    for (state = 0; state <= EW_PERM_DENY; ++state) {
+        const char *l = ew_perm_state_label(state);
+        if (strlen(l) == a->value.n && memcmp(l, a->value.s, a->value.n) == 0) {
+            break;
+        }
+    }
+    if (state > EW_PERM_DENY) {
+        return fail(s, "bad_args: value 要是 自動、先問我 或 不允許");
+    }
+    if (ew_perm_set(s, def, perm, state) != 0) {
+        return fail(s, "這台裝置存不了權限");
+    }
+    return ok_result(s);
 }
 
 static size_t sys_app(ew_system *s, const sargs *a)
@@ -806,10 +860,21 @@ static size_t sys_app(ew_system *s, const sargs *a)
     }
     ncbor_w_text(&w, "perms");
     ncbor_w_array(&w, 3);
-    put_perm(&w, "連網路", net);
-    put_perm(&w, "發通知", notify);
-    put_perm(&w, "控制其他裝置", control);
+    put_perm(&w, s, def, "連網路", net, EW_PERM_NET);
+    put_perm(&w, s, def, "發通知", notify, EW_PERM_NOTIFY);
+    put_perm(&w, s, def, "控制其他裝置", control, EW_PERM_CONTROL);
     return w.overflow ? fail(s, "too_large: result does not fit") : w.len;
+}
+
+/* app 被移除：它的 App 設定一起刪掉 */
+void ew_settings_drop_app(ew_system *s, const char *app_id)
+{
+    char full[64];
+
+    if (s->p.kv_del != NULL) {
+        kv_full(full, sizeof(full), NS_APP, app_id);
+        (void)s->p.kv_del(s->p.ctx, full);
+    }
 }
 
 /* 改完某個 App 的存放之後：寫進去、前景就是它的話安排送 settings 事件 */
@@ -1008,6 +1073,9 @@ size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, s
     }
     if (strcmp(method, "app_home") == 0) {
         return sys_app_home(s, &a);
+    }
+    if (strcmp(method, "app_perm") == 0) {
+        return sys_app_perm(s, &a);
     }
     if (strcmp(method, "open") == 0) {
         return sys_open(s, &a);

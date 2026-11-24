@@ -62,7 +62,20 @@ typedef struct {
     uint8_t widget_pass;         /* [widget] pass：系統在回首頁之前可以讓它安靜地跑一下、只發布快照不畫整頁 */
     const ew_setting_decl *decls;   /* 宣告式設定（設定頁依它畫）；值的預設在 settings 裡 */
     unsigned ndecls;
+    uint8_t chrome;              /* app.toml 的 [ui] chrome：EW_CHROME_*（狀態列與標題列的預設，ui.chrome.set 可以在執行中改） */
+    uint32_t refresh_min_s;      /* app.toml 的 [refresh] min_seconds（0＝沒宣告）：只記下，排程（PWR-4）之後才用 */
+    uint32_t refresh_max_s;      /* [refresh] max_seconds（0＝沒宣告） */
+    const uint8_t *icon;         /* app.toml 的 icon 轉成的 48×48、1 bit 點陣（288 位元組：每列 6 位元組、最高位元在左、1＝黑；直接就是 mask 元素的 bits）；NULL＝沒有，系統畫預設圖示 */
+    uint16_t icon_len;
 } ew_app_def;
+
+#define EW_ICON_SIZE 48u
+#define EW_ICON_BYTES 288u
+
+/* app 的外框（ui.chrome）：狀態列與標題列由系統畫 */
+#define EW_CHROME_FULL 0u        /* 狀態列＋app 標題列 */
+#define EW_CHROME_BARE 1u        /* 只有狀態列 */
+#define EW_CHROME_FULLSCREEN 2u  /* 都不畫 */
 
 #define EW_WSIZE_SMALL 1u        /* 半寬 214×120 */
 #define EW_WSIZE_WIDE 2u         /* 整排 440 寬 */

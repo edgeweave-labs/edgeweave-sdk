@@ -115,11 +115,41 @@ typedef struct {
 
 typedef struct {
     int wifi;                     /* Wi-Fi 已拿到 IP */
+    int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
+    int borrowed;                 /* 借別的節點的網路（NET-3 之前一律 0） */
     int battery;                  /* 百分比；讀不到＝-1 */
     unsigned boots;               /* 第幾次開機；不知道＝0 */
     const char *reset;            /* 這次開機的原因（ResetReason 名字）；不知道＝NULL */
     int heap_free_kb;             /* 內部 RAM 剩餘；不知道＝-1 */
 } ew_status;
+
+/* 現在用哪條網路出去（net.status 的 link）：優先順序 Wi-Fi → 4G → 借網路；都沒有＝NONE */
+enum { EW_LINK_NONE = 0, EW_LINK_WIFI, EW_LINK_CELLULAR, EW_LINK_BORROW };
+
+/* net.http 的一個請求（系統層檢查過、排進同步窗口之後才交給平台；字串都以 \0 結尾） */
+#define EW_HTTP_HEADERS_MAX 1024u
+#define EW_HTTP_BODY_MAX 8192u
+#define EW_HTTP_RESP_DEFAULT 8192u
+#define EW_HTTP_RESP_MAX 32768u
+#define EW_HTTP_TIMEOUT_DEFAULT_S 10u
+#define EW_HTTP_TIMEOUT_MAX_S 30u
+typedef struct {
+    const char *method;           /* GET、POST、PUT、PATCH、DELETE、HEAD */
+    const char *url;              /* http:// 或 https:// */
+    const char *headers;          /* 一行一個 "Name: value"（換行分隔）；可為 ""  */
+    const uint8_t *body;          /* 可為 NULL */
+    size_t body_len;
+    uint32_t timeout_ms;          /* 整個請求最多這麼久 */
+    size_t max_bytes;             /* 回覆內容最多收這麼多（body_buf 的容量）；超過的丟掉並標 truncated */
+    volatile const int *cancel;   /* 變成非 0＝使用者按了 HOME，盡快放棄（回 "cancelled"） */
+} ew_http_req;
+typedef struct {
+    int status;                   /* HTTP 狀態碼 */
+    size_t body_len;
+    int truncated;
+    char headers[512];            /* Content-Type、Content-Length、ETag、Last-Modified，一行一個 */
+    char err[48];                 /* 失敗時（回 -1）：以代碼開頭，例如 "timeout: no answer in 10 s"（代碼：offline、timeout、dns、tls、too_large、cancelled、busy） */
+} ew_http_resp;
 
 typedef struct {
     void *ctx;
@@ -144,6 +174,12 @@ typedef struct {
     int boot;                                                /* EW_BOOT_*（power_policy.h）：這次開機的原因，平台從晶片的重置原因換算 */
     int (*lock_load)(void *ctx);                             /* 重開機前最後的鎖定狀態：1＝鎖著、0＝沒鎖、-1＝不知道（沒存過、存的東西不可信）；可為 NULL */
     void (*lock_store)(void *ctx, int locked);               /* 鎖定狀態每變一次就存起來（要撐過軟體重開機、深睡、當機）；可為 NULL */
+    /* ---- net.http（App 的網路請求）：NULL＝這台沒有網路提供者，net.http 能力不出現。
+     * 阻塞（在 ui task 裡呼叫）：呼叫端保證 rq 的欄位合法；平台負責把網路帶起來（Wi-Fi 沒開就開、必要時 4G、借網路），收到回覆或超時才回。
+     * 成功回 0（rs->status、rs->body_len、rs->truncated、rs->headers 有值，內容寫進 body_buf，最多 rq->max_bytes）；失敗回 -1（rs->err 以代碼開頭）。 */
+    int (*http)(void *ctx, const ew_http_req *rq, uint8_t *body_buf, ew_http_resp *rs);
+    /* 震動一下 ms 毫秒（haptic.pulse）；NULL＝這台板子沒有馬達，能力不出現。回 0＝成功 */
+    int (*haptic)(void *ctx, int ms);
 } ew_sysplat;
 
 
@@ -174,6 +210,9 @@ void ew_system_hub_changed(ew_system *s, int connected);
 /* Wi-Fi 狀態變了（Wi-Fi 事件的 task 呼叫；up＝已拿到 IP）。和 ew_system_hub_changed 一樣：旗標真的翻轉時，系統層（1）向前景 app 發 sys.status 的 changed 資料點
  * （{wifi, hub}，app 用 status:on("changed", fn) 訂閱），（2）把「小工具快照已過期」記下來，下一次回首頁的快照更新（pass）不受 20 秒間隔限制。沒有翻轉就什麼都不做。 */
 void ew_system_wifi_changed(ew_system *s, int up);
+
+/* 4G 或借來的網路連上／斷了（NET-1、NET-3 的平台呼叫；Wi-Fi 用 ew_system_wifi_changed）：下一次讀 ew_status 時 cellular／borrowed 有新值，系統層向前景 app 發 net.status 的 changed、狀態列的網路圖示跟著重畫。 */
+void ew_system_link_changed(ew_system *s);
 
 /* ---- node_core 的 hook（node_platform.on_publish／scene_gate／scene_stash 的 ctx 都給 ew_system 指標） */
 void ew_system_on_publish(void *s, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
@@ -210,6 +249,14 @@ void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
 /* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、欠著的洗殘影到期（互動中延後的）、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
 int ew_system_wait_ms(ew_system *s);
+
+/* ---- 同步與保持清醒（net.status、sys.app） */
+/* 一個同步窗口結束了（電源迴圈在 T1 結束時呼叫；net.http 的排隊請求送完時系統層自己也呼叫）：記下最後同步時間、向前景 app 發 net.status 的 synced。requests、failed 是這個窗口送了幾個請求、幾個失敗。任何 task 都可以呼叫。 */
+void ew_system_sync_done(ew_system *s, int requests, int failed);
+/* 前景 app 要求保持清醒（sys.app.keep_awake，還沒到期）：電源迴圈餵給 ew_power_input.keep_awake。任何 task 都可以呼叫。 */
+int ew_system_keep_awake(ew_system *s);
+/* 某個 app 被移除了（裝置的 SD／Hub 安裝移除它的時候呼叫）：它的 weave.store、App 設定與權限一起刪掉（App 的資料跟著 App 走）。要在 ui task 呼叫。 */
+void ew_system_app_removed(ew_system *s, const char *app_id);
 
 /* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
