@@ -22,6 +22,7 @@
 
 #include "ew_apps.h"
 #include "ew_font.h"
+#include "power_policy.h"   /* EW_BOOT_*、ew_boot_locked（開機鎖定的規則）*/
 #include "node_core.h"
 #include "rt_core.h"
 
@@ -139,6 +140,10 @@ typedef struct {
     int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
     int (*kv_del)(void *ctx, const char *key);
     int (*epoch)(void *ctx, int64_t *epoch_s);               /* 現在的 UTC 秒；時間還不可信回非 0 */
+    /* ---- 鎖定畫面（待機頁）的開機規則（ew_boot_locked）：這次開機的原因，以及重開機前最後的鎖定狀態。不給（0、NULL）＝原因不明＝開機就鎖著。 */
+    int boot;                                                /* EW_BOOT_*（power_policy.h）：這次開機的原因，平台從晶片的重置原因換算 */
+    int (*lock_load)(void *ctx);                             /* 重開機前最後的鎖定狀態：1＝鎖著、0＝沒鎖、-1＝不知道（沒存過、存的東西不可信）；可為 NULL */
+    void (*lock_store)(void *ctx, int locked);               /* 鎖定狀態每變一次就存起來（要撐過軟體重開機、深睡、當機）；可為 NULL */
 } ew_sysplat;
 
 

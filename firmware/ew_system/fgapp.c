@@ -186,7 +186,7 @@ void ew_fg_launch(ew_system *s, const char *id, const char *notice)
     launch_ex(s, id, notice, 0);
 }
 
-/* 鎖定狀態唯一的寫入點（待機頁在畫面上＝鎖著）：和 ew_system_lock_state 讀的是同一份，變了就記一行 log。
+/* 鎖定狀態唯一的寫入點（待機頁在畫面上＝鎖著）：和 ew_system_lock_state 讀的是同一份，變了就存起來（開機鎖定規則要讀它，ew_boot_locked）。
  * 請求（lock_req）在這裡結束：待機頁畫好了、或鎖不起來，請求都算處理完。 */
 static void lock_set(ew_system *s, int on)
 {
@@ -199,6 +199,9 @@ static void lock_set(ew_system *s, int on)
     ew_unlock(s);
     if (changed) {
         ew_logf(s, on ? "standby: locked" : "standby: unlocked");
+        if (s->p.lock_store != NULL) {
+            s->p.lock_store(s->p.ctx, on);
+        }
     }
 }
 

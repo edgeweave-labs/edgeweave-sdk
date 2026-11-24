@@ -58,9 +58,10 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     }
     if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* 睡過（或從深睡開機）：還在醒來之後的窗口裡嗎 */
         if (in->wake != EW_WAKE_TIMER || in->idle_ms < in->since_wake_ms) {
-            /* 使用者叫醒的（碰螢幕；或計時器醒來之後有人碰了）：鎖定畫面等他拖滑桿。最後一次輸入之後閒置 EW_POWER_TOUCH_IDLE_MS 才睡
-             * （輕點、短拖、碰一下就放：不是解鎖，很快回去睡）。 */
-            if (in->idle_ms < EW_POWER_TOUCH_IDLE_MS || in->since_wake_ms < EW_POWER_TOUCH_IDLE_MS) {
+            /* 使用者叫醒的（碰螢幕、深睡開機；或計時器醒來之後有人碰了）：鎖定畫面等他拖滑桿。最後一次輸入之後閒置 EW_POWER_TOUCH_IDLE_MS 才睡
+             * （輕點、短拖、碰一下就放：不是解鎖，很快回去睡）；深睡醒來的開機另外保證醒著 EW_POWER_BOOT_LOCK_MS（畫面要先畫出來使用者才看得到滑桿）。 */
+            const uint32_t need = in->wake == EW_WAKE_BOOT ? EW_POWER_BOOT_LOCK_MS : EW_POWER_TOUCH_IDLE_MS;
+            if (in->idle_ms < EW_POWER_TOUCH_IDLE_MS || in->since_wake_ms < need) {
                 return d;                                /* 使用者還在：不睡，Hub 的標記不算 */
             }
         } else if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !(in->hub_settled && in->since_wake_ms >= EW_POWER_REDRAW_MS)) {
@@ -106,4 +107,15 @@ int ew_power_cpu_mhz(int tier, int idle_mhz)
         return (idle_mhz == 80 || idle_mhz == 160 || idle_mhz == 240) ? idle_mhz : EW_CPU_MHZ_IDLE_DEFAULT;
     }
     return EW_CPU_MHZ_FULL;
+}
+
+int ew_boot_locked(int boot, int saved_lock)
+{
+    if (boot == EW_BOOT_POWER_ON) {
+        return 0;                                        /* 關機後第一次開機：使用者在場 */
+    }
+    if (boot == EW_BOOT_SOFTWARE && saved_lock == 0) {
+        return 0;                                        /* 更新重開機：之前就沒鎖 */
+    }
+    return 1;                                            /* 其餘一律鎖：深睡醒來、當機、不明、鎖著時重開機、鎖定狀態不可信 */
 }

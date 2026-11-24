@@ -70,7 +70,18 @@ int ew_system_start(ew_system *s)
         return -1;
     }
     ew_widgets_init(s);                    /* 宣告了 [widget] 的 app 先佔一格、讀回上次存的快照與順序（首頁一開機就有內容） */
-    ew_fg_launch(s, home, NULL);
+    /* 選第一個前景 app 的地方，也是開機鎖定的唯一規則（ew_boot_locked，power_policy.h）：鎖著就直接進待機頁（回到首頁是解鎖之後的事），不先畫一次首頁。
+     * 沒有待機 app 的映像（鎖不起來）照舊進首頁。最後把開機的鎖定狀態存起來（之後軟體重開機的規則要讀它）。 */
+    if (ew_boot_locked(s->p.boot, s->p.lock_load != NULL ? s->p.lock_load(s->p.ctx) : -1)) {
+        ew_lock_request(s);
+        ew_fg_standby(s, 1);
+    }
+    if (!s->standby) {
+        ew_fg_launch(s, home, NULL);
+    }
+    if (s->p.lock_store != NULL) {
+        s->p.lock_store(s->p.ctx, s->standby);
+    }
     return 0;
 }
 
