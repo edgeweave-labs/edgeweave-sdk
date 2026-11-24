@@ -73,6 +73,20 @@ def reset():
     _cache = None
 
 
-def checker(lenient=False):
+def version():
+    """The contract_version of the loaded (base) contract."""
+    return base()["version"]
+
+
+def declared_version(value):
+    """The contract_version a peer declared in a message it sent (a Manifest map), or None: not declared, or not a non-negative integer."""
+    from contract.types import is_version
+    v = value.get("contract_version") if isinstance(value, dict) else None
+    return v if is_version(v) else None
+
+
+def checker(lenient=False, peer=None, peer_version=None):
+    """A checker for the loaded contract. Strict about everything unless `peer_version` (what a node declared as its contract_version)
+    is newer than ours: then fields we do not know are ignored (logged once per `peer` and kind of field). See docs/capability-contract.md."""
     from contract.types import Checker
-    return Checker(load(), lenient=lenient)
+    return Checker(load(), lenient=lenient, peer=peer, peer_version=peer_version)

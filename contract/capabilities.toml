@@ -1415,6 +1415,7 @@ node_id = "int"                # 必須和 HELLO 的 initiator_node_id 相同
 boot_id = "text"               # 每次開機都不同；驗收時用它證明「這是這次開機的結果」
 board = "text"
 caps  = "list<CapDecl>"
+contract_version = "int?"      # 節點建置時的契約版本（WEAVE_CONTRACT_VERSION）；省略＝沒宣告（版本 0 的節點不送）。Hub 用它決定能不能容忍不認得的欄位（docs/capability-contract.md「Evolution rule」）
 
 [types.CapDecl]
 id      = "text"               # 節點內唯一

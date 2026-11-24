@@ -146,6 +146,30 @@ the field's comment. Examples already in the file: `display.scene.spec.emissive`
 (omitted or `0`: no partial refresh), `node.sleep.woke.reset` and `boot` (omitted: the firmware does not report them),
 `hub.deploy.*.lang` (omitted: English).
 
+### Evolution rule
+
+An open platform meets devices and Hubs of different ages: a firmware that adds an optional field must not need every Hub to be updated first, and a mistake in a
+message must still be caught. The reader (the Hub's checker, in `contract/types.py`) therefore follows one rule, called the *evolution rule*:
+
+| What the checker sees | Result |
+| --- | --- |
+| A **known** field: wrong type, wrong enum value, missing required field | Rejected, always (strict) |
+| An **unknown** field, and the sender declared a `contract_version` **newer** than the Hub's | Accepted; the field is ignored (not in the result); logged once per node and kind of field (`edgeweave.contract`, level INFO); not a failure |
+| An unknown field, and the sender declared the **same or an older** version, or declared nothing | Rejected, as before: it is a mistake |
+| No peer given (`contract.checker()`: app tests, CI, tools, anything that is not "a node sent this") | Fully strict |
+
+How a peer declares its version: the node's **Manifest** has an optional `contract_version` (integer). Firmware sends the `WEAVE_CONTRACT_VERSION` it was built with
+(from `build/gen/weave_contract.h`); a node of version 0 omits the field, so nothing changes on the wire until the first bump. The Hub reads it from the raw manifest
+before checking (`contract.declared_version(raw)`), then checks everything that node sends with `contract.checker(peer=<node name>, peer_version=<declared>)`
+(or `checker.for_peer(name, version)`).
+
+What this means for a change: a new optional field on something a device sends (the Manifest, a `spec`, a data point such as `woke`) is announced by **bumping `contract_version`**
+in the same change, so that an older Hub that has this rule tolerates it. The firmware does not have to know the Hub's version (the complexity stays on the Hub, not on the device
+that is hardest to update). Hubs that predate this rule still need updating first, as before. The unknown field is only ignored; the runtime meets an unknown *method* the same way
+(it answers "not supported", it never crashes).
+
+Strictness is unchanged for known fields and for app and CI checks. It was only ever there to catch mistakes: authentication is the HMAC layer's job.
+
 ## Capability kinds today
 
 "Provider" is what typically answers the calls. Devices declare their capabilities in a board profile

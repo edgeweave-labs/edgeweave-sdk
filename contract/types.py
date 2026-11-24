@@ -1,4 +1,5 @@
 """契約型別的解析與檢查。型別字串的寫法見 capabilities.toml 開頭。"""
+import logging
 import re
 
 PRIMS = {"bool", "int", "float", "text", "bytes", "any"}
@@ -41,17 +42,55 @@ def refs(t):
     return set()
 
 
+log = logging.getLogger("edgeweave.contract")
+
+# Unknown fields already reported: (peer, type, field). One log line per node and kind of field, however many messages carry it.
+_SEEN = set()
+_SEEN_MAX = 4096
+
+
+def forget_unknown_fields():
+    """Tests and long-running hosts: start reporting unknown fields again."""
+    _SEEN.clear()
+
+
+def is_version(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 class Checker:
     """用契約字典檢查值。檢查失敗丟 ValueError，訊息帶路徑。
+
+    演進規則（docs/capability-contract.md「Evolution rule」）：已知欄位的型別、必填、列舉一律嚴格。不認得的欄位：
+    只有 `peer_version`（對方宣告的 contract_version）比這份契約的版本新時才收下並忽略（不放進回傳值），
+    每個 `peer`、每種欄位只記一次 log，不判失敗；版本相同或更舊、或對方沒宣告，照舊拒絕（那是寫錯了）。
+    不帶 peer_version 就是全嚴格（app test、CI 與所有不是對方送來的檢查都用這個）。
 
     lenient=True 只給 app 的輸入用：Lua 沒有 text／bytes、整數／浮點、list／map（空 table）的區分，
     所以放寬成：text 可以收 bytes（要是合法 UTF-8）、int 可以收整數值的 float、
     空的 map 可以當 list、空的 list 可以當 map。其他規則不變。
     """
 
-    def __init__(self, contract, lenient=False):
+    def __init__(self, contract, lenient=False, peer=None, peer_version=None):
         self.c = contract
         self.lenient = lenient
+        self.peer = peer
+        self.peer_version = peer_version if is_version(peer_version) else None
+        self.tolerant = self.peer_version is not None and self.peer_version > int(contract.get("version", 0))
+
+    def for_peer(self, peer, peer_version):
+        """The same contract, checking what one peer sent: tolerant only when that peer declared a newer contract_version."""
+        return Checker(self.c, self.lenient, peer, peer_version)
+
+    def _unknown(self, tname, field, path):
+        key = (self.peer or "", tname or _shape(path), field)
+        if key in _SEEN:
+            return
+        if len(_SEEN) >= _SEEN_MAX:
+            _SEEN.clear()
+        _SEEN.add(key)
+        log.info("peer %s (contract_version %s, ours %s) sent a field this contract does not define: %s.%s; ignored",
+                 self.peer or "?", self.peer_version, self.c.get("version", 0), key[1], field)
 
     def check(self, typ, value, path="$"):
         """檢查並回傳正規化後的值（int 給 float 欄位會轉成 float）。"""
@@ -120,11 +159,11 @@ class Checker:
                 raise ValueError("%s：%r 不在列舉 %s 內（%s）" % (path, v, name, "/".join(enums[name])))
             return v
         if name in self.c["types"]:
-            return self.fields(self.c["types"][name], v, path)
+            return self.fields(self.c["types"][name], v, path, name)
         raise ValueError("%s：契約裡沒有型別 %s" % (path, name))
 
-    def fields(self, spec, value, path="$"):
-        """spec：欄位名 → 型別字串（可帶 ?）。嚴格：多餘的欄位算錯。"""
+    def fields(self, spec, value, path="$", tname=None):
+        """spec：欄位名 → 型別字串（可帶 ?）。嚴格：多餘的欄位算錯（對方宣告了更新的契約版本時例外：收下並忽略，見類別說明）。"""
         if self.lenient and value == []:
             value = {}
         if not isinstance(value, dict):
@@ -132,6 +171,9 @@ class Checker:
         out = {}
         for k in value:
             if k not in spec:
+                if self.tolerant:
+                    self._unknown(tname, k, path)
+                    continue
                 raise ValueError("%s：多出未定義的欄位 %s" % (path, k))
         for k, t in spec.items():
             _, opt = split_optional(t)
@@ -141,3 +183,8 @@ class Checker:
                 raise ValueError("%s：缺少欄位 %s" % (path, k))
             out[k] = self.check(t, value[k], "%s.%s" % (path, k))
         return out
+
+
+def _shape(path):
+    """A path without list indexes, to name a kind of field when the type has no name: `$.caps[3].spec` -> `$.caps[].spec`."""
+    return re.sub(r"\[\d+\]", "[]", path)
