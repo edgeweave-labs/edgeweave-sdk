@@ -77,6 +77,8 @@
 #   - 新增 ui.widget（裝置的系統層提供：App 發布一張「小工具快照」給首頁；Hub 上的 app 也能發）、sys.notify（裝置本機：通知中心的清單與未讀數）
 #     與型別 WidgetEntry、NotifyItem：新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。
 #     app.toml 另有選用的 [widget] sizes = ["small", "wide"]（宣告這個 app 會發哪幾種大小），沒寫的 app 照舊。
+# 連線狀態事件（2026-11-24）：sys.status 新增資料點 changed 與型別 StatusChange（Wi-Fi 或 Hub 連線翻轉時發給前景 app，首頁、關於本機不用等每分鐘的輪詢）：
+#   新增資料點與型別，沒訂閱它的 app 照舊，所以 contract_version 不變。
 # 設定（2026-11-24，Metalio 第二波 T9）：
 #   - 新增 sys.settings（裝置本機提供：系統設定的讀寫、App 設定的讀寫與恢復預設、放在首頁與否）與型別 SettingItem、PermEntry：新的能力種類與型別，
 #     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
@@ -403,6 +405,10 @@ permission = "control"
   args   = { seconds = "int" }
   result = { ok = "bool", error = "text?" }
 
+[types.StatusChange]
+wifi = "bool"            # Wi-Fi 已拿到 IP
+hub  = "bool"            # 已連上主機（Hub）
+
 [types.Wake]
 reason   = "WakeReason"
 missed   = "int"          # 先前有幾次醒來、等到逾時都沒有人回 show／hint（回應後歸零）
@@ -640,6 +646,9 @@ permission = "read"
   summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。"
   args   = {}
   result = { name = "text", version = "text", wifi = "bool", hub = "bool", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int" }
+
+  [capability."sys.status".data.changed]
+  type = "StatusChange"          # Wi-Fi 或 Hub 連線翻轉的那一刻（只在旗標真的變了才發；前景 app 用 status:on("changed", fn) 訂閱，不用等計時器輪詢）
 
 # ---------------------------------------------------------------- 小工具首頁與通知（裝置本機的系統層）
 

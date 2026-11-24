@@ -34,6 +34,14 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     ew_keymap_default(&km);
     ew_keyroute_init(&s->kr, &km);
     s->boot_ms = s->p.now_ms(s->p.ctx);
+    if (s->p.status != NULL) {             /* Wi-Fi 的起始狀態：之後 ew_system_wifi_changed 才能判斷有沒有翻轉 */
+        ew_status st;
+        memset(&st, 0, sizeof(st));
+        st.battery = -1;
+        st.heap_free_kb = -1;
+        s->p.status(s->p.ctx, &st);
+        s->wifi = st.wifi != 0;
+    }
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
     return s;
@@ -162,11 +170,50 @@ void ew_system_keymap_get(ew_system *s, ew_keymap *out)
     ew_unlock(s);
 }
 
+/* Wi-Fi 或 Hub 連線翻轉：記下快照過期，並向前景 app 發 sys.status 的 changed（{wifi, hub}）。只在旗標真的變了才呼叫（墨水屏：沒變就不重畫）。 */
+static void post_status_changed(ew_system *s)
+{
+    ew_ev e;
+    ncbor_w w;
+
+    ++s->status_gen;
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_DATA;
+    memcpy(e.cap, "status", 6);
+    memcpy(e.name, "changed", 7);
+    ncbor_w_init(&w, e.val, sizeof(e.val));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "wifi");
+    ncbor_w_bool(&w, s->wifi != 0);
+    ncbor_w_text(&w, "hub");
+    ncbor_w_bool(&w, s->hub != 0);
+    if (w.overflow) {
+        return;
+    }
+    e.vlen = (uint8_t)w.len;
+    e.t = s->p.now_ms(s->p.ctx);
+    push_ev(s, &e);
+}
+
+void ew_system_wifi_changed(ew_system *s, int up)
+{
+    const int was = s->wifi != 0;
+
+    s->wifi = up != 0;
+    if (was != (up != 0)) {
+        post_status_changed(s);
+    }
+}
+
 void ew_system_hub_changed(ew_system *s, int connected)
 {
     ew_ev e;
+    const int was = s->hub != 0;
 
     s->hub = connected != 0;
+    if (was != (connected != 0)) {
+        post_status_changed(s);
+    }
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_HUB;
     e.code = (uint8_t)(connected != 0);
@@ -438,10 +485,10 @@ static void handle_event(ew_system *s, const ew_ev *e)
         }
         break;
     case EW_EV_TOUCH:
-        if (s->standby) {                    /* 待機（鎖定畫面）：只有往上滑才解鎖，輕點、短拖、橫拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
+        if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
             if (ew_swipe_feed(&s->swipe, e->kind, e->x, e->y)) {
                 ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端）；這一下接觸的其餘部分不送給 app：還沒放開就吃到放開 */
-                s->swallow = e->kind == 3 ? 2 : 0;       /* 2＝滑動中解鎖：吃到放開為止（滑過 150 px 的接觸不會再跟著 tap） */
+                s->swallow = e->kind == 3 ? 2 : 0;       /* 2＝滑動中解鎖：吃到放開為止（滑到底的接觸不會再跟著 tap） */
                 s->swallow_tap = 0;
             } else if (e->kind == 1 || e->kind == 4) {
                 s->swallow = 0;              /* 觸控叫醒（ew_system_woke）留下的「吃掉」旗標：待機中接觸本身就是滑動的起點、不用吃，放開時清掉，免得之後鍵盤解鎖把 app 的第一下觸控吃了 */

@@ -164,12 +164,15 @@ void ew_system_free(ew_system *s);
 /* ---- 投遞（輸入 task、net task 呼叫；不碰 Lua）。code 是 EW_KEY_*；kind 是契約 TouchKind 的 1 tap、2 down、3 move、4 up。 */
 void ew_system_post_key(ew_system *s, int pkey, int code);
 void ew_system_post_touch(ew_system *s, int kind, int x, int y);
-/* light sleep 醒來之後呼叫（T4 的電源迴圈）：by_touch 為真＝叫醒的是觸控，那一下接觸被吃掉、不送給 app（待機中例外：它是上滑解鎖的起點，不吃）。 */
+/* light sleep 醒來之後呼叫（T4 的電源迴圈）：by_touch 為真＝叫醒的是觸控，那一下接觸被吃掉、不送給 app（待機中例外：它是滑桿解鎖的起點，不吃）。 */
 void ew_system_woke(ew_system *s, int by_touch);
 /* 目前的按鍵對照表（實體鍵 → 語意）：關機畫面印每顆鍵的用途就讀這一份，所以改了用途關機畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
 void ew_system_keymap_get(ew_system *s, ew_keymap *out);
 /* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
 void ew_system_hub_changed(ew_system *s, int connected);
+/* Wi-Fi 狀態變了（Wi-Fi 事件的 task 呼叫；up＝已拿到 IP）。和 ew_system_hub_changed 一樣：旗標真的翻轉時，系統層（1）向前景 app 發 sys.status 的 changed 資料點
+ * （{wifi, hub}，app 用 status:on("changed", fn) 訂閱），（2）把「小工具快照已過期」記下來，下一次回首頁的快照更新（pass）不受 20 秒間隔限制。沒有翻轉就什麼都不做。 */
+void ew_system_wifi_changed(ew_system *s, int up);
 
 /* ---- node_core 的 hook（node_platform.on_publish／scene_gate／scene_stash 的 ctx 都給 ew_system 指標） */
 void ew_system_on_publish(void *s, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
@@ -182,7 +185,7 @@ int ew_system_poll_key(ew_system *s, int *role, int *code);
 int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
 /* ---- 待機（T8）：電源政策決定進待機（閒置、電源鍵短按）時呼叫 ew_system_standby(s, 1)，畫面換成待機頁；之後任何一下觸控或按鍵就回到原來那一頁，
- * 觸控只有「往上滑」才算（ew_swipe.c：往上至少 150 px、垂直壓過水平）；輕點、短拖、橫拖在待機中被吃掉、什麼都不做，不重畫。實體鍵照舊按任何一顆就回去。
+ * 觸控只有「握住待機頁下方滑桿的滑塊、往右拖到底」才算（ew_swipe.c：從左 40% 起、拖到軌道寬度的 80%、水平壓過垂直）；輕點、短拖、別處的拖在待機中被吃掉、什麼都不做，不重畫。實體鍵照舊按任何一顆就回去。
  * 回去的那一下接觸（或按鍵）不送給 app。light sleep 被觸控叫醒的那一下接觸不用另外吃：它就是滑動的起點（第一個 down 遺失時以第一個 move 為起點）。
  * on＝0 是「電源迴圈那邊已經判斷離開了」（電源鍵、其他叫醒），沒在待機就什麼都不做。可以從任何 task 呼叫（只投遞、不碰 Lua）。
  * ew_system_in_standby：目前是不是還在待機頁（電源迴圈用它判斷「有觸控但沒解鎖」不算離開待機）。
