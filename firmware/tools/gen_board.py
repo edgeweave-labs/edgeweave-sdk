@@ -26,7 +26,7 @@ FW_METHODS = {
     "sense.battery": [],
     "actuator.led": ["set"],
     "audio.tone": ["play"],
-    "node.sleep": ["hint", "status", "hold"],
+    "node.sleep": ["hint", "status", "hold", "settled"],
     "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue"],
     "sys.log": ["tail"],
     "sys.clock": ["now"],
