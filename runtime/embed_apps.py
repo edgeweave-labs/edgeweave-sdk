@@ -1,20 +1,13 @@
-#!/usr/bin/env python3
 """把裝置端系統 app（firmware/sysapps/<id>/）與契約目錄嵌成一份 C 檔（sysapps_table.c），編進韌體映像。
 
-用法：embed_apps.py OUT.c APPS_DIR [APPS_DIR...]
-  每個 APPS_DIR 底下一個子目錄一個 app（app.toml＋main.lua＋其他 .lua）。名字以 _ 開頭的子目錄不是 app：
-  `_lib/` 裡的 .lua 會原樣放進每一個 app（和 app 自己的檔案一起，app 的 require "sysui" 就找得到；同名時 app 自己的優先）。
-  app.toml 的欄位和 Hub 上的 app 一樣（id、needs、settings…，驗證直接用 hub/apphost.py 的 load_app，同一份規則），多幾個只給系統層看的選用欄位：
-    name（顯示名稱，繁體中文）、mark（圖示上的一個字）、order（首頁清單的順序，小的在前）、heap_kb（這個 app 的 Lua heap 上限，KB）、
-    hidden（true＝不列在 sys.apps.list，例如首頁自己）。[widget]（sizes、pass）照 hub/apphost.py 的 load_widget 讀：sizes＝會發哪幾種小工具快照、
-    pass＝系統在回首頁之前可以讓它安靜地跑一下（只發布快照、不畫整頁；app 從 weave.settings.pass 看得出來）。
-    system（預設 true；false＝一般 app，只能改自己的設定）。宣告式設定（[settings.<鍵>]，規則在 hub/settingsdecl.py）一併嵌進表裡，設定頁依它畫。
+這支只管「嵌入格式」：給它已經讀好、驗證過的 app（見 generate 的說明），產生 C 檔。它不認識平台：讀 app.toml 與驗證
+（和 Hub 上的 app 同一份規則，hub/apphost.py 的 load_app）由平台的 tools/embed_sysapps.py 做，那支才是建置時呼叫的指令列入口。
+app 的欄位（平台讀好之後交進來）：spec（id、needs、settings、decls、widget）、name、mark、order、heap_kb、hidden、system、widget、files。
 輸出同時帶「契約目錄」：每個能力種類的數據點名稱與方法的參數名稱（裝置端的 init 訊息要照契約的順序給 weave.lua），
 以及契約裡型別是 bytes 的欄位名稱（Lua 字串一律編成 bytes，送進節點前要把其他欄位轉回 text）。
 產生是決定性的：同樣的輸入、逐位元組相同的輸出。
 """
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,9 +15,6 @@ sys.path.insert(0, str(ROOT))
 
 import contract  # noqa: E402
 from contract import cbor  # noqa: E402
-from hub.apphost import AppError, load_app  # noqa: E402
-
-LIB_DIR = "_lib"
 
 
 class EmbedError(Exception):
@@ -76,47 +66,6 @@ def carray(name, data):
     return "static const uint8_t %s[] = {%s};" % (name, body)
 
 
-def load_apps(dirs):
-    apps = {}
-    for d in dirs:
-        d = Path(d)
-        if not d.is_dir():
-            continue
-        lib = {}
-        libdir = d / LIB_DIR
-        if libdir.is_dir():
-            for p in sorted(libdir.rglob("*.lua")):
-                lib[p.relative_to(libdir).as_posix()] = p.read_bytes()
-        for sub in sorted(d.iterdir()):
-            if not sub.is_dir() or sub.name.startswith("_") or sub.name.startswith("."):
-                continue
-            try:
-                spec = load_app(sub)
-            except AppError as e:
-                raise EmbedError("%s：%s" % (sub, e)) from None
-            with open(sub / "app.toml", "rb") as f:
-                raw = tomllib.load(f)
-            if spec["id"] != sub.name:
-                raise EmbedError("%s：app.toml 的 id（%s）要和目錄名稱一樣" % (sub, spec["id"]))
-            if spec["id"] in apps:
-                raise EmbedError("app id %s 重複" % spec["id"])
-            files = dict(lib)
-            for p in sorted(sub.rglob("*.lua")):
-                files[p.relative_to(sub).as_posix()] = p.read_bytes()
-            name = raw.get("name", spec["id"])
-            mark = raw.get("mark", name[:1])
-            if not isinstance(name, str) or not isinstance(mark, str) or len(mark) != 1:
-                raise EmbedError("%s：name 要是文字、mark 要是一個字" % sub)
-            order = raw.get("order", 100)
-            heap_kb = raw.get("heap_kb", 0)
-            if isinstance(order, bool) or not isinstance(order, int) or isinstance(heap_kb, bool) or not isinstance(heap_kb, int) or heap_kb < 0:
-                raise EmbedError("%s：order、heap_kb 要是整數" % sub)
-            apps[spec["id"]] = {"spec": spec, "name": name, "mark": mark, "order": order, "heap_kb": heap_kb, "files": files,
-                                "system": raw.get("system", True) is True, "hidden": raw.get("hidden", False) is True,
-                                "widget": spec.get("widget")}
-    return apps
-
-
 def emit_decls(o, ident, decls):
     """宣告式設定 → C 的 ew_setting_decl 陣列（sd_<id>）。choice 的預設存編號，text 的預設存字串。"""
     if not decls:
@@ -140,9 +89,9 @@ def emit_decls(o, ident, decls):
     return len(decls)
 
 
-def generate(dirs):
-    c = contract.load()
-    apps = load_apps(dirs)
+def generate(apps, c=None):
+    """The C text for `apps` ({id: app dict}, see above) and the contract `c` (default: contract.load())."""
+    c = c or contract.load()
     order = sorted(apps.values(), key=lambda a: (a["order"], a["spec"]["id"]))
     o = ["/* 由 runtime/embed_apps.py 產生，不要手改：裝置端系統 app 與契約目錄。 */",
          '#include "ew_apps.h"', ""]
@@ -204,20 +153,3 @@ def generate(dirs):
     o.append("};")
     o.append("const unsigned ew_sysapps_count = %d;" % len(order))
     return "\n".join(o) + "\n"
-
-
-def main(argv):
-    if len(argv) < 3:
-        print(__doc__, file=sys.stderr)
-        return 2
-    try:
-        text = generate(argv[2:])
-    except EmbedError as e:
-        print("錯誤：%s" % e, file=sys.stderr)
-        return 1
-    Path(argv[1]).write_text(text, encoding="utf-8")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

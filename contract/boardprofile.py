@@ -3,11 +3,11 @@ a schema cannot say. Format description for people: docs/reference/board-profile
 
     problems = validate(data)                       # [] when the profile is fine
     data, problems = load_and_validate("x.toml")    # TOML syntax errors come back as a problem too
-    explain(problem, "zh-TW")                       # one plain sentence in the language of the caller
 
 A problem is {"path": "pins.epd.busy", "code": "type", "params": {...}}. Paths are field paths (`capability[0].spec.width`);
-the empty path is the file itself. `code` is a stable key: the sentence is the catalog entry `board.problem.<code>`
-(i18n/en/boards.json, i18n/zh-TW/boards.json), so every surface (CLI, workbench) says the same thing in the user's language.
+the empty path is the file itself. `code` is a stable key and `params` are the values of the sentence; this module only says what is
+wrong. The platform turns a problem into a sentence (i18n/boardtext.py: the catalog entry `board.problem.<code>` in i18n/en/boards.json
+and i18n/zh-TW/boards.json), so every surface (CLI, workbench) says the same thing in the user's language.
 """
 import json
 import re
@@ -242,25 +242,3 @@ def effective_status(data, origin):
     if st in STATUSES:
         return st
     return "verified" if origin == "builtin" or str(origin).startswith("plugin:") else "draft"
-
-
-def explain(p, lang="en"):
-    """One plain sentence for a problem, in `lang` (catalog key board.problem.<code>)."""
-    import i18n
-    params = dict(p.get("params", {}))
-    words = {"type": ("expected", "got"), "bad_value": ("expected",), "bad_spec_value": ("expected",)}.get(p["code"], ())
-    for k in words:                                   # type words ("integer", "object"...) are shown in the reader's language
-        if isinstance(params.get(k), str):
-            params[k] = " / ".join(i18n.t("board.type." + w, lang) if ("board.type." + w) in i18n.catalog("en") else w
-                                   for w in params[k].split(" / "))
-    return i18n.t("board.problem." + p["code"], lang, **params)
-
-
-def explain_all(problems, lang="en"):
-    """[{path, code, reason}] for a UI or a JSON consumer."""
-    return [{"path": p["path"], "code": p["code"], "reason": explain(p, lang)} for p in problems]
-
-
-def where(path, lang="en"):
-    import i18n
-    return path or i18n.t("board.problem.whole_file", lang)

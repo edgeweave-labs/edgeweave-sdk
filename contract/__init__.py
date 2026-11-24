@@ -1,4 +1,7 @@
-"""能力契約。定義只在 capabilities.toml；這裡讀 contract/gen.py 產生的檔案，再合上外掛（plugins/）新增的部分。"""
+"""能力契約。定義只在 capabilities.toml；這裡讀 contract/gen.py 產生的檔案，再合上呼叫端（平台）交進來的額外契約片段。
+
+這個資料夾不認識外掛：平台用 `set_extras(fn)` 註冊一個「回傳契約片段清單」的函式，或在呼叫時直接傳 `load(extra=[...])`。
+一個片段是 {"types": {...}, "enums": {...}, "capabilities": {...}}（平台已經檢查過）。"""
 import copy
 import importlib.util
 import os
@@ -9,6 +12,7 @@ GEN = ROOT / "build" / "gen"
 _SRC = ROOT / "contract" / "capabilities.toml"
 _base = None
 _cache = None
+_extras = None
 
 
 def ensure_generated():
@@ -32,15 +36,32 @@ def base():
     return _base
 
 
-def load():
-    """本體契約加上已通過檢查的外掛（plugins.discover）。第一次呼叫時合併、之後快取。"""
+def merge(base_contract, fragments):
+    """A copy of `base_contract` with the fragments merged in."""
+    merged = copy.deepcopy(base_contract)
+    for frag in fragments:
+        merged["types"].update(frag["types"])
+        merged["enums"].update(frag["enums"])
+        merged["capabilities"].update(frag["capabilities"])
+    return merged
+
+
+def set_extras(fn):
+    """Register the function that returns the extra contract fragments (the platform's plugins). It is called once per merge;
+    the merged result is cached until `reset()`."""
+    global _extras
+    _extras = fn
+    reset()
+
+
+def load(extra=None):
+    """The base contract plus extra fragments. `extra=[...]` merges exactly those (no cache). Without it the fragments of the
+    registered `set_extras` function are merged on the first call and the result is cached."""
     global _cache
+    if extra is not None:
+        return merge(base(), extra)
     if _cache is None:
-        import plugins
-        merged = copy.deepcopy(base())
-        for plugin in plugins.discover().loaded:
-            plugin.merge_into(merged)
-        _cache = merged
+        _cache = merge(base(), _extras() if _extras else [])
     return _cache
 
 
