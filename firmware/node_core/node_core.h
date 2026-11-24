@@ -100,6 +100,17 @@ typedef struct {
     int fast;                         /* 整頁時：1＝清殘影，板子可以用快速整頁（只有板子宣告 clean_fast 才會是 1）；板子沒有快速整頁就當一般整頁 */
 } node_present;
 
+/* 最近一次交給面板的刷新的紀錄（node_last_present）：量測「輸入→畫完→刷新開始→刷新結束」用 */
+typedef struct {
+    unsigned seq;                     /* 第幾次刷新（開機算起，每次交給面板加一） */
+    uint32_t t_draw;                  /* 平台 now_ms：app 的畫面（場景）剛畫進 framebuffer 的時間（本機 show 回來；沒有就等於 t_start） */
+    uint32_t t_start, t_end;          /* 平台 now_ms：呼叫 display_present 之前、之後（刷新是同步的：t_end 就是面板刷完） */
+    int partial;                      /* 1＝局部 */
+    int why;                          /* NODE_WHY_* */
+    int fast;                         /* 快速整頁 */
+    node_rect rect;
+} node_present_stat;
+
 /* ---- sys.clock.now 的結果（欄位語意同契約 sys.clock.now）；source 是字串常數："rtc"、"sntp"、"none" */
 typedef struct {
     int64_t epoch;                    /* UTC 的 Unix 秒 */
@@ -313,6 +324,12 @@ struct node {
     uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
     size_t fb_size;
     volatile unsigned partial_override;   /* node_set_partial_max：0＝用板子的 partial_max */
+    volatile unsigned quiet_after_ms;     /* node_set_quiet_clean：互動中延後洗殘影；0＝不延後 */
+    volatile uint32_t last_input_ms;      /* node_note_input：使用者最後一次輸入的 now_ms */
+    volatile int has_input;
+    int clean_owed;                       /* 有一次洗殘影因為互動而延後，還欠著（整頁刷新會清掉） */
+    node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
+    uint32_t draw_ms;                     /* 本機 show 剛把場景畫進 framebuffer 的時間（0＝這一輪沒有） */
     int fb_scratch_warned;            /* 存檔沒有暫存區的警告已經印過（每次開機一次） */
     size_t fb_spare;                  /* fb 後面多給的位元組數（node_init 的 fb_size 超過 width*height 的部分）：存檔／還原畫面時當打包用的暫存區 */
     node_result result;
@@ -435,6 +452,16 @@ int node_request_rescue(node *n);
  * 這只是 node_refresh_decide 輸入的 partial_max 的覆寫（沒有第二份決策）：板子宣告的 partial_budget_pct 也按比例跟著放大縮小（max 等於板子的 partial_max 時完全不變）。
  * 板子不支援局部刷新（partial_max＝0）時沒有作用；比板子的預設大也照給（使用者選的）。可以從任何 task 呼叫（只是一個整數）。 */
 void node_set_partial_max(node *n, unsigned max);
+
+/* 互動中不洗殘影（node_refresh.h 的 quiet_after_ms）：平台（系統層）把「使用者碰過畫面」告訴節點，節點決定刷新時就知道使用者還在操作。
+ * node_set_quiet_clean：使用者最後一次輸入之後要安靜 ms 毫秒才洗殘影；0＝不延後（預設，行為照舊）。node_note_input：現在有輸入（從任何 task 呼叫）。
+ * node_idle_clean_wait_ms：欠著一次洗的話還要等幾毫秒（0＝現在可以洗；-1＝沒欠）。node_idle_clean：欠著而且已經閒置夠久就整頁洗一次（快速整頁若板子宣告 clean_fast），回 1＝洗了。 */
+void node_set_quiet_clean(node *n, unsigned ms);
+void node_note_input(node *n);
+long node_idle_clean_wait_ms(node *n);
+int node_idle_clean(node *n);
+/* 最近一次交給面板的刷新（量測互動延遲用）：seq 每次加一；t_start／t_end 是平台的 now_ms（呼叫 display_present 前後）。 */
+void node_last_present(node *n, node_present_stat *out);
 
 /* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
 uint64_t node_id_for_name(const char *name);

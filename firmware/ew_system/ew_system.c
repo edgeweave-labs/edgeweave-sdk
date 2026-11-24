@@ -42,6 +42,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
         s->p.status(s->p.ctx, &st);
         s->wifi = st.wifi != 0;
     }
+    node_set_quiet_clean(n, EW_QUIET_CLEAN_MS);   /* 互動中不洗殘影：使用者最後一次輸入之後安靜 2 秒才整頁洗（node_refresh.h 的 quiet_after_ms） */
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
     return s;
@@ -100,6 +101,7 @@ void ew_system_post_key(ew_system *s, int pkey, int code)
     e.pkey = (int8_t)pkey;
     e.code = (uint8_t)code;
     e.t = s->p.now_ms(s->p.ctx);
+    node_note_input(s->node);                 /* 使用者正在操作：節點先不洗殘影 */
     if (pkey == EW_PKEY_LEFT && code == EW_KEY_CLICK) {
         /* HOME 永遠回得來：不等 ui task 空下來，現在就叫正在跑的那一輪停（app 看不到這顆鍵） */
         ew_lock(s);
@@ -122,6 +124,7 @@ void ew_system_post_touch(ew_system *s, int kind, int x, int y)
     e.x = (int16_t)x;
     e.y = (int16_t)y;
     e.t = s->p.now_ms(s->p.ctx);
+    node_note_input(s->node);
     push_ev(s, &e);
 }
 
@@ -365,6 +368,32 @@ static void deliver_key(ew_system *s, int role, int code)
     }
 }
 
+/* App 自訂的軟鍵：keyroute 判定這顆鍵被 app 自訂了（EW_KACT_SOFTKEY），把 click／long 當 sys.softkeys 的 press 送給前景 app */
+static void deliver_softkey(ew_system *s, int pkey, int code)
+{
+    unsigned i;
+    const ew_cap *cap = NULL;
+    uint8_t buf[48];
+    ncbor_w w;
+
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "sys.softkeys") == 0) {
+            cap = &s->lcaps[i];
+        }
+    }
+    if (cap == NULL || s->fg_kind != EW_FG_APP) {
+        return;
+    }
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "key");
+    ncbor_w_int(&w, ew_softkeys_number(pkey));
+    ncbor_w_text(&w, "code");
+    ncbor_w_text(&w, k_btn_name[code]);
+    ew_apphost_deliver_data(s, cap, "press", buf, w.len);
+    ew_fg_after_turn(s);
+}
+
 static void apply(ew_system *s, const ew_kact *a)
 {
     switch (a->act) {
@@ -373,13 +402,13 @@ static void apply(ew_system *s, const ew_kact *a)
             --s->home_skip;
         } else {
             ++s->home_taken;
+            s->home_panel = 0;               /* 左鍵：永遠回到首頁那一片 */
             ew_fg_go_home(s, NULL);
         }
         break;
     case EW_KACT_NOTIFY:
-        if (ew_fg_find("notify") != NULL) {
-            ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：通知中心 */
-        }
+        s->home_panel = 1;                                      /* 左鍵長按：首頁的通知那一片（首頁開起來時只用一次） */
+        ew_fg_go_home(s, NULL);
         break;
     case EW_KACT_ASSISTANT:
         if (ew_fg_find("assistant") != NULL) {
@@ -390,6 +419,9 @@ static void apply(ew_system *s, const ew_kact *a)
         break;
     case EW_KACT_APP:
         deliver_key(s, a->role, a->code);
+        break;
+    case EW_KACT_SOFTKEY:
+        deliver_softkey(s, a->pkey, a->code);
         break;
     default:
         break;
@@ -436,6 +468,54 @@ static void deliver_touch(ew_system *s, const ew_ev *e)
     }
 }
 
+/* 前景 app 訂閱了 input.touch 的 swipe：系統判斷滑動（ew_pivot.c），判成了就送 swipe 資料點，這一次接觸的其餘部分不再送給它。回 1＝這個觸控事件到此為止。 */
+static int swipe_filter(ew_system *s, const ew_ev *e)
+{
+    unsigned i;
+    int dir;
+    const ew_cap *cap = NULL;
+
+    if (s->fg_kind != EW_FG_APP || !ew_apphost_subscribed_data(s, "input.touch", "swipe")) {
+        s->pivot_swallow = 0;
+        return 0;
+    }
+    if (s->pivot_swallow && e->kind != 2) {          /* 已經判成滑動的那一次接觸：吃到放開為止 */
+        if (e->kind == 1 || e->kind == 4) {
+            s->pivot_swallow = 0;
+        }
+        return 1;
+    }
+    s->pivot_swallow = 0;
+    dir = ew_pivot_feed(&s->pivot, e->kind, e->x, e->y);
+    if (dir == EW_PIVOT_NONE) {
+        return 0;
+    }
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "input.touch") == 0) {
+            cap = &s->lcaps[i];
+        }
+    }
+    if (cap == NULL) {
+        return 0;
+    }
+    s->pivot_swallow = e->kind != 4;                 /* 放開時才判成的（一次大跳躍）：已經沒有後續 */
+    {
+        uint8_t buf[48];
+        ncbor_w w;
+        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_map(&w, 3);
+        ncbor_w_text(&w, "dir");
+        ncbor_w_text(&w, ew_pivot_name(dir));
+        ncbor_w_text(&w, "x");
+        ncbor_w_int(&w, e->x);
+        ncbor_w_text(&w, "y");
+        ncbor_w_int(&w, e->y);
+        ew_apphost_deliver_data(s, cap, "swipe", buf, w.len);
+        ew_fg_after_turn(s);
+    }
+    return 1;
+}
+
 static void handle_event(ew_system *s, const ew_ev *e)
 {
     ew_kact acts[4];
@@ -479,7 +559,8 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 s->vold_t = 0;
             }
         }
-        n = ew_keyroute_key(&s->kr, e->pkey, e->code, e->t, acts, 4);
+        ew_keyroute_set_soft(&s->kr, ew_softkeys_mask(s));
+        n = ew_keyroute_key(&s->kr, e->pkey, e->code, acts, 4);
         for (i = 0; i < n; ++i) {
             apply(s, &acts[i]);
         }
@@ -508,6 +589,9 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 break;
             }
         }
+        if (swipe_filter(s, e)) {
+            break;
+        }
         deliver_touch(s, e);
         break;
     case EW_EV_DATA: {
@@ -526,6 +610,72 @@ static void handle_event(ew_system *s, const ew_ev *e)
         break;
     default:
         break;
+    }
+}
+
+/* 互動延遲：一次輸入（輕點、放開、按鍵點擊或長按、滑動）造成面板刷新，就寫一行 log：輸入的時間、畫完的時間、刷新開始與結束的時間（平台的毫秒），
+ * 並累計次數；每 EW_LAT_SUMMARY_EVERY 次互動寫一行摘要（次數、局部與整頁、使用中的整頁、平均與最長的總延遲）。 */
+#define EW_LAT_SUMMARY_EVERY 20u
+
+static int is_interaction(const ew_ev *e)
+{
+    if (e->type == EW_EV_KEY) {
+        return e->code == EW_KEY_CLICK || e->code == EW_KEY_LONG;
+    }
+    return e->type == EW_EV_TOUCH;       /* 輕點、放開、滑動（move 判成滑動）都是；沒有造成刷新的不會被數 */
+}
+
+static int page_needs_full(int why)
+{
+    return why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL;
+}
+
+static void lat_summary(ew_system *s)
+{
+    const ew_lat *l = &s->lat;
+    ew_logf(s, "lat summary inputs=%u painted=%u partial=%u full=%u full_in_use=%u avg_ms=%lu max_ms=%u", l->inputs, l->painted, l->partial, l->full,
+            l->full_in_use, l->painted > 0 ? l->total_sum / l->painted : 0ul, l->total_max);
+    s->lat.last_summary = l->inputs;
+}
+
+static void handle_event_measured(ew_system *s, const ew_ev *e)
+{
+    node_present_stat before, after;
+    const int measured = is_interaction(e) && !s->standby;
+
+    if (!measured) {
+        handle_event(s, e);
+        return;
+    }
+    node_last_present(s->node, &before);
+    handle_event(s, e);
+    node_last_present(s->node, &after);
+    if (after.seq == before.seq) {
+        return;                          /* 這個輸入沒有造成面板刷新（點在空白處、吃掉的觸控、move 還沒到門檻） */
+    }
+    {
+        const uint32_t total = after.t_end - e->t;
+        const char *kind = e->type == EW_EV_KEY ? "key" : (e->kind == 1 ? "tap" : (e->kind == 4 ? "up" : "swipe"));
+        ++s->lat.inputs;
+        ++s->lat.painted;
+        if (after.partial) {
+            ++s->lat.partial;
+        } else {
+            ++s->lat.full;
+            if ((uint32_t)(after.t_start - e->t) < EW_QUIET_CLEAN_MS && !page_needs_full(after.why)) {
+                ++s->lat.full_in_use;
+            }
+        }
+        s->lat.total_sum += total;
+        if (total > s->lat.total_max) {
+            s->lat.total_max = total;
+        }
+        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s", kind, (unsigned)e->t, (unsigned)after.t_draw,
+                (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)total, after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
+                node_refresh_why_name(after.why));
+        if (s->lat.inputs - s->lat.last_summary >= EW_LAT_SUMMARY_EVERY) {
+            lat_summary(s);
+        }
     }
 }
 
@@ -550,16 +700,14 @@ void ew_system_launch(ew_system *s, const char *id)
 void ew_system_step(ew_system *s)
 {
     uint32_t now = s->p.now_ms(s->p.ctx);
-    ew_kact acts[4];
     ew_ev e;
-    int n, i, guard;
+    int guard;
 
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
-        handle_event(s, &e);
+        handle_event_measured(s, &e);
     }
-    n = ew_keyroute_tick(&s->kr, now, acts, 4);
-    for (i = 0; i < n; ++i) {
-        apply(s, &acts[i]);
+    if (!s->standby && node_idle_clean_wait_ms(s->node) == 0L) {
+        (void)node_idle_clean(s->node);       /* 互動中延後的洗殘影：使用者閒置夠久了才整頁洗一次（待機頁本來就是整頁，不用另外洗） */
     }
     if (s->vold_t != 0 && !s->rescue_done && (uint32_t)(now - s->vold_t) >= EW_RESCUE_HOLD_MS) {
         trigger_rescue(s);
@@ -604,7 +752,9 @@ int ew_system_wait_ms(ew_system *s)
     if (s->rt != NULL) {
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
-    w = min_wait(w, ew_keyroute_wait_ms(&s->kr, now));
+    if (!s->standby) {
+        w = min_wait(w, (int)node_idle_clean_wait_ms(s->node));
+    }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
     if (s->vold_t != 0 && !s->rescue_done) {
         const int32_t d = (int32_t)(s->vold_t + EW_RESCUE_HOLD_MS - now);
@@ -634,6 +784,12 @@ void ew_system_info_get(const ew_system *s, ew_system_info *out)
     out->hub = s->hub;
     out->standby = s->standby;
     out->widget_passes = s->passes;
+    out->lat_inputs = s->lat.painted;
+    out->lat_partial = s->lat.partial;
+    out->lat_full = s->lat.full;
+    out->lat_full_in_use = s->lat.full_in_use;
+    out->lat_avg_ms = s->lat.painted > 0 ? (unsigned)(s->lat.total_sum / s->lat.painted) : 0u;
+    out->lat_max_ms = s->lat.total_max;
     {
         unsigned i, u = 0;
         for (i = 0; i < s->nnotices; ++i) {

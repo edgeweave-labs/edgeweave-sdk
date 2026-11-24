@@ -82,6 +82,11 @@
 #     app.toml 另有選用的 [widget] sizes = ["small", "wide"]（宣告這個 app 會發哪幾種大小），沒寫的 app 照舊。
 # 連線狀態事件（2026-11-24）：sys.status 新增資料點 changed 與型別 StatusChange（Wi-Fi 或 Hub 連線翻轉時發給前景 app，首頁、關於本機不用等每分鐘的輪詢）：
 #   新增資料點與型別，沒訂閱它的 app 照舊，所以 contract_version 不變。
+# 首頁三片面板與 App 自訂軟鍵（2026-11-24，Metalio 首頁改版）：
+#   - input.touch 新增資料點 swipe 與型別 SwipeEvent（一次接觸滑動至少 100 px、主軸壓過另一軸 2 倍，系統層判斷後發給前景 app；只有訂閱了 swipe 的 app 才會被判斷，
+#     其他 app 的觸控照舊）。新增資料點與型別，沒訂閱它的 app 與沒有宣告它的節點照舊，所以 contract_version 不變。
+#   - 新增 sys.softkeys（裝置本機提供：app 自己定義中鍵與右鍵的功能，系統在螢幕最下方、對著那顆實體鍵的位置畫標籤）與型別 SoftKeyLabels、SoftKeyEvent：
+#     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
 # 設定（2026-11-24，Metalio 第二波 T9）：
 #   - 新增 sys.settings（裝置本機提供：系統設定的讀寫、App 設定的讀寫與恢復預設、放在首頁與否）與型別 SettingItem、PermEntry：新的能力種類與型別，
 #     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
@@ -274,6 +279,9 @@ permission = "read"
   [capability."input.touch".data.event]
   type = "TouchEvent"
 
+  [capability."input.touch".data.swipe]
+  type = "SwipeEvent"            # 一次滑動：位移至少 100 px 且主軸壓過另一軸 2 倍；跨過門檻的那一刻就發（不等放開），那次接觸之後的 move／up 不再送給 app；app 用 touch:on("swipe", fn) 訂閱
+
   [capability."input.touch".methods.calibration_get]
   summary = """讀回觸控軸的轉換：晶片回報的原始座標（raw_x、raw_y）怎麼變成螢幕座標（x 0..width-1、y 0..height-1）。\
 swap＝false：螢幕 x 取 raw_x、y 取 raw_y；true：x 取 raw_y、y 取 raw_x（先交換）。再各自夾進螢幕範圍；flip_x／flip_y＝true 時該軸左右（上下）鏡射（x→width-1-x、y→height-1-y）。\
@@ -423,6 +431,19 @@ awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分
 asleep_ms = "int"          # 自開機起累計、睡著（light sleep）的毫秒
 ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（T0）
 syncs     = "int"          # 自開機起累計的同步次數（T1）
+
+[types.SwipeEvent]
+dir = "text"             # left／right／up／down：手指移動的方向（往左滑＝left）
+x   = "int"              # 觸發那一刻手指的位置
+y   = "int"
+
+[types.SoftKeyLabels]
+k2 = "text?"             # 中鍵（2）的標籤；沒給＝這顆鍵還是全域的上一頁
+k3 = "text?"             # 右鍵（3）的標籤；沒給＝這顆鍵還是全域的下一頁
+
+[types.SoftKeyEvent]
+key  = "int"             # 2＝中鍵、3＝右鍵
+code = "text"            # click 或 long
 
 [types.StatusChange]
 wifi = "bool"            # Wi-Fi 已拿到 IP
@@ -669,6 +690,26 @@ permission = "read"
 
   [capability."sys.status".data.changed]
   type = "StatusChange"          # Wi-Fi 或 Hub 連線翻轉的那一刻（只在旗標真的變了才發；前景 app 用 status:on("changed", fn) 訂閱，不用等計時器輪詢）
+
+# ---------------------------------------------------------------- App 自訂軟鍵（裝置本機的系統層）
+
+[capability."sys.softkeys"]
+summary = """App 自己定義中鍵（2）與右鍵（3）的功能。蓋板的兩顆灰色膠囊鍵預設只有全域的「上一頁」「下一頁」；App 設了標籤之後，系統在螢幕最下方一條窄帶、正對著那顆實體鍵的位置畫出標籤
+（中鍵在 x≈240、右鍵在 x≈400），按下去不再是上一頁／下一頁，而是送 press 事件給 App。窄帶由系統保留，只在有標籤時才占位：set 的回覆告訴 App 可以用的高度（usable_h），App 的內容不要畫進窄帶
+（系統會先擦白那一條再畫標籤，所以畫進去的東西不會看到）。標籤在 App 結束、換前景時自動清掉。沒設標籤的鍵照舊是全域的上一頁／下一頁。"""
+permission = "control"
+  [capability."sys.softkeys".methods.set]
+  summary = "設定標籤（取代之前的全部）：labels 的 k2、k3 各是一顆鍵的文字（最多 6 個中文字，超過會截掉）；沒給的那顆鍵還是全域功能。回覆的 usable_h 是現在內容可以用的高度（有任何標籤時比螢幕矮一條窄帶）。要先設標籤再畫（要重畫一次才看得到窄帶）。"
+  args   = { labels = "SoftKeyLabels" }
+  result = { ok = "bool", error = "text?", usable_h = "int" }
+
+  [capability."sys.softkeys".methods.clear]
+  summary = "拿掉全部標籤（兩顆鍵都回到全域的上一頁／下一頁）。usable_h 回到整個螢幕的高度。"
+  args   = {}
+  result = { ok = "bool", usable_h = "int" }
+
+  [capability."sys.softkeys".data.press]
+  type = "SoftKeyEvent"          # 有標籤的那顆鍵被按了（click 或長按）；沒有標籤的鍵不會發，照舊是上一頁／下一頁
 
 # ---------------------------------------------------------------- 小工具首頁與通知（裝置本機的系統層）
 

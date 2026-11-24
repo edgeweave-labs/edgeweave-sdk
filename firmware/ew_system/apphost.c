@@ -20,6 +20,7 @@ static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
 static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post"};
 static const char *const M_NOW[] = {"now"};
+static const char *const M_SOFTKEYS[] = {"set", "clear"};
 static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
@@ -144,6 +145,7 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
     add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 4);
     add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 9);
+    add_cap(s, "softkeys", "sys.softkeys", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SOFTKEYS, EW_ROLE_NONE, M_SOFTKEYS, 2);
 }
 
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id)
@@ -309,6 +311,16 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         spare = t;
         s->open_arg[0] = '\0';
     }
+    if (s->home_panel != 0 && strcmp(def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {   /* 首頁要停在通知那一片（只用一次） */
+        uint8_t *t;
+        if (ew_cbor_map_set_text(cur, slen, "panel", "notify", spare, 4096, &slen) != 0) {
+            return 0;
+        }
+        t = cur;
+        cur = spare;
+        spare = t;
+        s->home_panel = 0;
+    }
     sbytes = cur;
     if (s->launch_pass) {                    /* 首頁之前的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
         size_t plen = 0;
@@ -372,6 +384,9 @@ void ew_apphost_reset_app(ew_system *s)
     s->nhandles = 0;
     s->fail[0] = '\0';
     s->lastshow_len = 0;
+    ew_softkeys_clear(s);                   /* 軟鍵的標籤跟著 app：換前景就沒了（新 app 自己再設） */
+    ew_pivot_init(&s->pivot);
+    s->pivot_swallow = 0;
 }
 
 static void set_fail(ew_system *s, const char *msg, size_t len)
@@ -594,6 +609,13 @@ static int do_call(ew_system *s, ew_pending *c)
             reply_error(s, c->id, "bad_args: cannot encode the arguments");
             return 0;
         }
+        if (strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0 && ew_softkeys_active(s)) {
+            const size_t clen = ew_softkeys_compose(s, s->argbuf, alen, s->msgbuf, EW_MSG_MAX);   /* App 設了軟鍵標籤：窄帶附加在場景最後面（疊在最上面） */
+            if (clen > 0 && clen <= EW_ARG_MAX) {
+                memcpy(s->argbuf, s->msgbuf, clen);
+                alen = clen;
+            }
+        }
         if (node_local_call(s->node, cap->id, c->method, s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
             reply_error(s, c->id, "local_call_failed");
             return 0;
@@ -621,6 +643,9 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_NOTIFY:
         rlen = ew_prov_notify(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_SOFTKEYS:
+        rlen = ew_prov_softkeys(s, c->method, c->args, c->args_len);
         break;
     case EW_PROV_SETTINGS:
         if (!method_allowed(cap, c->method)) {
@@ -765,6 +790,17 @@ int ew_apphost_subscribed(const ew_system *s, const char *kind)
     unsigned i;
     for (i = 0; i < s->nsubs; ++i) {
         if (strcmp(s->handles[s->subs[i].handle - 1].cap->kind, kind) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name)
+{
+    unsigned i;
+    for (i = 0; i < s->nsubs; ++i) {
+        if (strcmp(s->handles[s->subs[i].handle - 1].cap->kind, kind) == 0 && strcmp(s->subs[i].name, name) == 0) {
             return 1;
         }
     }

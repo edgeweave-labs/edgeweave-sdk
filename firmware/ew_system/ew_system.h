@@ -60,33 +60,30 @@ enum {
     EW_KACT_HOME,     /* 回首頁（系統攔截） */
     EW_KACT_NOTIFY,   /* 左鍵長按：通知中心 */
     EW_KACT_ASSISTANT,/* 側上鍵：打開個人助理 app（id 是 assistant）；沒裝就只記一行 log，不換前景、不刷畫面 */
-    EW_KACT_APP       /* 把 role 的 code 事件送給前景 app */
+    EW_KACT_APP,      /* 把 role 的 code 事件送給前景 app（全域的上一頁／下一頁、音量鍵） */
+    EW_KACT_SOFTKEY   /* app 自訂了這顆鍵（sys.softkeys）：click／long 當 press 送給前景 app，不是上一頁／下一頁 */
 };
 typedef struct {
     int act;
     int role;
     int code;
+    int pkey;                 /* 是哪一顆實體鍵（EW_PKEY_*）：App 自訂的軟鍵（softkeys）要知道是中鍵還是右鍵 */
 } ew_kact;
 
-#define EW_REPEAT_MS 1000u   /* 右鍵長按後自動重複 click 的間隔 */
-
+/* 只有全域的上一頁／下一頁：長按沒有系統層的額外功能（不再有「跳到第一頁」與「連續翻頁」），細節操作由 app 自己定義（softkeys） */
 typedef struct {
     ew_keymap map;
     uint8_t held[EW_PKEY_COUNT];
-    uint8_t repeating;        /* 右鍵已經長按，正在自動重複 */
-    int repeat_key;
-    uint32_t repeat_at;
+    unsigned soft;            /* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：由系統層在每次路由前設（ew_keyroute_set_soft） */
 } ew_keyroute;
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
-/* 換對照表（設定改了）：按著的鍵與連續翻頁的狀態保留；左鍵還是永遠屬於系統。 */
+/* 換對照表（設定改了）：按著的鍵的狀態保留；左鍵還是永遠屬於系統。 */
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
+/* 哪些實體鍵現在被前景 app 自訂了（App 設了標籤、也訂閱了 press）：路由只有這一條，鍵不是全域功能就是 app 的軟鍵。 */
+void ew_keyroute_set_soft(ew_keyroute *kr, unsigned mask);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
-int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, uint32_t now_ms, ew_kact out[], int max);
-/* 時間到了：右鍵長按的連續翻頁（每 EW_REPEAT_MS 一個 click，直到放開）。 */
-int ew_keyroute_tick(ew_keyroute *kr, uint32_t now_ms, ew_kact out[], int max);
-/* 距離下一次 tick 有事做還要幾毫秒；沒有回 -1。 */
-int ew_keyroute_wait_ms(const ew_keyroute *kr, uint32_t now_ms);
+int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max);
 
 /* ---------------------------------------------------------------- Hub 來源（骨架；M3 接上 Hub 綁定） */
 
@@ -145,6 +142,7 @@ typedef struct {
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u
+#define EW_QUIET_CLEAN_MS 2000u      /* 互動中不洗殘影：使用者最後一次輸入之後安靜這麼久才整頁洗（也是「輸入後多久內不該有整頁」的判斷） */
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
 #define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
@@ -204,7 +202,7 @@ void ew_system_notify_post(ew_system *s, const char *kind, const char *title, co
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
 void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
-/* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、右鍵連續翻頁、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
+/* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、欠著的洗殘影到期（互動中延後的）、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
 int ew_system_wait_ms(ew_system *s);
 
 /* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
@@ -239,6 +237,10 @@ typedef struct {
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
     unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
+    unsigned lat_inputs;          /* 互動延遲的量測：造成面板刷新的互動次數（log 的 lat 行與 lat summary 行） */
+    unsigned lat_partial, lat_full;   /* 其中局部與整頁的次數 */
+    unsigned lat_full_in_use;     /* 整頁而且離輸入不到 2 秒、又不是頁面自己需要的整頁：這個數字該是 0 */
+    unsigned lat_avg_ms, lat_max_ms;   /* 輸入到刷新結束的毫秒（平均、最長） */
 } ew_system_info;
 void ew_system_info_get(const ew_system *s, ew_system_info *out);
 /* 目前前景 app 的 runtime 統計（沒有前景 app 時全 0）。 */
