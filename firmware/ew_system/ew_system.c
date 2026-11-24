@@ -409,12 +409,13 @@ static void apply(ew_system *s, const ew_kact *a)
             --s->home_skip;
         } else {
             ++s->home_taken;
+            s->home_panel = 0;               /* 左鍵：永遠回到首頁那一片 */
             ew_fg_go_home(s, NULL);
         }
         break;
     case EW_KACT_NOTIFY:
-        if (ew_fg_find("notify") != NULL) {
-            ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：通知中心 */
+        if (ew_fg_resolve("notify", NULL) != NULL) {
+            ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：首頁的通知那一片 */
         }
         break;
     case EW_KACT_ASSISTANT:
@@ -472,6 +473,54 @@ static void deliver_touch(ew_system *s, const ew_ev *e)
         }
         ew_unlock(s);
     }
+}
+
+/* 前景 app 訂閱了 input.touch 的 swipe：系統判斷滑動（ew_pivot.c），判成了就送 swipe 資料點，這一次接觸的其餘部分不再送給它。回 1＝這個觸控事件到此為止。 */
+static int swipe_filter(ew_system *s, const ew_ev *e)
+{
+    unsigned i;
+    int dir;
+    const ew_cap *cap = NULL;
+
+    if (s->fg_kind != EW_FG_APP || !ew_apphost_subscribed_data(s, "input.touch", "swipe")) {
+        s->pivot_swallow = 0;
+        return 0;
+    }
+    if (s->pivot_swallow && e->kind != 2) {          /* 已經判成滑動的那一次接觸：吃到放開為止 */
+        if (e->kind == 1 || e->kind == 4) {
+            s->pivot_swallow = 0;
+        }
+        return 1;
+    }
+    s->pivot_swallow = 0;
+    dir = ew_pivot_feed(&s->pivot, e->kind, e->x, e->y);
+    if (dir == EW_PIVOT_NONE) {
+        return 0;
+    }
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "input.touch") == 0) {
+            cap = &s->lcaps[i];
+        }
+    }
+    if (cap == NULL) {
+        return 0;
+    }
+    s->pivot_swallow = e->kind != 4;                 /* 放開時才判成的（一次大跳躍）：已經沒有後續 */
+    {
+        uint8_t buf[48];
+        ncbor_w w;
+        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_map(&w, 3);
+        ncbor_w_text(&w, "dir");
+        ncbor_w_text(&w, ew_pivot_name(dir));
+        ncbor_w_text(&w, "x");
+        ncbor_w_int(&w, e->x);
+        ncbor_w_text(&w, "y");
+        ncbor_w_int(&w, e->y);
+        ew_apphost_deliver_data(s, cap, "swipe", buf, w.len);
+        ew_fg_after_turn(s);
+    }
+    return 1;
 }
 
 static void handle_event(ew_system *s, const ew_ev *e)
@@ -545,6 +594,9 @@ static void handle_event(ew_system *s, const ew_ev *e)
             if (e->kind == 1) {
                 break;
             }
+        }
+        if (swipe_filter(s, e)) {
+            break;
         }
         deliver_touch(s, e);
         break;

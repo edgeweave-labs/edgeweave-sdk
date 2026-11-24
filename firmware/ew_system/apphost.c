@@ -311,6 +311,16 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         spare = t;
         s->open_arg[0] = '\0';
     }
+    if (s->home_panel != 0 && strcmp(def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {   /* 首頁要停在通知或 App 那一片（只用一次） */
+        uint8_t *t;
+        if (ew_cbor_map_set_text(cur, slen, "panel", s->home_panel == 1 ? "notify" : "apps", spare, 4096, &slen) != 0) {
+            return 0;
+        }
+        t = cur;
+        cur = spare;
+        spare = t;
+        s->home_panel = 0;
+    }
     sbytes = cur;
     if (s->launch_pass) {                    /* 首頁之前的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
         size_t plen = 0;
@@ -375,6 +385,8 @@ void ew_apphost_reset_app(ew_system *s)
     s->fail[0] = '\0';
     s->lastshow_len = 0;
     ew_softkeys_clear(s);                   /* 軟鍵的標籤跟著 app：換前景就沒了（新 app 自己再設） */
+    ew_pivot_init(&s->pivot);
+    s->pivot_swallow = 0;
 }
 
 static void set_fail(ew_system *s, const char *msg, size_t len)

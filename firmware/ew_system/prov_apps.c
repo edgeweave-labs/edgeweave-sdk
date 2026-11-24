@@ -82,7 +82,7 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         if (!(idl == 7 && memcmp(id, "~remote", 7) == 0)) {
             char tmp[40];
             snprintf(tmp, sizeof(tmp), "%.*s", (int)idl, id);
-            if (ew_fg_find(tmp) == NULL) {
+            if (ew_fg_resolve(tmp, NULL) == NULL) {
                 snprintf(err, sizeof(err), "找不到這個 app：%.30s", tmp);
                 return ew_result_error(s, err);
             }

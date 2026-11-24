@@ -82,6 +82,9 @@
 #     app.toml 另有選用的 [widget] sizes = ["small", "wide"]（宣告這個 app 會發哪幾種大小），沒寫的 app 照舊。
 # 連線狀態事件（2026-11-24）：sys.status 新增資料點 changed 與型別 StatusChange（Wi-Fi 或 Hub 連線翻轉時發給前景 app，首頁、關於本機不用等每分鐘的輪詢）：
 #   新增資料點與型別，沒訂閱它的 app 照舊，所以 contract_version 不變。
+# 首頁三片面板與 App 自訂軟鍵（2026-11-24，Metalio 首頁改版）：
+#   - input.touch 新增資料點 swipe 與型別 SwipeEvent（一次接觸滑動至少 100 px、主軸壓過另一軸 2 倍，系統層判斷後發給前景 app；只有訂閱了 swipe 的 app 才會被判斷，
+#     其他 app 的觸控照舊）。新增資料點與型別，沒訂閱它的 app 與沒有宣告它的節點照舊，所以 contract_version 不變。
 #   - 新增 sys.softkeys（裝置本機提供：app 自己定義中鍵與右鍵的功能，系統在螢幕最下方、對著那顆實體鍵的位置畫標籤）與型別 SoftKeyLabels、SoftKeyEvent：
 #     新的能力種類與型別，沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
 # 設定（2026-11-24，Metalio 第二波 T9）：
@@ -276,6 +279,9 @@ permission = "read"
   [capability."input.touch".data.event]
   type = "TouchEvent"
 
+  [capability."input.touch".data.swipe]
+  type = "SwipeEvent"            # 一次滑動：位移至少 100 px 且主軸壓過另一軸 2 倍；跨過門檻的那一刻就發（不等放開），那次接觸之後的 move／up 不再送給 app；app 用 touch:on("swipe", fn) 訂閱
+
   [capability."input.touch".methods.calibration_get]
   summary = """讀回觸控軸的轉換：晶片回報的原始座標（raw_x、raw_y）怎麼變成螢幕座標（x 0..width-1、y 0..height-1）。\
 swap＝false：螢幕 x 取 raw_x、y 取 raw_y；true：x 取 raw_y、y 取 raw_x（先交換）。再各自夾進螢幕範圍；flip_x／flip_y＝true 時該軸左右（上下）鏡射（x→width-1-x、y→height-1-y）。\
@@ -425,6 +431,11 @@ awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分
 asleep_ms = "int"          # 自開機起累計、睡著（light sleep）的毫秒
 ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（T0）
 syncs     = "int"          # 自開機起累計的同步次數（T1）
+
+[types.SwipeEvent]
+dir = "text"             # left／right／up／down：手指移動的方向（往左滑＝left）
+x   = "int"              # 觸發那一刻手指的位置
+y   = "int"
 
 [types.SoftKeyLabels]
 k2 = "text?"             # 中鍵（2）的標籤；沒給＝這顆鍵還是全域的上一頁

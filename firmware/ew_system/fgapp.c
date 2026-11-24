@@ -20,6 +20,22 @@ const ew_app_def *ew_fg_find(const char *id)
     return NULL;
 }
 
+/* 找 app，認得舊的首頁入口：applist（全部 App）與 notify（通知中心）已經併進首頁的三片面板，這兩個 id 只是首頁的別名
+ * （panel：要停在哪一片：1 通知、2 App；不是別名就 -1）。舊的 apps:launch("applist")、左鍵長按都還能用，但沒有第二份畫面。 */
+const ew_app_def *ew_fg_resolve(const char *id, int *panel)
+{
+    if (panel != NULL) {
+        *panel = -1;
+    }
+    if (strcmp(id, "applist") == 0 || strcmp(id, "notify") == 0) {
+        if (panel != NULL) {
+            *panel = id[0] == 'a' ? 2 : 1;
+        }
+        return ew_fg_find("home");
+    }
+    return ew_fg_find(id);
+}
+
 /* ---- rt_platform（核心要的東西，全由系統層轉給平台） */
 
 static double rt_now(void *ctx)
@@ -179,6 +195,12 @@ void ew_fg_go_home(ew_system *s, const char *notice)
 
 void ew_fg_launch(ew_system *s, const char *id, const char *notice)
 {
+    int panel = -1;
+
+    if (ew_fg_resolve(id, &panel) != NULL && panel > 0) {
+        s->home_panel = panel;                  /* 舊的別名：開首頁，停在它說的那一片 */
+        id = home_id(s);
+    }
     if (strcmp(id, home_id(s)) == 0 && strcmp(id, "~remote") != 0) {
         ew_fg_go_home(s, notice);               /* 回首頁一律經 go_home：首頁之前的快照更新 */
         return;

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ew_pivot.h"
 #include "ew_swipe.h"
 #include "ew_system.h"
 #include "node_cbor.h"
@@ -194,7 +195,10 @@ struct ew_system {
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
     int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
+    ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
+    int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
+    int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
     ew_lat lat;                          /* 互動延遲的量測（ew_system.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
@@ -286,6 +290,7 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
 /* fgapp.c */
 const ew_app_def *ew_fg_find(const char *id);
 void ew_fg_launch(ew_system *s, const char *id, const char *notice);
+const ew_app_def *ew_fg_resolve(const char *id, int *panel);   /* 找 app；舊的首頁入口 applist、notify 是首頁的別名（panel＝要停在哪一片：0 通知、2 App；其餘 -1） */
 void ew_fg_go_home(ew_system *s, const char *notice);
 void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
