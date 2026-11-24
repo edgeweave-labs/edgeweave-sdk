@@ -2,5 +2,5 @@
 idf_component_register(
     SRCS "fbstore.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES esp_partition esp_rom esp_timer freertos
+    PRIV_REQUIRES esp_partition esp_rom esp_timer freertos log
 )

@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
@@ -179,6 +180,7 @@ int fbstore_put(const void *buf, size_t len)
     }
     LAST.write_us += (uint32_t)((uint64_t)esp_timer_get_time() - t0);
     LAST.sectors = sectors;
+    ESP_LOGI("fbstore", "put %u bytes: %u sectors, erase %u ms, write %u ms", (unsigned)len, sectors, (unsigned)(LAST.erase_us / 1000u), (unsigned)(LAST.write_us / 1000u));
     K.newest = (int)K.next_free;         /* the new picture is the newest; a failed put above leaves this untouched: the previous picture is still the newest one */
     K.head = h;
     K.next_free = (K.next_free + 1u) % SLOTS;

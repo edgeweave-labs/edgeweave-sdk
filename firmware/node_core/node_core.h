@@ -360,6 +360,7 @@ typedef struct {
 #ifndef NODE_RPC_MAX
 #define NODE_RPC_MAX 16384              /* 一則請求（例如 display.scene.show）最大的位元組數：收訊緩衝；大螢幕的整張圖要放得下 */
 #endif
+#define NODE_STATE_LEN 12u               /* the state blob (store "state") */
 #define NODE_MY_MAX_RX 1024u
 #define NODE_TONE_HZ_MIN 20
 #define NODE_TONE_HZ_MAX 20000
@@ -382,8 +383,19 @@ struct node {
     int ghost_ok;
     node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
     uint32_t draw_ms;                     /* 本機 show 剛把場景畫進 framebuffer 的時間（0＝這一輪沒有） */
-    int fb_scratch_warned;            /* 存檔沒有暫存區的警告已經印過（每次開機一次） */
-    size_t fb_spare;                  /* fb 後面多給的位元組數（node_init 的 fb_size 超過 width*height 的部分）：存檔／還原畫面時當打包用的暫存區 */
+    int fb_scratch_warned;            /* the warning "no room for the baseline" was printed (once per boot) */
+    size_t fb_spare;                  /* the bytes given behind the framebuffer (what node_init got beyond width*height): the room of base and stage */
+    /* The panel picture in RAM and its persistence (node_core.c, "The picture of the panel in RAM, and its persistence") */
+    uint8_t *base;                    /* the last presented frame, packed: the baseline of the next diff; NULL = no room, no baseline */
+    uint8_t *stage;                   /* the picture + ledger as the store holds it: filled by the flush (under the lock), written without it; fb_restore reads the store into it */
+    int base_valid;                   /* base is the picture on the panel (restored from the store, or committed by a present) */
+    int persist_dirty;                /* the store is behind base or the ledger: a flush is due */
+    int persist_busy;                 /* a flush is writing stage */
+    int store_stale;                  /* the marker "fbmark" is set on flash: the store is not (or may not be) the panel */
+    int boot_unsure;                  /* the marker was found at boot: the next present is a full refresh (n->panel_unsure keeps it until one succeeded) */
+    unsigned persist_gen;             /* presents committed since boot: a flush that raced a present must not clear the marker */
+    uint8_t state_saved[NODE_STATE_LEN];   /* the bytes of the state blob that are on flash: state_save writes only when they would differ */
+    int state_saved_ok;
     node_result result;
 
     /* 連線 */
@@ -467,13 +479,22 @@ struct node {
     node_logline log_lines[NODE_LOG_TAIL_MAX];
 };
 
-/* 這塊板子的 framebuffer 要給多少位元組：width*height（每像素 1 byte），加上存檔／還原畫面時打包用的暫存區（依調色盤大小壓成 1／2／4／8 bpp）。
- * 打包後放得進 NODE_RPC_MAX 的小螢幕不需要暫存區，所以回的就是 width*height；大螢幕（800×480 的 192,000 bytes）放不進，要多給這一段，
- * 否則睡前的存檔會被略過、醒來的畫面是空白（平台通常把大的 framebuffer 放 PSRAM）。 */
+/* How many bytes the framebuffer of this board needs: width*height (one byte per pixel), plus the room of the panel picture in RAM: the packed frame the next present is compared with (1, 2, 4 or
+ * 8 bits per pixel by the size of the palette) and the staging copy a flush writes to the store (the same frame and the ghost ledger). Without the extra bytes there is no baseline (every present
+ * is a full refresh) and the picture does not survive a sleep. A platform normally puts this block in PSRAM. */
 size_t node_fb_needed(const node_board *board);
 
 /* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。 */
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
+
+/* Persistence of the panel picture. A present only updates the picture in RAM (the baseline); the store "fb" is written by a flush, never on the path that waits for the panel.
+ *   node_persist_pending: 1 = the store is behind (a present since the last flush). Any task.
+ *   node_persist_flush:   write the picture and the ghost ledger to the store and clear the "the store is behind the panel" marker. 0 = the store is current (nothing to do, or done);
+ *                         -1 = another flush is running, or the store refused (it stays pending, call again). The slow write runs without the node lock, so it can be called from a low
+ *                         priority task; call it from the product's power loop when the device has been idle a while (EW_POWER_PERSIST_IDLE_MS, power_policy.h), and without waiting for idle
+ *                         before a light or deep sleep, an OTA or software reboot, and a shutdown. node_run_cycle flushes before its own deep sleep and restart. */
+int node_persist_pending(node *n);
+int node_persist_flush(node *n);
 
 /* 做一次完整的醒來。回傳 0（結果在 n->result）；平台出錯（例如沒有 fb 空間）回 -1。
  * 結束時呼叫 plat.deep_sleep（awake_forever 時除外）。 */
