@@ -8,6 +8,7 @@ This module does not import the platform: refusals carry a code and parameters, 
 """
 import os
 import re
+import tomllib
 import tempfile
 from pathlib import Path
 
@@ -54,13 +55,37 @@ def revision_uncertain(data):
     return isinstance(src, dict) and src.get("confidence", "unknown") in ("unknown", "inferred")
 
 
+def board_files(folder):
+    """The board profile files of a folder. A **board pack** (a folder with a `board.toml`, one board per repository) is that one file;
+    any other folder (the platform's boards/, a plugin's, my models) holds one `<id>.toml` per board."""
+    folder = Path(folder)
+    one = folder / "board.toml"
+    if one.is_file():
+        return [one]
+    return sorted(folder.glob("*.toml")) if folder.is_dir() else []
+
+
+def file_for(folder, board_id):
+    """The profile file of `board_id` in a folder (a pack matches by the id inside its board.toml), or None."""
+    for path in board_files(folder):
+        if path.name == "board.toml":
+            try:
+                if tomllib.loads(path.read_text(encoding="utf-8")).get("id") == board_id:
+                    return path
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+        elif path.stem == board_id:
+            return path
+    return None
+
+
 def list_models(folders):
     """Every model file of every folder (`folders`: [(folder, origin)]), in precedence order. Each entry:
     id, name, chip, origin, path, status (draft/verified), todo_count, source, revision, revision_uncertain, valid, problem_count, shadowed (a model of
     the same id from an earlier folder wins), shadowed_by (that origin), screen (screen_of), capability_kinds."""
     out, first = [], {}
     for folder, origin in folders:
-        for path in sorted(folder.glob("*.toml")):
+        for path in board_files(folder):
             data, problems = bp.load_and_validate(path)
             d = data if isinstance(data, dict) else {}
             mid = d.get("id") if isinstance(d.get("id"), str) else path.stem
