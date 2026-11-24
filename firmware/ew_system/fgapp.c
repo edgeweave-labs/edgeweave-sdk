@@ -192,7 +192,7 @@ void ew_fg_standby(ew_system *s, int on)
             return;
         }
         s->standby_prev_kind = s->fg_kind;
-        ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：上滑手勢重新起算 */
+        ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
         launch_ex(s, "standby", NULL, 0);
         s->standby = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0;

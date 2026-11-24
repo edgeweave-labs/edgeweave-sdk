@@ -438,10 +438,10 @@ static void handle_event(ew_system *s, const ew_ev *e)
         }
         break;
     case EW_EV_TOUCH:
-        if (s->standby) {                    /* 待機（鎖定畫面）：只有往上滑才解鎖，輕點、短拖、橫拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
+        if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
             if (ew_swipe_feed(&s->swipe, e->kind, e->x, e->y)) {
                 ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端）；這一下接觸的其餘部分不送給 app：還沒放開就吃到放開 */
-                s->swallow = e->kind == 3 ? 2 : 0;       /* 2＝滑動中解鎖：吃到放開為止（滑過 150 px 的接觸不會再跟著 tap） */
+                s->swallow = e->kind == 3 ? 2 : 0;       /* 2＝滑動中解鎖：吃到放開為止（滑到底的接觸不會再跟著 tap） */
                 s->swallow_tap = 0;
             } else if (e->kind == 1 || e->kind == 4) {
                 s->swallow = 0;              /* 觸控叫醒（ew_system_woke）留下的「吃掉」旗標：待機中接觸本身就是滑動的起點、不用吃，放開時清掉，免得之後鍵盤解鎖把 app 的第一下觸控吃了 */
