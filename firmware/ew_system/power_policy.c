@@ -25,6 +25,12 @@ static uint32_t deep_ms(uint32_t minutes)
     return minutes * 60000u;
 }
 
+uint32_t ew_power_elapsed_ms(uint32_t now, uint32_t then)
+{
+    const uint32_t d = now - then;
+    return (int32_t)d > 0 ? d : 0u;
+}
+
 ew_power_decision ew_power_next(const ew_power_input *in)
 {
     ew_power_decision d = {EW_POWER_STAY, 0u};

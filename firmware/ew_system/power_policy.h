@@ -56,6 +56,11 @@ typedef struct {
 
 ew_power_decision ew_power_next(const ew_power_input *in);
 
+/* 經過的時間（毫秒，32 位元會繞回）：now - then，但絕不為負。輸入與觸控 task 會在另一個執行緒更新時間戳，呼叫端讀到的 then 可能比 now 新幾毫秒，
+ * 直接相減會繞成約 4294967 秒的「閒置」讓政策立刻進待機（v0.2.6 真機：使用者正在碰螢幕卻被踢進待機）。有號差 > 0 才回 now - then，否則 0；
+ * 繞回（now 已越過 2^32、then 在繞回之前）照常算對。then 比 now 新超過約 24 天的差距無法分辨，當成「剛剛才發生」＝0。 */
+uint32_t ew_power_elapsed_ms(uint32_t now, uint32_t then);
+
 /* 該不該低電量關機：vbat_mv 是電量計的電壓（讀不到給 0）；current_known＝電流讀到了；current_ma 正＝充電。
  * 原廠 IsCharging 讀不到電流就當沒在充（回 false），這裡一樣。 */
 int ew_power_low_battery(uint32_t vbat_mv, int current_known, int current_ma);
