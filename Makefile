@@ -12,12 +12,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -53,6 +53,17 @@ $(BUILD)/libmolt_logring.so: deps/molt/src/logring.c deps/molt/include/molt/logr
 $(BUILD)/libnode_refresh.so: firmware/node_core/node_refresh.c firmware/node_core/node_refresh.h
 	@mkdir -p $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ifirmware/node_core $< -o $@
+
+# ---- node_core on a fake platform with the SDK's own board fixture: the picture of the panel in RAM, the deferred store, the marker (tests/test_node_persist.py)
+FW_CORE_SRC = $(wildcard firmware/node_core/*.c)
+BL_SRC = deps/borrowlink/src/wire.c deps/borrowlink/src/session.c deps/borrowlink/src/binding.c deps/borrowlink/profiles/message.c deps/borrowlink/adapters/common/bl_driver.c
+$(BUILD)/gen/board_testmono.h: tests/fixtures/boards/test-epaper-mono.toml firmware/tools/gen_board.py $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/gen_board.py $< $@
+# The driver includes node_core.c itself (it reaches the static present_full, which only the hold of a sleeping screen calls): node_core.c is not in the list of sources
+$(BUILD)/fw/node-persist-test: tests/c/node_persist_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testmono.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_persist_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 
 # ---- Offline Chinese: parsing the bitmap font file, line breaking and rasterising (firmware/ew_font, portable C; the firmware and the tests use the same source)
 $(BUILD)/libew_font.so: firmware/ew_font/ew_font.c firmware/ew_font/ew_font.h

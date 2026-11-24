@@ -13,7 +13,6 @@
 #define MAX_NEXT_WAKE_S (30u * 86400u)
 #define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（sim/node.py 同一個數字） */
 #define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（sim/node.py 同一組數字） */
-#define STATE_LEN 12u
 #define HEX "0123456789abcdef"
 
 /* ------------------------------------------------------------ 小工具 */
@@ -148,12 +147,15 @@ static void hex_of(const uint8_t *b, size_t len, char *out)
 
 static void state_load(node *n)
 {
-    uint8_t b[STATE_LEN];
+    uint8_t b[NODE_STATE_LEN];
 
     n->state_valid = 1;
     n->failures = 0; n->missed = 0; n->last_interval = n->cfg.default_interval_s; n->offline = 0;
     n->panel_unsure = 0;
-    if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)STATE_LEN && b[0] == 1) {
+    n->state_saved_ok = 0;
+    if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)NODE_STATE_LEN && b[0] == 1) {
+        memcpy(n->state_saved, b, sizeof(b));
+        n->state_saved_ok = 1;
         n->failures = (uint32_t)b[1] | ((uint32_t)b[2] << 8);
         n->missed = (uint32_t)b[3] | ((uint32_t)b[4] << 8);
         n->last_interval = (uint32_t)b[5] | ((uint32_t)b[6] << 8) | ((uint32_t)b[7] << 16) | ((uint32_t)b[8] << 24);
@@ -163,11 +165,16 @@ static void state_load(node *n)
             n->last_interval = n->cfg.default_interval_s;
         }
     }
+    if (n->boot_unsure) {                    /* the store was behind the panel when the power went (see fb_restore): a full refresh is due until a present has succeeded */
+        n->panel_unsure = 1;
+    }
 }
 
+/* The persistent state is written only when it changed: the last bytes written (or read) are kept, and a save that would write the same bytes does nothing. Every flash write is a stall for
+ * everybody who reads flash, so "save at the end of every round" must not cost a write when nothing happened. */
 static void state_save(node *n)
 {
-    uint8_t b[STATE_LEN];
+    uint8_t b[NODE_STATE_LEN];
 
     memset(b, 0, sizeof(b));
     b[0] = 1;
@@ -177,7 +184,13 @@ static void state_save(node *n)
     b[7] = (uint8_t)(n->last_interval >> 16); b[8] = (uint8_t)(n->last_interval >> 24);
     b[9] = (uint8_t)n->offline;
     b[11] = (uint8_t)(n->panel_unsure ? 1u : 0u);
-    (void)n->plat.store_put(n->plat.ctx, "state", b, sizeof(b));
+    if (n->state_saved_ok && memcmp(n->state_saved, b, sizeof(b)) == 0) {
+        return;
+    }
+    if (n->plat.store_put(n->plat.ctx, "state", b, sizeof(b)) == 0) {
+        memcpy(n->state_saved, b, sizeof(b));
+        n->state_saved_ok = 1;
+    }
 }
 
 /* 觸控校準（store "tcal"）：沒存過、壞掉、或被 reset 清掉＝板子的預設。 */
@@ -205,7 +218,7 @@ static size_t packed_size(const node_board *b)
     return (px * bpp_of(b) + 7u) / 8u;
 }
 
-/* 殘影債帳本序列化後的大小（node_ghost_bytes）；板子沒有帳本（發光螢幕、不支援局部）是 0。 */
+/* Size of the serialised ghost ledger (node_ghost_bytes); a board without a ledger (an emissive screen, no partial refresh) has none: 0. */
 static size_t ghost_store_bytes(const node_board *b)
 {
     size_t cols = ((size_t)b->scene.width + NODE_GHOST_TILE - 1u) / NODE_GHOST_TILE;
@@ -214,7 +227,8 @@ static size_t ghost_store_bytes(const node_board *b)
     return !b->emissive && b->ghost_hard != 0u && cols * rows <= (size_t)NODE_GHOST_MAX_TILES ? cols * rows * 2u : 0u;
 }
 
-/* 存檔（store "fb"）的內容：打包的畫面，後面接殘影債的帳本（有帳本的板子）。帳本跟著畫面存同一筆，面板上的畫面和它的殘影永遠是同一個時間點的。 */
+/* What the store "fb" holds: the packed picture, followed by the ghost ledger (boards that have one). The ledger is stored with the picture in one piece, so the picture on the panel and its
+ * afterimage are always from the same moment. */
 static size_t store_bytes(const node_board *b)
 {
     return packed_size(b) + ghost_store_bytes(b);
@@ -222,60 +236,88 @@ static size_t store_bytes(const node_board *b)
 
 size_t node_fb_needed(const node_board *b)
 {
-    size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
-    size_t sz = store_bytes(b);
-
-    return sz <= (size_t)NODE_RPC_MAX ? px : px + sz;
+    return (size_t)b->scene.width * (size_t)b->scene.height + packed_size(b) + store_bytes(b);
 }
 
-/* 存檔／還原畫面時打包用的暫存區：打包後放得進 cur_payload 的用它（這時候沒有訊息在用它）；放不進的（800×480 要 192,000 bytes）
- * 用 framebuffer 後面多給的那一段（node_fb_needed）；都沒有回 NULL。 */
-static uint8_t *fb_scratch(node *n, size_t sz)
+/* ------------------------------------------------------------ The picture of the panel in RAM, and its persistence
+ *
+ * Who owns what (one thing, one owner):
+ *   - n->base is the owner of "what the panel shows": the last presented frame, packed. A present diffs the new frame against it (node_fb_diff_packed) and the ghost accounting reads the old
+ *     pixels from it. It is updated after every present. Nothing reads the store for this, ever, except fb_restore once after boot.
+ *   - The store "fb" (flash) is a copy of base (plus the ghost ledger) that is written later, when the device is idle (node_persist_flush). It exists so that the picture survives a sleep or a
+ *     reboot, not to be consulted on every present.
+ *   - The marker "fbmark" (one byte) is persisted BEFORE the first present that makes the store older than the panel and cleared when a flush made the store equal to the panel again. If the
+ *     power fails in between, the next boot finds the marker: the store is not the panel, so the next present is a full refresh and the ghost ledger counts as high debt (the path of "a picture
+ *     without a ledger").
+ * The flush copies base and the ledger into n->stage while it holds the lock and writes from stage without it: the slow flash erase and write never run under the node lock and never delay a present. */
+
+/* The persistence area is carved from the spare bytes behind the framebuffer (node_fb_needed): base (the packed frame) and stage (frame + ledger as stored). Without room there is no baseline and no
+ * saving: every present is a full refresh and the picture does not survive a sleep (the same as a board that never had a scratch area). */
+static void persist_setup(node *n)
 {
-    if (sz <= sizeof(n->cur_payload)) {
-        return n->cur_payload;
+    const node_board *b = n->cfg.board;
+    size_t pk = packed_size(b), sz = store_bytes(b);
+
+    n->base = NULL;
+    n->stage = NULL;
+    if (n->fb_spare >= pk + sz) {
+        n->base = n->fb + n->fb_size;
+        n->stage = n->base + pk;
     }
-    return n->fb_spare >= sz ? n->fb + n->fb_size : NULL;
 }
 
-/* 面板內容在 RAM 裡不會跨過深睡：每次刷新面板之前把畫面（依調色盤大小壓成 1／2／4／8 bpp）連同殘影債的帳本存起來，醒來時還原。 */
-static void fb_save(node *n)
+/* Pack the framebuffer (palette index per pixel) into dst: 1, 2, 4 or 8 bits per pixel by the size of the palette. */
+static void fb_pack(const node *n, uint8_t *dst)
 {
     const node_board *b = n->cfg.board;
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
-    size_t pk = packed_size(b), sz = store_bytes(b);
-    uint8_t *tmp = fb_scratch(n, sz);
 
-    if (tmp == NULL) {
-        if (!n->fb_scratch_warned) {        /* 每次開機只說一次：lcd349 這種本來就不存畫面的板子，不要每次 show 都佔遠端 log 的環形緩衝 */
-            n->fb_scratch_warned = 1;
-            logf_(n, "fb: no scratch space to pack %u bytes, the picture will not survive sleep (give node_init node_fb_needed() bytes)", (unsigned)sz);
-        }
-        return;
-    }
-    memset(tmp, 0, sz);
+    memset(dst, 0, packed_size(b));
     for (i = 0; i < px; ++i) {
         size_t bit = i * bpp;
-        tmp[bit >> 3] |= (uint8_t)((n->fb[i] & ((1u << bpp) - 1u)) << (bit & 7u));
+        dst[bit >> 3] |= (uint8_t)((n->fb[i] & ((1u << bpp) - 1u)) << (bit & 7u));
     }
-    if (sz > pk) {
-        node_ghost_pack(&n->ghost, tmp + pk);
-    }
-    (void)n->plat.store_put(n->plat.ctx, "fb", tmp, sz);
 }
 
-/* 讀存檔到 tmp（fb_scratch 給的，放得下 store_bytes）：回 0＝沒有可信的畫面；1＝有畫面但沒有帳本（舊韌體存的）；2＝有畫面也有帳本（tmp 的 pk 之後）。 */
-static int fb_load(node *n, uint8_t *tmp)
+/* The frame the panel is about to show is not what the store holds any more: remember that on flash before the panel changes (one byte, and only the first present after a flush writes it).
+ * Called by the code that is going to present a picture that persist_commit will follow. */
+static void persist_mark(node *n)
+{
+    static const uint8_t one = 1u;
+
+    if (n->stage == NULL) {
+        return;
+    }
+    n->persist_dirty = 1;
+    if (!n->store_stale && n->plat.store_put(n->plat.ctx, "fbmark", &one, 1u) == 0) {
+        n->store_stale = 1;
+    }
+}
+
+/* The panel has been given n->fb: it is the new baseline, and the store is behind it until the next flush. */
+static void persist_commit(node *n)
+{
+    if (n->stage == NULL) {
+        return;
+    }
+    fb_pack(n, n->base);
+    n->base_valid = 1;
+    n->persist_dirty = 1;
+    ++n->persist_gen;
+}
+
+/* Read the store into stage: 0 = no trusted picture; 1 = a picture without a ledger (older firmware stored it); 2 = a picture and its ledger (after the picture in stage). */
+static int fb_load(node *n)
 {
     const node_board *b = n->cfg.board;
     size_t pk = packed_size(b), sz = store_bytes(b);
     int len;
 
-    if (tmp == NULL) {
+    if (n->stage == NULL) {
         return 0;
     }
-    len = n->plat.store_get(n->plat.ctx, "fb", tmp, sz);
+    len = n->plat.store_get(n->plat.ctx, "fb", n->stage, sz);
     if (len == (int)sz && sz > pk) {
         return 2;
     }
@@ -304,13 +346,26 @@ static void fb_restore(node *n)
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
     size_t pk = packed_size(b);
-    uint8_t *tmp = fb_scratch(n, store_bytes(b));
-    int have = fb_load(n, tmp);
+    int have = fb_load(n);
+    uint8_t mark = 0u;
 
+    if (n->stage == NULL && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
+        n->fb_scratch_warned = 1;
+        logf_(n, "fb: no room for the baseline (%u spare bytes; node_fb_needed() gives enough): every refresh is a full one and the picture will not survive sleep", (unsigned)n->fb_spare);
+    }
     memset(n->fb, blank_index(b), px);
-    if (n->ghost_ok) {                       /* 殘影債：沒有畫面＝面板上沒有可信的東西、下一次一定整頁，從零開始；有畫面沒有帳本（舊韌體升上來）＝不知道，當作債很高，下一次更新整頁洗一次 */
+    n->base_valid = 0;
+    n->store_stale = n->stage != NULL && n->plat.store_get(n->plat.ctx, "fbmark", &mark, 1u) == 1 && mark == 1u;
+    n->boot_unsure = 0;
+    if (have != 0 && n->store_stale) {       /* the power went between "the panel is about to change" and "the store caught up": the store is not the panel */
+        have = 1;                            /* so it is a picture without a ledger: the debt is unknown and counts as high; the next present is a full refresh */
+        n->boot_unsure = 1;
+        n->panel_unsure = 1;
+        logf_(n, "fb: the stored picture was behind the panel when the power went, the next refresh is a full one");
+    }
+    if (n->ghost_ok) {                       /* ghost debt: no picture = nothing trusted on the panel, the next refresh is a full one, start from zero; a picture without a ledger (older firmware) = unknown, count it as high debt so the next update washes the panel once */
         node_ghost_fill(&n->ghost, have == 0 ? 0u : 0xFFFFu);
-        if (have == 2 && node_ghost_unpack(&n->ghost, tmp + pk, node_ghost_bytes(&n->ghost)) != 0) {
+        if (have == 2 && node_ghost_unpack(&n->ghost, n->stage + pk, node_ghost_bytes(&n->ghost)) != 0) {
             node_ghost_fill(&n->ghost, 0xFFFFu);
         }
     }
@@ -319,8 +374,10 @@ static void fb_restore(node *n)
     }
     for (i = 0; i < px; ++i) {
         size_t bit = i * bpp;
-        n->fb[i] = (uint8_t)((tmp[bit >> 3] >> (bit & 7u)) & ((1u << bpp) - 1u));
+        n->fb[i] = (uint8_t)((n->stage[bit >> 3] >> (bit & 7u)) & ((1u << bpp) - 1u));
     }
+    memcpy(n->base, n->stage, pk);           /* the stored picture is the baseline of the first diff */
+    n->base_valid = 1;
 }
 
 /* 離線標記：右上角一個 10×10 的實心方塊（有 red 用 red，否則用第二個顏色）。只畫在要交給面板的這一次，不留：
@@ -777,6 +834,43 @@ static unsigned lat_entries(const node_lat_record *r)
     return n;
 }
 
+/* PowerRecord.lat_why (list of contract LatWhyEntry): one entry for every kind of interaction and class of refresh that happened. */
+static unsigned lat_why_entries(const node_lat_record *r)
+{
+    unsigned k, y, n = 0u;
+
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (y = 0; y < WEAVE_LATWHY__COUNT; ++y) {
+            n += r->why[k][y] > 0u ? 1u : 0u;
+        }
+    }
+    return n;
+}
+
+static void put_lat_why(ncbor_w *w, const node_lat_record *r, unsigned nentries)
+{
+    static const char *const kinds[] = WEAVE_LATKIND_NAMES;
+    static const char *const whys[] = WEAVE_LATWHY_NAMES;
+    unsigned k, y;
+
+    ncbor_w_text(w, "lat_why");
+    ncbor_w_array(w, nentries);
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (y = 0; y < WEAVE_LATWHY__COUNT; ++y) {
+            if (r->why[k][y] == 0u) {
+                continue;
+            }
+            ncbor_w_map(w, 3);
+            ncbor_w_text(w, "kind");
+            ncbor_w_text(w, kinds[k]);
+            ncbor_w_text(w, "why");
+            ncbor_w_text(w, whys[y]);
+            ncbor_w_text(w, "count");
+            ncbor_w_uint(w, r->why[k][y]);
+        }
+    }
+}
+
 static void put_lat(ncbor_w *w, const node_lat_record *r, unsigned nentries)
 {
     static const char *const kinds[] = WEAVE_LATKIND_NAMES;
@@ -815,7 +909,7 @@ static int publish_woke(node *n, int reason)
     uint32_t boot = 0u;
     node_power_record pw;
     int have_power;
-    unsigned i, nlat = 0u;
+    unsigned i, nlat = 0u, nwhy = 0u;
 
     memset(&pw, 0, sizeof(pw));
     if (n->plat.boot_info != NULL) {
@@ -844,7 +938,8 @@ static int publish_woke(node *n, int reason)
     if (have_power) {
         ncbor_w_text(&w, "power");
         nlat = lat_entries(&pw.lat);
-        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0));
+        nwhy = lat_why_entries(&pw.lat);
+        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -872,6 +967,9 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.wifi_ms);
         if (nlat > 0u) {
             put_lat(&w, &pw.lat, nlat);
+        }
+        if (nwhy > 0u) {
+            put_lat_why(&w, &pw.lat, nwhy);
         }
     }
     if (publish_data(n, "node.sleep", "woke", n->out, w.len) != 0) {
@@ -2474,7 +2572,8 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     n->result.ghost_max = ghost_max_now(n);
 }
 
-/* 整頁交給面板（螢幕亮著、連線開著時 app 的畫面立刻上屏：發光螢幕，沒有局部刷新的事）。 */
+/* A whole-page refresh at once (the screen is on and the connection is open: the picture of the app goes to the panel without waiting for the end of the round). It is a refresh like any other, so it
+ * does what present_cycle does around it: the debt of the page is paid, the marker is written before the panel moves, and the baseline becomes what the panel shows. */
 static void present_full(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -2486,7 +2585,10 @@ static void present_full(node *n)
     p.fast = 0;
     p.area_pct = 100u;
     p.ghost_max = 0u;
+    ghost_account(n, &p, NULL, &p.rect);
+    persist_mark(n);
     present_with(n, &p, 0);
+    persist_commit(n);
 }
 
 /* node_refresh_decide 的板子相關輸入：兩個呼叫端共用，欄位一個都不能漏（沒設的欄位是垃圾）。changed 要先填好：這一次碰到的格子的債用它查。 */
@@ -2532,30 +2634,31 @@ static void present_offline_marker(node *n)
     if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
         return;
     }
-    ghost_account(n, &p, NULL, &in.changed);            /* 沒有舊畫面可比：標記那一塊每個像素都算改變 */
-    if (!n->fb_dirty) {
-        fb_save(n);                                     /* 畫面沒變、帳本變了：一起存（有新場景時存檔要留舊的，見下面的 panel_unsure；那一次下一輪一定整頁，帳本隨它歸零） */
-    }
+    ghost_account(n, &p, NULL, &in.changed);            /* there is no old picture to compare: every pixel of the marker counts as changed */
+    persist_mark(n);
     present_with(n, &p, 1);
-    if (n->fb_dirty) {
-        n->panel_unsure = 1;                            /* 面板上是新場景加標記，存檔裡還是舊的：下一次不能拿存檔當舊畫面 */
+    if (!n->fb_dirty) {
+        persist_commit(n);                              /* the picture did not change, the ledger did: the store catches up with both at the next flush */
+    } else {
+        n->panel_unsure = 1;                            /* the panel shows the new scene plus the marker, the baseline is still the old picture: the next present cannot trust it */
     }
 }
 
-/* 一輪結束時決定面板要不要動、怎麼動（見 node_refresh.h 的規則）：和存檔裡的舊畫面比，完全一樣就不刷新、不寫存檔。
- * 順序：先讀存檔比對（fb_save 之後存檔就是新畫面了，而且兩者共用同一塊暫存區），局部的話先記債（也要靠舊畫面），再存檔，再刷新。 */
+/* End of a round (or a local show): decide whether the panel moves and how (rules in node_refresh.h): compare with the picture of the panel that is in RAM (n->base), nothing changed = no
+ * refresh. Order: diff, then the ghost accounting (it also needs the old picture), then the refresh, and only then the baseline is replaced by the new picture. Nothing in here reads or writes
+ * flash except the one-byte marker that is written before the first refresh after a flush (persist_mark); the picture itself reaches the store later (node_persist_flush). */
 static void present_cycle(node *n)
 {
     const node_board *b = n->cfg.board;
     node_refresh_in in;
     node_refresh_plan p;
-    uint8_t *tmp = fb_scratch(n, store_bytes(b));
     node_rect none;
-    int have_old = 0;                                    /* tmp 裡是存檔的舊畫面（局部時記債要用） */
-    /* partial_clean：這一輪還沒刷過面板（提早上屏那一刷若是局部，不能馬上又整頁），面板上的內容可信，全螢幕的債到了低門檻：
-     * 就算這一輪沒有新場景（或新場景沒變），也要走一次決策，讓它整頁洗掉殘色。 */
+    int have_old = 0;                                    /* the diff was against the old picture (the ghost accounting needs the old pixels) */
+    /* partial_clean: this round has not refreshed the panel yet (when an early refresh was a partial one it must not be followed by a full one right away), what the panel shows is trusted and
+     * the debt of the whole screen reached the low threshold: even without a new scene (or with an unchanged one) take the decision once, so that a full refresh washes the stains. */
     int clean_ok = b->partial_clean && !n->result.presented;
     int clean_due = 0;
+    uint32_t t0, t_diff, t_ghost, t_mark, t_pack;
 
     if (clean_ok && ghost_active(n) && !b->emissive && !n->panel_unsure) {
         unsigned low, hard;
@@ -2566,22 +2669,24 @@ static void present_cycle(node *n)
     if (!n->fb_dirty && !n->offline && !clean_due) {
         return;
     }
+    t0 = now(n);
     none.x = 0; none.y = 0; none.w = 0; none.h = 0;
     in.req = n->fb_dirty ? n->refresh_req : NODE_REFRESH_AUTO;
     in.have_baseline = 0;
     in.changed = none;
     in.width = b->scene.width; in.height = b->scene.height;
     in.partial_clean = clean_ok;
-    if (!b->emissive && !n->panel_unsure) {              /* 發光螢幕不比對（沒有「舊畫面不用重畫」的需要，也沒有可信的存檔）；不確定時整頁 */
+    if (!b->emissive && !n->panel_unsure) {              /* an emissive screen does not compare (nothing to save by not redrawing, no trusted picture); when unsure: full */
         if (!n->fb_dirty) {
-            in.have_baseline = 1;                        /* 沒有新場景（只是回來上線了）：RAM 裡的畫面就是面板上的畫面 */
-        } else if (fb_load(n, tmp) != 0) {
+            in.have_baseline = 1;                        /* no new scene (it just came back online): what is in RAM is what is on the panel */
+        } else if (n->stage != NULL && n->base_valid) {  /* the picture of the panel is known: compare with it */
             in.have_baseline = 1;
             have_old = 1;
-            (void)node_fb_diff_packed(tmp, bpp_of(b), n->fb, b->scene.width, b->scene.height, &in.changed);
+            (void)node_fb_diff_packed(n->base, bpp_of(b), n->fb, b->scene.width, b->scene.height, &in.changed);
         }
     }
-    if (n->offline) {                                    /* 面板上還留著離線標記：這一次要一起擦掉 */
+    t_diff = now(n);
+    if (n->offline) {                                    /* the offline marker is still on the panel: erase it with this one */
         node_rect m = marker_rect(b);
 
         in.changed = node_rect_union(&in.changed, &m);
@@ -2590,20 +2695,85 @@ static void present_cycle(node *n)
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {
         logf_(n, "epd skip unchanged debt=%u", p.ghost_max);
-        if (!n->result.presented) {                      /* 這一輪稍早已經真的刷過（hold 中提早上屏）：結果記那一次，不被後來的「沒變」蓋掉 */
+        if (!n->result.presented) {                      /* an earlier refresh of this round did happen (an early one during a hold): the result records that one, not the "unchanged" that came after */
             n->result.present_mode = NODE_PRESENT_SKIP;
             n->result.ghost_max = ghost_max_now(n);
         }
         return;
     }
-    ghost_account(n, &p, have_old ? tmp : NULL, &in.changed);      /* 局部：只看改變的外框，外框外沒變；舊畫面還在 tmp 裡（fb_save 之前）；沒有舊畫面時外框就是標記，每個像素都算 */
+    ghost_account(n, &p, have_old ? n->base : NULL, &in.changed);   /* partial: only the changed outline counts, nothing outside it changed; the old picture is still in n->base (it is replaced after the refresh); without an old picture the outline is the marker and every pixel of it counts */
     if (have_old && n->offline) {
         node_rect m = marker_rect(b);
 
-        ghost_account(n, &p, NULL, &m);                  /* 新場景加上擦掉標記：標記那一塊的改變不在畫面差異裡，另外記 */
+        ghost_account(n, &p, NULL, &m);                  /* a new scene that also erases the marker: the change of the marker is not in the picture difference, count it apart */
     }
-    fb_save(n);                                          /* 畫面和帳本一起存：沒有新場景（洗白、擦標記）時畫面沒變，帳本變了 */
+    t_ghost = now(n);
+    persist_mark(n);                                     /* from here the store is behind the panel: written before the panel moves, so a power loss in the refresh is found at the next boot */
+    t_mark = now(n);
     present_with(n, &p, 0);
+    t_pack = now(n);
+    persist_commit(n);                                   /* the picture and the ledger as they are now are the baseline; flash is written later */
+    logf_(n, "epd cycle diff=%ums ghost=%ums mark=%ums | after the refresh pack=%ums", (unsigned)(t_diff - t0), (unsigned)(t_ghost - t_diff), (unsigned)(t_mark - t_ghost),
+          (unsigned)(now(n) - t_pack));
+}
+
+/* ---- Persistence flush (see "The picture of the panel in RAM, and its persistence"). Never called with the lock held. */
+
+int node_persist_pending(node *n)
+{
+    return n->stage != NULL && n->persist_dirty;     /* a hint read without the lock: the power loop asks every tick, it must not wait for a present (which holds the lock for the whole refresh) */
+}
+
+int node_persist_flush(node *n)
+{
+    const node_board *b = n->cfg.board;
+    static const uint8_t zero = 0u;
+    size_t pk = packed_size(b), sz = store_bytes(b);
+    unsigned gen;
+    uint32_t t0, t_snap, t_write;
+    int rc;
+
+    lock_(n);
+    if (n->stage == NULL || !n->persist_dirty) {
+        unlock_(n);
+        return 0;
+    }
+    if (n->persist_busy) {
+        unlock_(n);
+        return -1;
+    }
+    if (!n->base_valid) {                    /* no picture was ever presented or restored: nothing to write, the store keeps what it has */
+        n->persist_dirty = 0;
+        unlock_(n);
+        return 0;
+    }
+    n->persist_busy = 1;
+    t0 = now(n);
+    memcpy(n->stage, n->base, pk);           /* a snapshot taken between two presents (a present holds the lock): the picture and the ledger are from the same moment */
+    if (sz > pk) {
+        node_ghost_pack(&n->ghost, n->stage + pk);
+    }
+    gen = n->persist_gen;
+    t_snap = now(n);
+    unlock_(n);
+
+    rc = n->plat.store_put(n->plat.ctx, "fb", n->stage, sz);   /* the slow part: flash erase and write, without the lock */
+    t_write = now(n);
+
+    lock_(n);
+    n->persist_busy = 0;
+    if (rc != 0) {
+        logf_(n, "fb: the store refused the picture (%d), the flush will be tried again", rc);
+    } else if (n->persist_gen == gen) {      /* no present ran meanwhile: the store is the panel again, the marker can go */
+        n->persist_dirty = 0;
+        if (n->store_stale && n->plat.store_put(n->plat.ctx, "fbmark", &zero, 1u) == 0) {
+            n->store_stale = 0;
+        }
+    }                                        /* else: a present ran while we wrote; it set the dirty flag again and the marker stays until the next flush */
+    logf_(n, "epd persist: %u bytes snapshot=%ums write=%ums rc=%d%s", (unsigned)sz, (unsigned)(t_snap - t0), (unsigned)(t_write - t_snap), rc,
+          n->persist_gen != gen ? " (a refresh ran meanwhile, still dirty)" : "");
+    unlock_(n);
+    return rc == 0 ? 0 : -1;
 }
 
 static void link_down(node *n)
@@ -2766,6 +2936,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->fb = fb;
     n->fb_size = px;
     n->fb_spare = fb_size - px;
+    persist_setup(n);
     n->node_id = node_id_for_name(cfg->name);
     n->ghost_ok = !cfg->board->emissive && cfg->board->ghost_hard != 0u &&
                   node_ghost_init(&n->ghost, cfg->board->scene.width, cfg->board->scene.height) == 0;   /* 帳本放不下的螢幕當作不支援局部 */
@@ -2976,6 +3147,7 @@ static int node_cycle_once(node *n)
         lock_(n);
         state_save(n);
         unlock_(n);
+        (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the new firmware restores it) */
         n->result.connected = 1;
         n->result.sleep_seconds = 1u;
         if (n->ota_rescue) {
@@ -3082,6 +3254,7 @@ sleep_now:
         const uint32_t due_s = standby_due_s(n);
 
         logf_(n, "screen standby: on battery with the screen on, not deep sleeping");
+        (void)node_persist_flush(n);         /* waiting for the next touch: the idle moment to bring the store up to date */
         while (screen_hold_active(n)) {
             if (n->plat.wired_wait(n->plat.ctx, 250) == 1) {
                 n->wired_again = 1;
@@ -3096,6 +3269,7 @@ sleep_now:
         }
         logf_(n, "screen standby: screen is off, deep sleeping");
     }
+    (void)node_persist_flush(n);             /* RAM does not survive a deep sleep: the picture and its ledger go to the store first */
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
     n->fb_live = 0;                          /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原 */
     return 0;
@@ -3244,6 +3418,7 @@ int node_request_rescue(node *n)
     ota_drop(n);
     logf_(n, "rescue: requested on the device, rebooting into the factory image");
     unlock_(n);
+    (void)node_persist_flush(n);
     rc = n->plat.ota_boot_factory(n->plat.ctx);
     if (rc != 0) {
         lock_(n);

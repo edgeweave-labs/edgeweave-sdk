@@ -49,6 +49,28 @@ void ew_latency_add_interaction(ew_latency *l, int kind, uint32_t t_in, uint32_t
     ew_latency_add(l, kind, WEAVE_LATPHASE_EPD, span(t_start, t_end));
 }
 
+int ew_latency_why_class(int partial, int why)
+{
+    if (partial) {
+        return WEAVE_LATWHY_PARTIAL;
+    }
+    if (why == NODE_WHY_PIGGYBACK) {
+        return WEAVE_LATWHY_PIGGYBACK;
+    }
+    if (why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL) {
+        return WEAVE_LATWHY_PAGE;
+    }
+    return WEAVE_LATWHY_DEBT;
+}
+
+void ew_latency_add_why(ew_latency *l, int kind, int why_class)
+{
+    if (kind < 0 || kind >= WEAVE_LATKIND__COUNT || why_class < 0 || why_class >= WEAVE_LATWHY__COUNT) {
+        return;
+    }
+    ++l->fresh.why[kind][why_class];
+}
+
 void ew_latency_take(ew_latency *l, node_lat_record *out)
 {
     unsigned k, p, b;
@@ -64,6 +86,9 @@ void ew_latency_take(ew_latency *l, node_lat_record *out)
             if (src->max > dst->max) {
                 dst->max = src->max;
             }
+        }
+        for (b = 0; b < WEAVE_LATWHY__COUNT; ++b) {
+            l->sent.why[k][b] += l->fresh.why[k][b];
         }
     }
     memset(&l->fresh, 0, sizeof(l->fresh));

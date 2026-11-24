@@ -55,6 +55,23 @@ int ew_power_ota_allowed(const ew_power_profile *p, int battery_pct, int on_usb)
     return on_usb || battery_pct > (int)p->ota_min_batt_pct;     /* unknown (-1) is not above anything */
 }
 
+int ew_power_persist_due(const ew_power_profile *p, int pending, int when, uint32_t idle_ms, int locked)
+{
+    if (!pending) {
+        return 0;
+    }
+    switch (when) {
+    case EW_PERSIST_RAM_LOST:
+        return 1;
+    case EW_PERSIST_LIGHT_SLEEP:
+        return !locked;
+    case EW_PERSIST_IDLE:
+        return !locked && idle_ms >= p->persist_idle_ms;
+    default:
+        return 0;
+    }
+}
+
 ew_power_decision ew_power_next(const ew_power_input *in)
 {
     const ew_power_profile *p = in->profile;

@@ -17,6 +17,8 @@
 "firmware/ew_system/chrome.c" = "sdk"
 "firmware/ew_system/ew_apps.h" = "sdk"
 "firmware/ew_system/ew_cbor.c" = "sdk"
+"firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
+"firmware/ew_system/ew_inbox.h" = "sdk"
 "firmware/ew_system/ew_latency.c" = "sdk"
 "firmware/ew_system/ew_latency.h" = "sdk"
 "firmware/ew_system/ew_pivot.c" = "sdk"
@@ -77,6 +79,8 @@
 "docs/metalio-ota-drill.md" = "metalio"
 
 [tests]
+"tests/test_ew_inbox.py" = "sdk"
+"tests/test_ew_latency_why.py" = "sdk"
 "tests/test_ew_pivot.py" = "sdk"
 "tests/test_ew_powerlog.py" = "sdk"
 "tests/test_ew_shell.py" = "sdk"

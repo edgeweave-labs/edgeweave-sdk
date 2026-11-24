@@ -23,6 +23,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     }
     memset(s, 0, sizeof(*s));
     ew_latency_init(&s->latency);
+    ew_inbox_init(&s->inbox);
     s->p = *plat;
     s->node = n;
     s->argbuf = (uint8_t *)ew_alloc(s, EW_ARG_MAX + 64u);
@@ -95,14 +96,8 @@ int ew_system_start(ew_system *s)
 
 void ew_push_event(ew_system *s, const ew_ev *e)
 {
-    unsigned next;
-
     ew_lock(s);
-    next = (s->in_tail + 1u) % EW_INBOX;
-    if (next != s->in_head) {              /* 滿了就丟新的：事件是盡力而為 */
-        s->inbox[s->in_tail] = *e;
-        s->in_tail = next;
-    }
+    (void)ew_inbox_push(&s->inbox, e);     /* a full ring drops the new event (best effort); a move right behind a move replaces it (ew_inbox.h) */
     ew_unlock(s);
     if (s->p.wake != NULL) {
         s->p.wake(s->p.ctx);
@@ -286,7 +281,7 @@ int ew_system_busy(ew_system *s)
     int queued;
 
     ew_lock(s);
-    queued = s->in_head != s->in_tail;
+    queued = !ew_inbox_empty(&s->inbox);
     ew_unlock(s);
     return queued || s->wake_req != s->wake_done;
 }
@@ -435,14 +430,10 @@ int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y)
 
 static int pop_ev(ew_system *s, ew_ev *out)
 {
-    int got = 0;
+    int got;
 
     ew_lock(s);
-    if (s->in_head != s->in_tail) {
-        *out = s->inbox[s->in_head];
-        s->in_head = (s->in_head + 1u) % EW_INBOX;
-        got = 1;
-    }
+    got = ew_inbox_pop(&s->inbox, out);
     ew_unlock(s);
     return got;
 }
@@ -552,6 +543,9 @@ static void deliver_touch(ew_system *s, const ew_ev *e)
         }
         if (cap == NULL || e->kind < 1 || e->kind > 4) {
             return;
+        }
+        if (e->kind == EW_TOUCH_MOVE && !ew_apphost_subscribed_data(s, "input.touch", "event")) {
+            return;                          /* nobody asked for the touch events of this app: a move is not worth a Lua turn (the system's own gestures were judged before this) */
         }
         ncbor_w_init(&w, buf, sizeof(buf));
         ncbor_w_map(&w, 3);
@@ -767,18 +761,12 @@ static int interaction_kind(const ew_ev *e, int was_locked, int now_locked)
     return e->kind == 1 ? WEAVE_LATKIND_TAP : WEAVE_LATKIND_SWIPE;
 }
 
-/* 這次整頁是頁面自己要的（app 要求、沒有舊畫面、整頁都換了、不支援局部），或是搭著大更新一起洗的（piggyback）：使用者本來就在看內容換掉。
- * 剩下的整頁（why＝debt：小更新碰到債太高的格子）是使用中多出來的一次閃，full_in_use 數的就是它。 */
-static int page_needs_full(int why)
-{
-    return why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL || why == NODE_WHY_PIGGYBACK;
-}
-
 static void handle_event_measured(ew_system *s, const ew_ev *e)
 {
     static const char *const kind_names[] = WEAVE_LATKIND_NAMES;
     node_present_stat before, after;
     const int was_locked = s->standby;
+    const uint32_t t_pop = s->p.now_ms(s->p.ctx);     /* the UI task takes the event off the queue: e->t .. t_pop is the time it waited, t_pop .. after.t_draw the time to turn it into a picture */
 
     if (!is_interaction(e, was_locked)) {
         handle_event(s, e);
@@ -792,22 +780,26 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
     }
     {
         const int kind = interaction_kind(e, was_locked, s->standby);
+        const int why_class = ew_latency_why_class(after.partial, after.why);
+
         ++s->lat.inputs;
         ++s->lat.painted;
         if (after.partial) {
             ++s->lat.partial;
         } else {
             ++s->lat.full;
-            if (!page_needs_full(after.why)) {
+            if (why_class == WEAVE_LATWHY_DEBT) {     /* a full refresh that is neither the page's own nor a ride on a big update: a flash in the middle of use */
                 ++s->lat.full_in_use;
             }
         }
         ew_lock(s);
         ew_latency_add_interaction(&s->latency, kind, e->t, after.t_draw, after.t_start, after.t_end);
+        ew_latency_add_why(&s->latency, kind, why_class);
         ew_unlock(s);
-        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u", kind_names[kind], (unsigned)e->t, (unsigned)after.t_draw,
-                (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)(after.t_end - e->t), after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
-                node_refresh_why_name(after.why), after.area_pct, after.ghost);
+        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u pop=%u wait=%u render=%u queue=%u epd=%u", kind_names[kind], (unsigned)e->t,
+                (unsigned)after.t_draw, (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)(after.t_end - e->t), after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
+                node_refresh_why_name(after.why), after.area_pct, after.ghost, (unsigned)t_pop, (unsigned)(t_pop - e->t), (unsigned)(after.t_draw - t_pop), (unsigned)(after.t_start - after.t_draw),
+                (unsigned)(after.t_end - after.t_start));
     }
 }
 
@@ -881,7 +873,7 @@ int ew_system_wait_ms(ew_system *s)
     int w = -1;
 
     ew_lock(s);
-    if (s->in_head != s->in_tail) {
+    if (!ew_inbox_empty(&s->inbox)) {
         w = 0;
     }
     ew_unlock(s);

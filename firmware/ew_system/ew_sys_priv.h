@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ew_latency.h"
+#include "ew_inbox.h"
 #include "ew_pivot.h"
 #include "ew_swipe.h"
 #include "ew_shell.h"
@@ -21,7 +22,6 @@
 #define EW_MAX_SUBS 24
 #define EW_APP_ID_MAX 28
 #define EW_MAX_PENDING 12     /* 一輪事件裡最多排幾個還沒處理的呼叫 */
-#define EW_INBOX 48
 #define EW_REMOTE_Q 24
 #define EW_OUT_MAX 65536u     /* 本機呼叫的回覆（result map）上限 */
 #define EW_MSG_MAX (EW_OUT_MAX + 1024u)
@@ -140,19 +140,6 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE, EW_EV_LOCK_CLOCK };
-typedef struct {
-    uint8_t type;
-    uint8_t code;                        /* 按鍵事件碼 */
-    int8_t pkey;
-    uint8_t kind;                        /* 觸控種類 */
-    int16_t x, y;
-    uint32_t t;
-    uint8_t vlen;
-    char cap[12];
-    char name[12];
-    uint8_t val[24];
-} ew_ev;
 
 typedef struct {
     uint8_t role;
@@ -283,8 +270,7 @@ struct ew_system {
     size_t stash_len;
 
     /* 投遞佇列（plat.lock 保護） */
-    ew_ev inbox[EW_INBOX];
-    unsigned in_head, in_tail;
+    ew_inbox inbox;
     ew_rkey rkeys[EW_REMOTE_Q];
     unsigned rk_head, rk_tail;
     ew_rtouch rtouches[EW_REMOTE_Q];
