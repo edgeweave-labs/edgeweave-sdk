@@ -19,11 +19,11 @@
 #   - ai.llm／net.http 維持草稿，P1 沒有提供者。
 # P3（電子紙節點韌體）加的：
 #   - node.sleep 加數據點 woke（節點醒來後發布，帶原因）與方法 hold（除錯／驗收時叫節點多醒一會兒）。
-#   - 新增保留 topic auth（0x0005）與 AuthHello／AuthChallenge／AuthResponse：區網節點的 HMAC 挑戰—回應認證（docs/auth.md）。
+#   - 新增保留 topic auth（0x0005）與 AuthHello／AuthChallenge／AuthResponse：區網節點的 HMAC 挑戰—回應認證（docs/reference/auth.md）。
 # ai-quota 加的（P1 之後）：
 #   - display.scene.show 加選用的 next_wake_seconds；新增 node.sleep（通用的「下次什麼時候再來」）。
 # host.actions 加的（touch-bar 的鍵改向主機要動作清單）：
-#   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 SPEC-HOST-ACTIONS.md）。
+#   - 新增 host.actions（host 提供：主機動作目錄，list／run；動作只由主機設定檔定義）與型別 HostAction（見 docs/reference/host-actions.md）。
 # node.sleep 的 woke 加選用的 reset／boot（診斷：節點為什麼開機、第幾次開機；Hub 的 weave device timeline 讀它）：
 #   - 選用欄位，舊韌體不帶照舊通過，所以 contract_version 不變。
 # display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
@@ -60,6 +60,7 @@
 #   - ha.entity 加唯讀方法 forecast（每日預報，包 HA 的 weather.get_forecasts）與型別 HaForecastDay：只是這個能力種類多了方法，沒用它的 app 照舊，所以 contract_version 不變。
 #     唯讀：寫死只對 weather.* 實體、type 只有 daily，讀取範圍照 [read] allow；ha.control 的 [call] allow 白名單一個字都沒放寬。
 #   - hub.deploy.schedule_set 加選用的 page_sound（bool?）：選用參數，舊呼叫端不帶照舊，所以 contract_version 不變。
+#   - hub.deploy 每個方法加選用的 lang（text?，例如 en、zh-TW）：回覆裡 message／reasons／headline 的語言，不帶就是英文；選用參數，舊呼叫端照舊，所以 contract_version 不變。
 # 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
@@ -822,7 +823,7 @@ permission = "control"
   args   = { on = "bool" }
   result = { ok = "bool", on = "bool" }
 
-# ---------------------------------------------------------------- 正式場的上線介面（SPEC-DEPLOY）
+# ---------------------------------------------------------------- 正式場的上線介面（見 docs/guides/deploy-an-app.md）
 
 # 只有「正式場」Hub（weave hub --production）提供；模擬場的 Hub 沒有這個介面（呼叫會得到 no_such_capability）。
 # 呼叫方式：RPC 的 to 是 Hub 的 node_id、cap 固定寫 deploy。工作台的「裝到裝置」和 weave deploy 用同一組方法。
@@ -845,72 +846,72 @@ summary = "正式場的上線介面（不在能力池裡，app 不能 need）：
 permission = "control"
   [capability."hub.deploy".methods.nodes]
   summary = "正式場知道的所有裝置（含睡覺中、離線的）：種類（模擬節點／Linux 版 C 節點／真裝置）、是否在線、是否會深睡、下次預計醒來、各能力現在被哪個小專案佔用。"
-  args   = {}
+  args   = { lang = "text?" }
   result = { nodes = "list<any>" }
 
   [capability."hub.deploy".methods.versions]
   summary = "一個小專案可上線的版本（最近動過 apps/<name>/ 的 commit，新的在前）、現在線上的是哪一版、最近上線過的版本。dirty＝工作目錄還有沒 commit 的改動（它們不會上線）。每個版本的 same_content＝它會上線的內容和現在線上的一樣（只改縮圖、設計稿，或「回到這一版」產生的新 commit，內容相同）。"
-  args   = { app = "text", limit = "int?" }
+  args   = { app = "text", limit = "int?", lang = "text?" }
   result = { ok = "bool", message = "text", versions = "list<any>", current = "text?", history = "list<any>", dirty = "bool" }
 
   [capability."hub.deploy".methods.check]
   summary = "上線前檢查（不會真的上線）：版本、每台裝置符不符合（不符合要寫原因）、缺的必要能力、會佔用的能力與目前佔用者、權限類別、這一版在同規格模擬節點上有沒有跑過（沒跑過就自動跑一次；recheck 強制重跑；sim＝false 不跑）。ok＝現在按上線會成功。"
-  args   = { app = "text", version = "text?", nodes = "list<text>?", recheck = "bool?", sim = "bool?" }
+  args   = { app = "text", version = "text?", nodes = "list<text>?", recheck = "bool?", sim = "bool?", lang = "text?" }
   result = { ok = "bool", app = "text", version = "text?", short = "text?", subject = "text?", dirty = "bool", message = "text", reasons = "list<text>", warnings = "list<text>", nodes = "list<any>", targets = "list<text>", missing = "list<any>", conflicts = "list<any>", permissions = "any", needs_confirm = "list<text>", sim_check = "any", settings = "any", bindings = "list<any>" }
 
   [capability."hub.deploy".methods.deploy]
   summary = "上線：把某一版放到指定的裝置上。nodes 是這個小專案要在哪些裝置上（完整清單；沒給而且已經上線過＝維持原本的）。replace＝允許取代正在用同一個能力的別的小專案；confirm＝同意新增的權限類別；settings＝順便覆寫設定值；wait＝最多等幾秒讓在線的裝置畫出第一張畫面並讀回（睡覺中的裝置不等，狀態是 waiting_wake）。"
-  args   = { app = "text", version = "text?", nodes = "list<text>?", replace = "bool?", confirm = "list<text>?", settings = "map<any>?", recheck = "bool?", wait = "float?" }
+  args   = { app = "text", version = "text?", nodes = "list<text>?", replace = "bool?", confirm = "list<text>?", settings = "map<any>?", recheck = "bool?", wait = "float?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.rollback]
   summary = "回到上一版（或指定 to 的那一版，要是最近上線過的）。不重新跑模擬檢查，幾秒生效。"
-  args   = { app = "text", to = "text?", replace = "bool?", wait = "float?" }
+  args   = { app = "text", to = "text?", replace = "bool?", wait = "float?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.stop]
   summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。"
-  args   = { app = "text" }
+  args   = { app = "text", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.retry]
   summary = "重新啟動目前的版本（被標為故障、或被停止之後）。不會自己無限重啟，要人按。"
-  args   = { app = "text", wait = "float?" }
+  args   = { app = "text", wait = "float?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.set_settings]
   summary = "覆寫某個上線小專案的設定值（app.toml 的 [settings] 與 interval_minutes 的預設值不動，覆寫另外存）；reset 列出要恢復預設的鍵。只能覆寫這一版有的鍵、型別要相同。改完這個小專案會重新啟動（不產生新版本）。"
-  args   = { app = "text", values = "map<any>?", reset = "list<text>?" }
+  args   = { app = "text", values = "map<any>?", reset = "list<text>?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.register_node]
   summary = "登記一個節點的種類：fw-host（Linux 版 C 節點）、device（真裝置）、unknown（取消登記）。模擬節點（有 sim.control 的）自動認出，不需要登記。種類只是標示，讓介面和證據分得清模擬與真機。"
-  args   = { node = "text", kind = "text" }
+  args   = { node = "text", kind = "text", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.evidence]
   summary = "某個上線的小專案在某台裝置上最後一次讀回的畫面（PNG，base64 文字）：給工作台顯示，不必讀狀態目錄的檔案。模擬節點與 Linux 版 C 節點的圖 real_device 是 false，不是真機結果。"
-  args   = { app = "text", node = "text" }
+  args   = { app = "text", node = "text", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", app = "text?", node = "text?", sha256 = "text?", at = "float?", width = "int?", height = "int?", real_device = "bool?", node_kind = "text?", note = "text?", png_base64 = "text?" }
 
   [capability."hub.deploy".methods.schedule_get]
-  summary = "螢幕排程的現況（SPEC-SCREEN-SCHEDULE）：每個有排程的螢幕（節點／能力）有哪些時段、各時段的頁面（app）、現在是哪個時段的哪一頁、螢幕上現在畫的是誰（on_screen）、離下一個時段交界還有幾秒、這個時段有沒有借走換頁鍵、各頁 app 是否在線上。node／cap 只看一個螢幕。唯讀。"
-  args   = { node = "text?", cap = "text?" }
+  summary = "螢幕排程的現況（見 docs/guides/deploy-an-app.md）：每個有排程的螢幕（節點／能力）有哪些時段、各時段的頁面（app）、現在是哪個時段的哪一頁、螢幕上現在畫的是誰（on_screen）、離下一個時段交界還有幾秒、這個時段有沒有借走換頁鍵、各頁 app 是否在線上。node／cap 只看一個螢幕。唯讀。"
+  args   = { node = "text?", cap = "text?", lang = "text?" }
   result = { ok = "bool", message = "text", schedules = "list<any>", now = "float" }
 
   [capability."hub.deploy".methods.schedule_set]
   summary = "設定一個螢幕的排程：slots 是 [{start, end, pages}]（本地時間 HH:MM，終點不含，可以跨午夜；所有時段合起來要剛好蓋滿 24 小時，有縫或重疊整份拒絕；每頁是一個 app，還沒上線到這個節點的會一起上線）。一個時段有兩頁以上時，平台借這個節點的兩顆鍵當上一頁／下一頁：prev_key／next_key 指定按鍵的能力 id，沒給就用板子宣告的第一組 LEFT／RIGHT。replace＝允許取代別的小專案；confirm＝同意新增的權限類別。只有一個時段一頁＝現在的行為（單一 app）。page_sound＝按鍵換頁時要不要先對同一個節點的 audio.tone 響一個短音（上一頁低、下一頁高）：沒給＝節點有 audio.tone 就響，節點沒有就略過；只有一頁或凍結時段按鍵不會換頁，也不響。"
-  args   = { node = "text", cap = "text?", slots = "list<any>", prev_key = "text?", next_key = "text?", replace = "bool?", confirm = "list<text>?", page_sound = "bool?" }
+  args   = { node = "text", cap = "text?", slots = "list<any>", prev_key = "text?", next_key = "text?", replace = "bool?", confirm = "list<text>?", page_sound = "bool?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?", schedule = "any?", deployed = "list<text>?" }
 
   [capability."hub.deploy".methods.schedule_clear]
   summary = "清除一個螢幕的排程，回到單一 app：留下 keep（沒給就是現在螢幕上那一頁），其他頁面從這個節點撤下。"
-  args   = { node = "text", cap = "text?", keep = "text?" }
+  args   = { node = "text", cap = "text?", keep = "text?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", keep = "text?" }
 
   [capability."hub.deploy".methods.status]
   summary = "線上狀態：每個上線的小專案（或指定 app）的一項 deployment，外加還沒上線的小專案（available：repo 裡有、正式場沒跑，附最新可上線版本、沒有就是還沒 commit）。readback＝true 時對在線的螢幕即時讀回畫面當證據（睡覺中的讀不到，會說明）。"
-  args   = { app = "text?", readback = "bool?" }
+  args   = { app = "text?", readback = "bool?", lang = "text?" }
   result = { deployments = "list<any>", available = "list<any>", now = "float", state_dir = "text" }
 
 # ---------------------------------------------------------------- 我的裝置（hub/devices.py）
@@ -949,7 +950,7 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
   [capability."hub.devices".methods.pair]
-  summary = "替一台要用網路連上來的裝置做金鑰（HMAC，docs/auth.md）：名字就是裝置的 id（1–32 個英數、點、減號、底線）。金鑰只在這個回覆裡出現一次，也存在狀態資料夾的 pairing.json（0600）；Hub 馬上認得它，重啟後也認得。"
+  summary = "替一台要用網路連上來的裝置做金鑰（HMAC，docs/reference/auth.md）：名字就是裝置的 id（1–32 個英數、點、減號、底線）。金鑰只在這個回覆裡出現一次，也存在狀態資料夾的 pairing.json（0600）；Hub 馬上認得它，重啟後也認得。"
   args   = { node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", node = "text?", key = "text?", node_id = "text?", listening = "bool?", hub_host = "text?", hub_port = "int?" }
 
@@ -960,7 +961,7 @@ permission = "control"
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
-# 認證握手（reserved topic auth，docs/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
+# 認證握手（reserved topic auth，docs/reference/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
 # 節點驗證通過再送 AuthResponse，Hub 驗證通過才開始處理宣告。nonce 各 16 bytes，proof 是 HMAC-SHA256（32 bytes）。
 [types.AuthHello]
 nonce = "bytes"

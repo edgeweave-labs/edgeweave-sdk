@@ -1,6 +1,6 @@
 """BorrowLink session：Stream binding（TCP）上的 HELLO／ACCEPT 與 Message 訊息收發。
 
-Stream binding（提案，見 docs/stream-binding.md）：TCP 上每個 frame 前面加
+Stream binding（提案，見 docs/reference/stream-binding.md）：TCP 上每個 frame 前面加
 channel(1 byte)＋length(2 bytes, big-endian)。P1 只做 profile=Message、RELIABLE 這條路徑。
 """
 import asyncio

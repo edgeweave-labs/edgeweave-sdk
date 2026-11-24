@@ -2,7 +2,7 @@
 
 A **model** describes one kind of board: its screen, buttons, sensors, pins and the capabilities it offers. One model is one TOML file,
 `<id>.toml`. The platform ships its models in `boards/`; yours live in the folder of the `boards_dir` setting
-(default `~/.local/share/edgeweave/boards/`, see [../configuration.md](../configuration.md)). In the UI and in the glossary this is a
+(default `~/.local/share/edgeweave/boards/`, see [configuration.md](configuration.md)). In the UI and in the glossary this is a
 **model**; in code and in this document it is a **board profile**.
 
 Why TOML: it matches `app.toml` and `plugin.toml`, it allows comments (sources and open questions can sit right next to the value), and it

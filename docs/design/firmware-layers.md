@@ -1,0 +1,80 @@
+# Firmware layering and the external libraries
+
+EdgeWeave's own code only carries the semantics that are specific to EdgeWeave. Everything generic lives in two external libraries, each with its own repository, tests and rules.
+**Dependencies only point downward, and the external libraries do not know EdgeWeave.**
+
+```
+ +- Host (Hub side, the platform) -----------------------------------------------------------+
+ |  Hub / CLI / apps: hub/, cli/, apps          <- capability semantics are in                |
+ |      | uses                                     contract/capabilities.toml                 |
+ |      v                                          (sys.firmware, sys.log: methods and types) |
+ |  link/  (the Python implementation of BorrowLink, tested with the golden vectors of        |
+ |          deps/borrowlink/docs/PROTOCOL.md)                                                 |
+ +------+---------------------------------------------------------------------------------+
+        | BorrowLink wire format (TCP stream binding / BLE GATT); no semantics at this layer
+ +------+- Device side (the platform's firmware) ---------------------------------------------+
+ |  board layer  firmware/idf/<board>/   pins, partition table, drivers, per-board differences |
+ |      | ew_compat_init(), ew_compat_attach(&plat)                                           |
+ |      v                                                                                     |
+ |  glue layer  firmware/idf/common/ew_compat/   only wires node_core's hooks to the Molt API  |
+ |      | implements the node_platform table             | calls Molt's public API            |
+ |      v                                                |                                    |
+ |  node_core  firmware/node_core   portable core:       |                                    |
+ |  declaration, RPC (including the sys.firmware and     |                                    |
+ |  sys.log protocol surface), authentication, sleep     |                                    |
+ |  cycle; does not know Molt                            |                                    |
+ |      | uses bl_driver (the connection layer)          |                                    |
+ +------+------------------------------------------------+------------------------------------+
+        v                                                v
+ +-----------------------------+        +----------------------------------------------+
+ | BorrowLink (deps/borrowlink) |        | Molt (deps/molt)                             |
+ | transport and codecs:        |        | everything about OTA, and other reusable      |
+ | session, frame, Message      |        | device features (the remote log ring buffer   |
+ | profile, stream binding,     |        | and its ESP_LOG hook)                         |
+ | BLE GATT                     |        | generic; does not know EdgeWeave              |
+ +-----------------------------+        +----------------------------------------------+
+   (the two libraries do not know each other, and neither knows any layer above)
+```
+
+The Linux platform layer `firmware/host` sits at the same level as the glue layer: it is also an implementation of node_core's platform, and it may include Molt's pure-C parts so they can be tested.
+
+## What each layer does
+
+| Layer | Responsible for | Must not | How to change it |
+|---|---|---|---|
+| **Molt** | Every detail of OTA: slot choice, header checks, erasing, writing, verifying, switching the boot partition, rollback and mark-valid, the refusal rules of a pushed update (`ota::PushUpdate`), and other reusable device features. The remote log ring buffer (`molt/logring.h`) and the `esp_log_set_vprintf` hook (`molt/remote_log.hpp`) are here too. | Know EdgeWeave: node_core, BorrowLink, the Hub, capability names, board names, EdgeWeave headers or serialisation. Keep parameters or extension points that nobody uses. | In its own repository, in small commits. Pure logic should be host-runnable C or C++ with Molt's own host tests (`tests/host/run.sh`); parts that need the ESP-IDF must build in `examples/component-smoke`; the README is updated with the change. The platform then only moves the `deps/molt` submodule pointer and never copies code. |
+| **BorrowLink** | Transport and codecs: sessions (HELLO, ACCEPT, seq, RESET), frames, the Message profile, the stream binding, the BLE GATT carriage, and generic transport features (generic fragmentation of large data, backpressure). | Know EdgeWeave's capabilities, the Hub, boards or Molt; know what OTA or logs mean (a firmware chunk or a log sequence number is semantics, not transport). | Only in the upstream repository. The wire format is defined only in its `docs/PROTOCOL.md`; a change to it comes with golden-vector tests, and both the Python implementation (`link/`) and the C driver are checked against the same vectors. The platform then only moves the `deps/borrowlink` pointer. Do not change it when you do not have to. |
+| **Glue layer** `ew_compat` | Map node_core's hooks (`ota_begin/write/finish/abort/info/mark_valid`, `restart`, `log_tail`) to the Molt API, one hook one call; install Molt's log hook at boot. | Contain any OTA or log logic; call `esp_ota_*`, `esp_partition_*` or similar ESP-IDF APIs directly; add decisions, retries or state. | In the platform repository, only the mapping. Logic always goes back to Molt. |
+| **Board layer** | Pins, partition table (`partitions.csv`), drivers, per-board settings. | Touch OTA or Molt; set `plat.ota_*` or `plat.log_tail`; call `esp_ota_*`, `ota::` or `remote_log::`. A board only calls the two glue-layer functions. | In the platform repository; follow the `board-bringup` skill. |
+| **node_core** | The portable core: send and receive through BorrowLink's `bl_driver`, authentication, capability declaration, the RPC protocol surface (the encoding of `sys.firmware` and `sys.log`), `display.scene`, the sleep cycle. | Know Molt: no Molt header, no `ota::`, `molt_` or `remote_log::`. No ring buffers or file writing. No wire formats of its own. | In the platform repository; the contract is only in `contract/capabilities.toml`. |
+| **Hub / CLI** | The capability pool, RPC routing, permissions, version comparison and the *semantics* of pushing firmware (which board gets which image, chunk size, timeouts, resume, log cursors), and `weave`. | Put semantics into BorrowLink or Molt. | In the platform repository. |
+
+## Where does a new feature go
+
+Ask in this order.
+
+1. Do its algorithm, state and ESP-IDF calls make sense in another project too? **Yes: it goes into Molt** (device side).
+2. Is it a generic transport or codec ability (needed whatever protocol runs on top)? **Yes: it goes into BorrowLink** (upstream repository, `docs/PROTOCOL.md`, golden vectors).
+3. Are its names, fields, sequence numbers, version comparison and "which board needs what" meaningful only for EdgeWeave? **Yes: it stays here.** The contract goes into
+   `contract/capabilities.toml`, the protocol surface into node_core, the host-side semantics into `hub/`. When node_core needs the generic part it only gets one more hook in
+   `node_platform`, typed with node_core's own types and not with an external library's.
+4. The glue layer gets one line that maps the hook to the Molt API. The board layer does not change.
+
+## An example: the remote log
+
+The ring buffer, sequence numbers, overflow, colour-code stripping and the `esp_log_set_vprintf` hook are in Molt. The RPC encoding of `sys.log.tail` is in node_core. The cursor and
+`weave device log` are in the Hub and the CLI. The `log_tail` hook calling `remote_log::read` is in the glue layer. A board only calls `ew_compat_init()` first thing in `app_main`.
+The ring buffer is kept in RTC memory that survives reboots and deep sleep (`remote_log::install_persistent`, with the memory declared by the glue layer), so the tail of the previous
+boot can be read after a restart; the boot separator line carries the boot count and the reason. The reason and count of a boot reach `node.sleep`'s `woke` data point through the `boot_info` hook
+(optional fields `reset` and `boot`).
+
+OTA works the same way: writing slots and verifying are all in Molt's `ota::Session` and `ota::PushUpdate`; chunk size and resume are in the Hub; the glue layer forwards; boards differ only in `partitions.csv`.
+Uploading a large image over BLE did not need a BorrowLink change: how large a chunk is is a decision of the semantic layer (it follows the peer's `max_rx` from HELLO), and splitting
+a frame is BorrowLink's session business anyway.
+
+## How the rules are enforced
+
+`tests/test_firmware_layers.py` pins the rules with source guards: board and glue layers must not contain `esp_ota_*`; the sources of Molt and BorrowLink must not mention EdgeWeave,
+node_core, the Hub or capability names; node_core must not mention Molt; and this document must exist with its rules. A failing guard means something was put in the wrong layer, not that the guard is too strict.
+Known historical exceptions: BorrowLink's `docs/`, `examples/` and `tests/interop` do mention EdgeWeave (they are demonstrations and interoperability tests, not the library itself), so the guard only scans the
+library's own sources (`include/`, `src/`, `profiles/`, `adapters/`).
