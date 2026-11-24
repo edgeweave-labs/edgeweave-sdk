@@ -615,11 +615,6 @@ void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen)
     reply_result(s, id, rlen);
 }
 
-void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error)
-{
-    reply_error(s, id, error);
-}
-
 static int method_allowed(const ew_cap *c, const char *method)
 {
     unsigned i;

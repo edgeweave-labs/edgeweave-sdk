@@ -141,11 +141,6 @@ static int pass_due(const ew_system *s)
     return !s->pass_ever || s->status_gen != s->pass_gen || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
 }
 
-int ew_fg_in_pass(const ew_system *s)
-{
-    return s->pass_active;
-}
-
 static void launch_ex(ew_system *s, const char *id, const char *notice, int pass);
 
 void ew_fg_go_home(ew_system *s, const char *notice)
@@ -312,7 +307,6 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     s->rt = r;
     ew_unlock(s);
     s->fg_kind = EW_FG_APP;
-    s->launched_ms = s->p.now_ms(s->p.ctx);
     s->launch_pass = pass;
     len = ew_apphost_init_msg(s, def, notice);
     if (len == 0) {

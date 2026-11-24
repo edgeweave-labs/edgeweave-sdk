@@ -3,13 +3,6 @@
 
 #include "ew_system.h"
 
-static const char *const k_role_label[EW_ROLE_COUNT] = {"HOME", "PREV", "NEXT", "VOL+", "VOL-", "ASSIST"};
-
-const char *ew_role_label(int role)
-{
-    return (role >= 0 && role < EW_ROLE_COUNT) ? k_role_label[role] : "";
-}
-
 void ew_keymap_default(ew_keymap *km)
 {
     km->role[EW_PKEY_LEFT] = EW_ROLE_HOME;

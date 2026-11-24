@@ -52,9 +52,6 @@ void ew_keymap_default(ew_keymap *km);
 void ew_keymap_from_settings(ew_keymap *km, int vol_own);
 /* 音量鍵當自己的鍵（app 綁得到 VOL+／VOL-），不再翻頁。 */
 void ew_keymap_vol_own(ew_keymap *km);
-/* 語意的名字（給 input.button 的 spec.label 對照；HOME 的名字存在，但沒有任何本機能力用它）。 */
-const char *ew_role_label(int role);
-
 /* 路由結果 */
 enum {
     EW_KACT_NONE = 0,
@@ -90,7 +87,6 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
 
 #define EW_REMOTE_OK 0
 #define EW_REMOTE_OFFLINE (-1)   /* 這個能力現在不在（Hub 斷線） */
-#define EW_REMOTE_ERR (-2)
 
 /* 從 Hub 借來的一個能力（bind 填；指標要活到 app 結束） */
 typedef struct {
@@ -267,8 +263,6 @@ int ew_system_setting(const ew_system *s, int which);
 unsigned ew_system_standby_min(const ew_system *s);
 /* 殘影債門檻的比例（殘影清除 少／平衡／多＝200／100／50％）：開機與改設定時已經交給 node_core（node_set_ghost_scale），這裡只給測試與顯示用。 */
 unsigned ew_system_ghost_scale_pct(const ew_system *s);
-/* 某個 app 放在首頁的大小：0 不放、1 小格、2 整排。沒有設過或 app 沒有小工具＝0（小工具首頁照它排）。 */
-int ew_system_home_slot(ew_system *s, const char *app_id);
 
 /* 關機畫面上方的裝置名稱：節點的顯示名稱（cfg.name，Hub 上看到的那個）；沒有名稱時 "PDA"。平台不寫死任何人的稱呼；
  * 太長畫不下的由關機畫面自己退回 "PDA"。指標活到 ew_system_free。 */

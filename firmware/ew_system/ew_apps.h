@@ -40,10 +40,6 @@ typedef struct {
     const char *def_s;           /* text 的預設值 */
 } ew_setting_decl;
 
-/* app 宣告的小工具大小（[widget] sizes）：位元 */
-#define EW_WIDGET_SMALL 1u
-#define EW_WIDGET_WIDE 2u
-
 typedef struct {
     const char *id;
     const char *name;            /* 顯示名稱（繁體中文） */
@@ -68,9 +64,6 @@ typedef struct {
     const uint8_t *icon;         /* app.toml 的 icon 轉成的 48×48、1 bit 點陣（288 位元組：每列 6 位元組、最高位元在左、1＝黑；直接就是 mask 元素的 bits）；NULL＝沒有，系統畫預設圖示 */
     uint16_t icon_len;
 } ew_app_def;
-
-#define EW_ICON_SIZE 48u
-#define EW_ICON_BYTES 288u
 
 /* app 的外框（ui.chrome）：狀態列與標題列由系統畫 */
 #define EW_CHROME_FULL 0u        /* 狀態列＋app 標題列 */
