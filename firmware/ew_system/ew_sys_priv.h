@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ew_swipe.h"
 #include "ew_system.h"
 #include "node_cbor.h"
 
@@ -136,7 +137,7 @@ struct ew_system {
     volatile unsigned home_posted;       /* 左鍵點過幾次（投遞當下就加一，並中止正在跑的那一輪） */
     unsigned home_taken;                 /* 已經處理的次數 */
     unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
-    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開 */
+    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開（待機中不吃：那一下接觸是上滑解鎖的起點；2＝滑動中解鎖，吃到放開、後面沒有 tap） */
     volatile int hub;
 
     /* 前景 */
@@ -172,6 +173,7 @@ struct ew_system {
     char standby_prev[40];
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
     int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
+    ew_swipe swipe;                      /* 待機頁的上滑解鎖手勢（ew_swipe.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
     int pass_active;
