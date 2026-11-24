@@ -147,6 +147,24 @@ typedef struct {
     char err[48];                 /* 失敗時（回 -1）：以代碼開頭，例如 "timeout: no answer in 10 s"（代碼：offline、timeout、dns、tls、too_large、cancelled、busy） */
 } ew_http_resp;
 
+/* ---------------------------------------------------------------- 儲存（SD 卡、內建儲存）
+ * app 放在 <根>/apps/<id>/（SPEC-METALIO §4.1-8）。系統層只用相對於根的路徑（"apps/<id>/app.cbor"，斜線分隔、不以斜線開頭、沒有 ".."），根怎麼對到實際的
+ * 檔案系統（SD 是 /sdcard，內建儲存是 sys 分區的 /sys）是平台的事。兩個儲存的介面一樣；SD 可能不在（present 回 0），內建儲存一直在（掛不上就沒有）。
+ * 讀的函式在 ui task 與 net task 都會被呼叫（安裝在 net task 寫暫存、ui task 換上），平台的實作要能同時用。 */
+enum { EW_STORE_SD = 0, EW_STORE_INTERNAL = 1, EW_STORE_COUNT = 2 };
+typedef int (*ew_fs_visit)(void *user, const char *name, int is_dir);      /* 回非 0＝停止 */
+typedef struct {
+    void *ctx;
+    int (*present)(void *ctx);                                              /* 1＝掛著、可以用 */
+    int (*list)(void *ctx, const char *dir, ew_fs_visit visit, void *user);  /* 列出資料夾裡每個項目的名字（不含 . 與 ..）；0＝成功，-1＝沒有這個資料夾 */
+    int (*stat)(void *ctx, const char *path, int *is_dir, size_t *len);     /* 0＝存在（檔案給大小，資料夾 len＝0）；-1＝不存在 */
+    int (*read)(void *ctx, const char *path, size_t offset, void *buf, size_t cap, size_t *len);   /* 從 offset 讀最多 cap 個位元組；0＝成功 */
+    int (*mkdir)(void *ctx, const char *path);                              /* 0＝建好了（本來就有也是 0） */
+    int (*write)(void *ctx, const char *path, size_t offset, const void *data, size_t len);        /* offset 0＝建立（有就清空）；其他＝接在檔尾（offset 要等於現在的大小）；0＝成功 */
+    int (*rename)(void *ctx, const char *from, const char *to);             /* 目標不存在時才保證成功；0＝成功 */
+    int (*remove)(void *ctx, const char *path);                             /* 一個檔案或一個空資料夾；0＝成功 */
+} ew_fs;
+
 typedef struct {
     void *ctx;
     uint32_t (*now_ms)(void *ctx);                           /* 單調時間（毫秒，會繞回） */
@@ -176,6 +194,8 @@ typedef struct {
     int (*http)(void *ctx, const ew_http_req *rq, uint8_t *body_buf, ew_http_resp *rs);
     /* 震動一下 ms 毫秒（haptic.pulse）；NULL＝這台板子沒有馬達，能力不出現。回 0＝成功 */
     int (*haptic)(void *ctx, int ms);
+    /* ---- 儲存（下標是 EW_STORE_*）：NULL＝這個儲存不存在（沒有 SD 插槽的板子）。app 從這裡載入、安裝到這裡。 */
+    const ew_fs *fs[EW_STORE_COUNT];
 } ew_sysplat;
 
 
@@ -280,7 +300,26 @@ unsigned ew_system_ghost_scale_pct(const ew_system *s);
  * 太長畫不下的由關機畫面自己退回 "PDA"。指標活到 ew_system_free。 */
 const char *ew_system_device_title(const ew_system *s);
 
+/* ---- app 的儲存與安裝（appcat.c、install.c）
+ * SD 卡插入或拔出、內建儲存的內容被改了（平台偵測到 SD 狀態變化時呼叫；任何 task）：下一輪 ew_system_step 重新掃描 app。前景的 app 不受影響（它的 def 內容沒變）；
+ * 它沒了或變了就回首頁。 */
+void ew_system_storage_changed(ew_system *s);
+/* Hub 經節點（sys.install）送來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標，kind 是 "sys.install"。begin／chunk 在這個 task 寫暫存資料夾，
+ * commit／remove／rollback 只排好請求、由 ui task 在下一輪動手（只有 ui task 動 app 目錄與 app 表）；status 讀進度與結果。 */
+/* ew_system_ext_call 同時處理 ui.widget 與 sys.install */
+
 /* ---- 觀察（測試與關於頁用） */
+/* 目錄裡第 i 個 app（依 order、id；內建與各儲存的都有，被蓋掉的不在）；沒有第 i 個回 0 */
+typedef struct {
+    const char *id;
+    const char *version;
+    const char *rev;
+    int src;                      /* EW_SRC_* */
+    int system;
+    int hidden;
+    int has_prev;
+} ew_app_info;
+int ew_system_app_info(const ew_system *s, unsigned i, ew_app_info *out);
 enum { EW_FG_NONE = 0, EW_FG_APP = 1, EW_FG_REMOTE = 2 };
 typedef struct {
     int fg_kind;

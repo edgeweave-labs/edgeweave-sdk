@@ -111,6 +111,10 @@
 #   - sys.settings 加方法 app_perm，PermEntry 多選用的 key、options（非系統 app 的權限可以在設定頁改：自動／先問我／不允許）。
 #   全部是新名字或選用欄位：沒宣告它們的節點（其他板子、舊韌體）與沒用它們的 app 照舊，舊 app 在新韌體上照跑，
 #   不認識的方法回 not_supported 而不是當掉，所以 contract_version 不變（仍是 0）。app.toml 另有選用的 [ui] chrome、[refresh] min_seconds／max_seconds，不是契約的一部分（hub/apphost.py 讀）。
+# App 放在哪裡（2026-11-24，APP-1；docs/design/metalio-apps.md）：
+#   - sys.app.get 的回覆多選用的 version（app.toml 的 version）、rev（安裝來源的版本識別）、store（builtin／sd／internal：這個 app 裝在哪裡）：選用欄位，舊 app 照舊。
+#   - sys.apps.list 的 AppEntry.tag：SD 卡上的 app 是 "SD"，內建與內建儲存的是空字串。
+#   全部是選用欄位與已有欄位的新值，所以 contract_version 不變。
 
 contract_version = 0
 
@@ -765,7 +769,7 @@ permission = "control"
 id      = "text"
 name    = "text"   # 顯示名稱（繁體中文）
 mark    = "text"   # 圖示上的一個字
-tag     = "text"   # 角標：空字串＝內建；SD、遠端
+tag     = "text"   # 角標：空字串＝內建或內建儲存裡的 app；SD＝SD 卡上的 app；遠端
 current = "bool"   # 目前的前景
 icon    = "bytes?" # 48×48、1 bit 的圖示（288 位元組，每列 6 位元組、最高位元在左、1＝黑，就是 mask 元素的 bits）；沒有＝app 沒有宣告圖示，由畫的人畫預設圖示（圓角方塊加名稱第一個字）
 
@@ -1007,9 +1011,9 @@ permission = "control"
   type = "AppLife"
 
   [capability."sys.app".methods.get]
-  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）。"
+  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）。"
   args   = {}
-  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?" }
+  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?" }
 
   [capability."sys.app".methods.keep_awake]
   summary = "請系統先不要進待機：seconds 秒內（1–600，超過 600 當 600）螢幕與系統保持清醒；seconds＝0 取消。每次呼叫重新計時（不累加），app 離開前景就自動取消；USB 插著本來就不待機。回覆的 seconds 是實際答應的秒數。只拿來做「正在做事」的時候（例如倒數、同步中），不要永遠開著。"

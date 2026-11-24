@@ -60,13 +60,15 @@ void ew_system_free(ew_system *s)
     ew_free(s, s->lastshow);
     ew_free(s, s->stash);
     ew_widgets_free(s);
+    ew_appcat_free(s);
     s->p.alloc(s->p.ctx, s, 0);
 }
 
 int ew_system_start(ew_system *s)
 {
     const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
-    if (ew_fg_find(home) == NULL) {
+    ew_appcat_scan(s);                     /* 內建的、SD 卡的、內建儲存的 app：同一支解析器、同一張目錄 */
+    if (ew_app_find(s, home) == NULL) {
         return -1;
     }
     ew_widgets_init(s);                    /* 宣告了 [widget] 的 app 先佔一格、讀回上次存的快照與順序（首頁一開機就有內容） */
@@ -462,7 +464,7 @@ static void apply(ew_system *s, const ew_kact *a)
         ew_fg_go_home(s, NULL);
         break;
     case EW_KACT_ASSISTANT:
-        if (ew_fg_find("assistant") != NULL) {
+        if (ew_app_find(s, "assistant") != NULL) {
             ew_fg_launch(s, "assistant", NULL);                 /* 側上鍵：個人助理 */
         } else {
             ew_logf(s, "assistant key: no assistant app is installed; nothing to open");   /* 沒裝：什麼都不做、不刷畫面 */
@@ -759,6 +761,9 @@ void ew_system_step(ew_system *s)
     ew_ev e;
     int guard;
 
+    if (s->apps_dirty) {                    /* SD 卡插拔、安裝完成：重掃 app（只有這裡動目錄） */
+        ew_appcat_rescan(s);
+    }
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
         handle_event_measured(s, &e);
     }

@@ -36,8 +36,8 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         ncbor_w w;
         unsigned i, count = 0;
         const int has_stash = s->stash_len > 0;
-        for (i = 0; i < ew_sysapps_count; ++i) {
-            if (!ew_sysapps[i].hidden) {
+        for (i = 0; i < ew_app_count(s); ++i) {
+            if (!ew_app_at(s, i)->hidden) {
                 ++count;
             }
         }
@@ -45,12 +45,12 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         ncbor_w_map(&w, 1);
         ncbor_w_text(&w, "apps");
         ncbor_w_array(&w, count + (has_stash ? 1u : 0u));
-        for (i = 0; i < ew_sysapps_count; ++i) {
-            const ew_app_def *d = &ew_sysapps[i];
+        for (i = 0; i < ew_app_count(s); ++i) {
+            const ew_app_def *d = ew_app_at(s, i);
             if (d->hidden) {
                 continue;
             }
-            put_entry(&w, d->id, d->name, d->mark, "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len);
+            put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len);
         }
         if (has_stash) {                    /* Hub 上的 app 借這塊螢幕送來的最後一張畫面 */
             put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0);
@@ -86,7 +86,7 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         if (!(idl == 7 && memcmp(id, "~remote", 7) == 0)) {
             char tmp[40];
             snprintf(tmp, sizeof(tmp), "%.*s", (int)idl, id);
-            if (ew_fg_find(tmp) == NULL) {
+            if (ew_app_find(s, tmp) == NULL) {
                 snprintf(err, sizeof(err), "找不到這個 app：%.30s", tmp);
                 return ew_result_error(s, err);
             }

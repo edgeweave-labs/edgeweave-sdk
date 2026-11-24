@@ -136,7 +136,7 @@ const char *ew_perm_gate(ew_system *s, int perm)
     if (s->fg_perm[perm] == EW_PERM_DENY) {
         return "denied: the owner did not allow this app to do that (settings > App)";
     }
-    if (ew_fg_find("ask") == NULL) {
+    if (ew_app_find(s, "ask") == NULL) {
         return "denied: this app has to be allowed first (settings > App)";
     }
     snprintf(s->ask_app, sizeof(s->ask_app), "%s", s->fg_def->id);        /* 排好詢問頁：這一輪處理完才換 */

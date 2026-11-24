@@ -9,17 +9,6 @@ static const char *home_id(const ew_system *s)
     return s->p.home_id != NULL ? s->p.home_id : "home";
 }
 
-const ew_app_def *ew_fg_find(const char *id)
-{
-    unsigned i;
-    for (i = 0; i < ew_sysapps_count; ++i) {
-        if (strcmp(ew_sysapps[i].id, id) == 0) {
-            return &ew_sysapps[i];
-        }
-    }
-    return NULL;
-}
-
 /* ---- rt_platform（核心要的東西，全由系統層轉給平台） */
 
 static double rt_now(void *ctx)
@@ -33,9 +22,36 @@ static int rt_load(void *ctx, const char *relpath, const char **buf, size_t *len
     ew_system *s = (ew_system *)ctx;
     unsigned i;
 
-    (void)why;
+    if (why != NULL) {
+        *why = "讀取失敗";
+    }
     if (s->fg_def == NULL) {
         return RT_LOAD_NOT_FOUND;
+    }
+    if (s->fg_def->src != EW_SRC_BUILTIN) {          /* SD 卡或內建儲存上的 app：檔案在它的資料夾裡，用的時候才讀（讀完 rt_unload 釋放） */
+        const ew_fs *fs = s->p.fs[s->fg_def->src - 1];
+        char path[EW_APP_ID_MAX + 96];
+        size_t n = 0;
+        int is_dir = 0;
+        uint8_t *mem;
+        unsigned slot;
+        if (fs == NULL || ew_app_file_path(s->fg_def, relpath, path, sizeof(path)) != 0 || fs->stat(fs->ctx, path, &is_dir, &n) != 0 || is_dir) {
+            return RT_LOAD_NOT_FOUND;
+        }
+        for (slot = 0; slot < 2 && s->loaded[slot] != NULL; ++slot) {
+        }
+        if (slot == 2 || n > 262144u) {
+            return RT_LOAD_TOO_LONG;
+        }
+        mem = (uint8_t *)ew_alloc(s, n + 1u);
+        if (mem == NULL || fs->read(fs->ctx, path, 0, mem, n, &n) != 0) {
+            ew_free(s, mem);
+            return RT_LOAD_FAIL;
+        }
+        s->loaded[slot] = mem;
+        *buf = (const char *)mem;
+        *len = n;
+        return RT_LOAD_OK;
     }
     for (i = 0; i < s->fg_def->nfiles; ++i) {
         if (strcmp(s->fg_def->files[i].path, relpath) == 0) {
@@ -49,8 +65,15 @@ static int rt_load(void *ctx, const char *relpath, const char **buf, size_t *len
 
 static void rt_unload(void *ctx, const char *buf)
 {
-    (void)ctx;
-    (void)buf;
+    ew_system *s = (ew_system *)ctx;
+    unsigned slot;
+
+    for (slot = 0; slot < 2; ++slot) {
+        if (s->loaded[slot] != NULL && (const char *)s->loaded[slot] == buf) {
+            ew_free(s, s->loaded[slot]);
+            s->loaded[slot] = NULL;
+        }
+    }
 }
 
 static void *rt_alloc(void *ctx, void *ptr, size_t n)
@@ -132,8 +155,8 @@ static int pass_due(const ew_system *s)
 {
     unsigned i;
     int any = 0;
-    for (i = 0; i < ew_sysapps_count; ++i) {
-        any = any || ew_sysapps[i].widget_pass;
+    for (i = 0; i < ew_app_count(s); ++i) {
+        any = any || ew_app_at(s, i)->widget_pass;
     }
     if (!any) {
         return 0;
@@ -156,8 +179,8 @@ void ew_fg_go_home(ew_system *s, const char *notice)
         s->pass_i = 0;
         snprintf(s->pass_notice, sizeof(s->pass_notice), "%s", notice != NULL ? notice : "");
     }
-    while (s->pass_i < ew_sysapps_count) {
-        const ew_app_def *d = &ew_sysapps[s->pass_i++];
+    while (s->pass_i < ew_app_count(s)) {
+        const ew_app_def *d = ew_app_at(s, s->pass_i++);
         if (d->widget_pass) {
             launch_ex(s, d->id, NULL, 1);
             return;
@@ -207,7 +230,7 @@ static void lock_set(ew_system *s, int on)
 void ew_fg_standby(ew_system *s, int on)
 {
     if (on) {
-        if (s->standby || ew_fg_find(EW_LOCK_APP_ID) == NULL) {
+        if (s->standby || ew_app_find(s, EW_LOCK_APP_ID) == NULL) {
             lock_set(s, s->standby);
             return;
         }
@@ -259,7 +282,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     if (strcmp(id, EW_LOCK_APP_ID) != 0) {
         lock_set(s, 0);
     }
-    def = ew_fg_find(id);
+    def = ew_app_find(s, id);
     ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
     ew_fg_stop(s);
     if (def == NULL) {
