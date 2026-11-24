@@ -1,47 +1,60 @@
-/* 按鍵路由：實體鍵 → 語意（SPEC-METALIO §11-4）。純函式與小狀態機，沒有平台相依；對照表是資料（ew_keymap）。 */
+/* 按鍵路由：實體鍵 → 語意。純函式與小狀態機，沒有平台相依；對照表是資料（ew_keymap），有哪幾顆鍵、哪顆屬於系統是 shell 的資料（ew_keys）。 */
 #include <string.h>
 
 #include "ew_system.h"
 
-void ew_keymap_default(ew_keymap *km)
+/* 屬於系統的鍵：HOME 鍵與助理鍵的語意是固定的，對照表改不了（kv 裡舊的設定直接忽略） */
+static void pin_system_keys(const ew_keys *keys, ew_keymap *km)
 {
-    km->role[EW_PKEY_LEFT] = EW_ROLE_HOME;
-    km->role[EW_PKEY_MIDDLE] = EW_ROLE_PREV;
-    km->role[EW_PKEY_RIGHT] = EW_ROLE_NEXT;
-    km->role[EW_PKEY_VOL_UP] = EW_ROLE_NEXT;
-    km->role[EW_PKEY_VOL_DOWN] = EW_ROLE_PREV;
-    km->role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;      /* 側上鍵固定是個人助理（kv 裡舊的 side 設定直接忽略） */
-}
-
-void ew_keymap_vol_own(ew_keymap *km)
-{
-    ew_keymap_default(km);
-    km->role[EW_PKEY_VOL_UP] = EW_ROLE_VOL_UP;
-    km->role[EW_PKEY_VOL_DOWN] = EW_ROLE_VOL_DOWN;
-}
-
-void ew_keymap_from_settings(ew_keymap *km, int vol_own)
-{
-    if (vol_own) {
-        ew_keymap_vol_own(km);
-    } else {
-        ew_keymap_default(km);
+    if (keys->home_pkey >= 0) {
+        km->role[keys->home_pkey] = EW_ROLE_HOME;
+    }
+    if (keys->assistant_pkey >= 0) {
+        km->role[keys->assistant_pkey] = EW_ROLE_ASSISTANT;
     }
 }
 
-void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km)
+static void from_table(const ew_keys *keys, const int8_t table[EW_KEYS_MAX], ew_keymap *km)
+{
+    int i;
+
+    for (i = 0; i < EW_KEYS_MAX; ++i) {
+        km->role[i] = i < keys->nkeys ? table[i] : (int8_t)EW_ROLE_NONE;
+    }
+    pin_system_keys(keys, km);
+}
+
+void ew_keymap_default(const ew_keys *keys, ew_keymap *km)
+{
+    from_table(keys, keys->role_default, km);
+}
+
+void ew_keymap_vol_own(const ew_keys *keys, ew_keymap *km)
+{
+    from_table(keys, keys->role_vol_own, km);
+}
+
+void ew_keymap_from_settings(const ew_keys *keys, ew_keymap *km, int vol_own)
+{
+    if (vol_own) {
+        ew_keymap_vol_own(keys, km);
+    } else {
+        ew_keymap_default(keys, km);
+    }
+}
+
+void ew_keyroute_init(ew_keyroute *kr, const ew_keys *keys, const ew_keymap *km)
 {
     memset(kr, 0, sizeof(*kr));
+    kr->keys = keys;
     kr->map = *km;
-    kr->map.role[EW_PKEY_LEFT] = EW_ROLE_HOME;   /* 左鍵永遠屬於系統，對照表改不了 */
-    kr->map.role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;   /* 側上鍵固定是個人助理 */
+    pin_system_keys(keys, &kr->map);
 }
 
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km)
 {
     kr->map = *km;
-    kr->map.role[EW_PKEY_LEFT] = EW_ROLE_HOME;
-    kr->map.role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;
+    pin_system_keys(kr->keys, &kr->map);
 }
 
 static int put(ew_kact out[], int n, int max, int act, int role, int code, int pkey)
@@ -65,7 +78,7 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
 {
     int n = 0, role;
 
-    if (pkey < 0 || pkey >= EW_PKEY_COUNT || code < EW_KEY_DOWN || code > EW_KEY_LONG) {
+    if (pkey < 0 || pkey >= kr->keys->nkeys || code < EW_KEY_DOWN || code > EW_KEY_LONG) {
         return 0;
     }
     if (code == EW_KEY_DOWN) {
@@ -73,19 +86,19 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
     } else if (code == EW_KEY_UP) {
         kr->held[pkey] = 0;
     }
-    if (pkey == EW_PKEY_LEFT) {
+    if (pkey == kr->keys->home_pkey) {
         if (code == EW_KEY_CLICK) {
             n = put(out, n, max, EW_KACT_HOME, EW_ROLE_HOME, code, pkey);
         } else if (code == EW_KEY_LONG) {
             n = put(out, n, max, EW_KACT_NOTIFY, EW_ROLE_HOME, code, pkey);
         }
-        return n;                       /* 左鍵的 down／up 只有系統看，app 拿不到 */
+        return n;                       /* HOME 鍵的 down／up 只有系統看，app 拿不到 */
     }
     role = kr->map.role[pkey];
     if (role <= EW_ROLE_HOME || role >= EW_ROLE_COUNT) {
         return 0;
     }
-    if (role == EW_ROLE_ASSISTANT) {    /* 側上鍵：系統自己用（打開個人助理），app 看不到這顆鍵；不刷新畫面 */
+    if (role == EW_ROLE_ASSISTANT) {    /* 助理鍵：系統自己用（打開個人助理），app 看不到這顆鍵；不刷新畫面 */
         return code == EW_KEY_CLICK ? put(out, n, max, EW_KACT_ASSISTANT, role, code, pkey) : 0;
     }
     if (kr->soft & (1u << pkey)) {      /* app 自訂的軟鍵（sys.softkeys）：click／long 是 app 的 press，down／up 吃掉；全域的上一頁／下一頁不送 */

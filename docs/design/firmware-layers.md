@@ -91,3 +91,15 @@ a frame is BorrowLink's session business anyway.
 node_core, the Hub or capability names; node_core must not mention Molt; and this document must exist with its rules. A failing guard means something was put in the wrong layer, not that the guard is too strict.
 Known historical exceptions: BorrowLink's `docs/`, `examples/` and `tests/interop` do mention EdgeWeave (they are demonstrations and interoperability tests, not the library itself), so the guard only scans the
 library's own sources (`include/`, `src/`, `profiles/`, `adapters/`).
+
+## The system layer: what is generic and what is one device's
+
+`firmware/ew_system` is the portable system layer above node_core (app host, foreground switching, key routing, providers, chrome, the lock state machine, the power policy as a pure function, the gestures).
+It is split in two, and `firmware/ew_system/BOUNDARY.toml` lists every file as `sdk` (generic, goes to the `edgeweave-sdk` repository) or `metalio` (one device's, goes to the downstream repository).
+
+- **The SDK files carry no fact about a device.** Everything that differs between devices is one const `ew_shell` (`ew_shell.h`): the physical keys (how many, the role table, which key is the system's HOME and the assistant, the soft key keys and where their labels sit, the rescue key and its seconds),
+  the lock screen layout (clock block, slider), the numbers of the power policy (`ew_power_profile`: standby, sync, deep sleep, battery, CPU frequency) and the default device title.
+  The board layer prepares it and hands it over in `ew_sysplat.shell` (`ew_system_new` refuses to start without one). The mechanisms only read it; they have no key names, no panel coordinates and no battery numbers of their own.
+- **The device side holds the shell and what is drawn at its factory key positions**: `firmware/ew_system/metalio/` (`metalio_shell.[ch]` with the key names and the numbers, `shutdown_screen.[ch]`), compiled by the board's own `main` component, never by the shared `ew_system_idf` component. The board layer (`firmware/idf/metalio`), the system apps (`firmware/sysapps`) and the device tests go with it.
+- **Enforcement.** `tests/test_sdk_boundary.py` checks that `BOUNDARY.toml` lists every file under `firmware/ew_system` exactly once and that every listed path exists, and scans every `sdk` file for the device's name, its key and slider constants, factory markers and panel geometry used as layout; a failure means a fact was put on the wrong side.
+  `tests/test_ew_shell.py` drives the mechanisms with a shell that is not the shipped one, so a number left behind in a mechanism shows up as a wrong answer.

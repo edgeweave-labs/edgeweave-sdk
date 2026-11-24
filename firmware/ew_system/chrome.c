@@ -7,7 +7,7 @@
  * 畫的方式：app 的每一次 show 經過 apphost 時，scene_compose.c 把外框的元素附加在場景的 elements 最後面（疊在最上面）才交給節點：先擦白（app 不小心畫進去的看不到）、再畫上去。
  * 場景最後一張（pre-compose）記在 s->lastshow：分鐘到了、未讀數或連線變了，系統拿它重畫外框（ew_chrome_refresh），不用 app 重畫。
  *
- * 版面（480 × 800，1 bit）：
+ * 版面（寬高是板子宣告的場景，1 bit；下面的 y 是由上往下的位置）：
  *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池、網路、鈴鐺與未讀數；y＝36–37 一條粗線。
  *   標題列 y＝38–97（full）：28 px 標題（有返回箭頭時右移）、右邊的齒輪（app 有設定頁才有）、y＝96–97 一條線。
  *   軟鍵窄帶（有標籤時）：最下面 36 px。 */
@@ -265,10 +265,9 @@ static void build_title(ew_items *c)
     ew_items_rect(c, 20, (int)(EW_CHROME_BAR_H + EW_CHROME_TITLE_H) - 2, W - 40, 2, "black", 1, 0);
 }
 
-/* 軟鍵窄帶：擦白、細線、兩顆鍵的標籤（中心對著實體鍵 x＝240、400） */
+/* 軟鍵窄帶：擦白、細線、兩顆鍵的標籤（中心對著實體鍵，x 是 shell 的 soft_x） */
 static void build_strip(ew_items *c)
 {
-    static const int key_x[EW_SK_KEYS] = {240, 400};
     ew_system *s = c->s;
     const int W = ew_screen_w(s), y0 = ew_screen_h(s) - (int)EW_SK_STRIP_H;
     int k;
@@ -280,7 +279,7 @@ static void build_strip(ew_items *c)
         if (s->sk_label[k][0] == '\0') {
             continue;
         }
-        mw = ew_items_text(c, BAR_TEXT_PX, s->sk_label[k], key_x[k], 0, 150, 2, &mh);
+        mw = ew_items_text(c, BAR_TEXT_PX, s->sk_label[k], s->p.shell->keys.soft_x[k], 0, 150, 2, &mh);
         if (mw > 0) {
             ew_item *it = &c->it[c->n - 1];
             if (it->x + mw > W - 2) {

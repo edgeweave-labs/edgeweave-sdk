@@ -1,4 +1,4 @@
-/* sys.install：Hub 推送安裝、更新、退回、移除 app（SPEC-METALIO §4.1-8、docs/design/metalio-apps.md）。
+/* sys.install：Hub 推送安裝、更新、退回、移除 app（見裝置的 app 設計文件）。
  *
  * 流程（安裝不是韌體 OTA：不碰任何 app 分區，只寫 app 資料夾）：
  *   begin   Hub 說要裝哪個 app（id、版本識別、目標儲存、檔案清單：路徑、大小、sha256、權限）。裝置選儲存（SD 不在才退回內建儲存）、清掉舊的暫存，建 apps/<id>.new/。

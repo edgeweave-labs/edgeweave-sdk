@@ -1,4 +1,4 @@
-/* ui.widget：首頁的小工具（快照模式，SPEC-METALIO §11-10）。
+/* ui.widget：首頁的小工具（快照模式）。
  *
  * App 有新資料時發布一張「小工具畫面」（以小工具左上角為原點的場景片段，加上大小）；系統只存最後一張、負責排版，App 沒在跑也照樣顯示。
  * 快照放 PSRAM（plat.alloc），同時經 plat.kv_put 存進 sys 分區（重開機後首頁照樣有內容）；每個 app 一份、上限 EW_WIDGET_MAX_BYTES。
