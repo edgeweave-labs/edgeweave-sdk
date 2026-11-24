@@ -220,18 +220,27 @@ void ew_system_scene_stash(void *s, const uint8_t *cbor, size_t len);
 int ew_system_poll_key(ew_system *s, int *role, int *code);
 int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
-/* ---- 待機＝鎖定畫面（T8）：系統層是「鎖著沒有」的唯一擁有者，電源迴圈只發請求、只問答案。
- * 電源政策決定進待機（閒置、電源鍵短按）時呼叫 ew_system_standby(s, 1)，畫面換成待機頁；之後任何一顆實體鍵就回到原來那一頁，
- * 觸控只有「把待機頁下方的滑桿往右拖到底」才算（ew_swipe.c：第一個看到的點在左 70%、到軌道寬度的 80%、往右至少 100 px、水平壓過垂直）；輕點、短拖、別處的拖在待機中被吃掉、
- * 什麼都不做，不重畫。回去的那一下接觸（或按鍵）不送給 app。light sleep 被觸控叫醒的接觸不用另外處理：它的點照常進滑桿判斷。
- * on＝0 是「電源迴圈那邊已經判斷離開了」（電源鍵），沒鎖著就什麼都不做。可以從任何 task 呼叫（只投遞、不碰 Lua）。重複請求不會重複投遞。
- * ew_system_lock_state：EW_LOCK_OFF（沒鎖）、EW_LOCK_PENDING（已請求，待機頁還沒畫好：不能睡）、EW_LOCK_ON（待機頁在畫面上）；*since_ms（可為 NULL）＝這一次鎖定的開始時間
- * （PENDING 與 ON 才有意義；平台的 now_ms 時間軸）。開機鎖著也有（ew_boot_locked）。
- * ew_system_timer_wake：light sleep 的計時器醒來（每 10 分鐘）：待機頁重畫一次時鐘；不在待機就什麼都不做。 */
+/* ---- Standby = the lock screen (T8). The system layer is the only owner of the lock; the power loop only asks and only requests.
+ * The power policy decides to enter standby (idle, a short press of the power key) and calls ew_system_standby(s, 1): the screen becomes the lock screen. Then the device accepts exactly two things:
+ *   - the slider: a drag of the knob at the bottom of the lock screen to the right end (ew_swipe.c: the first point in the left 70 %, to 80 % of the track, at least 100 px to the right, more horizontal than vertical).
+ *     Anything else on the screen (a tap, a short drag, a drag elsewhere) is eaten and draws nothing;
+ *   - the power key: a short press is ew_system_standby(s, 0) from the power loop (the key never reaches the system layer); a long press shuts down (also the power loop).
+ * Every other key (the bottom keys 1 to 3, the side key 4, the volume keys 5 and 6) is dropped in ew_system_post_key, before it is queued: no event, no redraw. The key that unlocks is gone; the rule is in ew_system.c.
+ * The unlock puts back whatever was in the foreground before the standby, including a remote app (`~remote`); the contact (or press) that unlocked is not sent to it.
+ * on = 0 is "the power loop decided to leave" (the power key); nothing happens when it is not locked. Callable from any task (it only queues). A repeated request is not queued again.
+ * ew_system_lock_state: EW_LOCK_OFF, EW_LOCK_PENDING (requested, the lock screen is not drawn yet: do not sleep), EW_LOCK_ON (the lock screen is on the screen); *since_ms (may be NULL) = when this lock began
+ * (meaningful for PENDING and ON; the now_ms time line of the platform). A boot that lands locked has it too (ew_boot_locked).
+ * ew_system_timer_wake: the power loop woke the CPU at a minute boundary (or for a sync window): the ui task runs its step, and the step draws the minute of the lock screen (lockscreen.c; no Lua, no radio).
+ * ew_system_lock_redraw: a sync window ended: the lock screen app is started again so its widgets and battery are drawn from the new data (invisible when nothing changed).
+ * ew_system_busy: something the wakes asked for is not finished (the tick is not drawn, the redraw is not drawn) or input is queued: the power loop must not sleep yet.
+ * ew_system_lock_ticks: the minute ticks of the lock screen since boot (the T0 count of the power record). */
 enum { EW_LOCK_OFF = 0, EW_LOCK_PENDING = 1, EW_LOCK_ON = 2 };
 void ew_system_standby(ew_system *s, int on);
 int ew_system_lock_state(ew_system *s, uint32_t *since_ms);
 void ew_system_timer_wake(ew_system *s);
+void ew_system_lock_redraw(ew_system *s);
+int ew_system_busy(ew_system *s);
+unsigned ew_system_lock_ticks(const ew_system *s);
 
 /* ---- 小工具與通知（T8） */
 /* Hub 上的 app 經節點（ui.widget）發來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標。kind 只認 ui.widget。 */

@@ -69,7 +69,8 @@
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
 #   - 2026-11-23 加選用的 display.scene.spec.partial_clean（bool?，省略或 false＝照舊）：局部刷新會留殘色（偏藍）的面板，局部之後的下一次醒來就算沒變也整頁一次。
 #   - 2026-11-24 加選用的 display.scene.spec.partial_area_pct（int?）與 clean_fast（bool?）（Metalio 顯示優化）：單次局部的面積上限、清殘影用快速整頁；省略或 0／false＝照舊，所以 contract_version 不變。
-#     show 的 refresh 參數不變（app 不選波形，只有 auto／full／partial 三種提示）。
+#     show 的 refresh 參數不變（app 不選波形，只有提示）。
+#   - 2026-11-24 RefreshMode 加 ambient（沒有人在操作的畫面：鎖定畫面與進出它的更新）：新的列舉值，不帶它的呼叫端照舊，所以 contract_version 不變。節點只看債、不搭便車（firmware/node_core/node_refresh.h 的 6a）。
 #   - 2026-11-24 殘影債取代「連續局部幾次」：加選用的 display.scene.spec.ghost_hard（int?，省略或 0＝不支援局部刷新）與 ghost_low（int?）。
 #     每次局部刷新依改變的像素數替 16x16 的格子記債，整頁歸零；大更新（改變外框 ≥ 40％）而且全螢幕最大債 ≥ ghost_low 就搭便車整頁，小更新碰到的格子債 ≥ ghost_hard 才整頁（firmware/node_core/node_refresh.h）。
 #     partial_max、partial_budget_pct、full_after_s 在新韌體不再有作用（節點核心和 Hub 都不讀）；欄位留在這裡只因為已經出貨的舊韌體還會宣告它們，嚴格驗證不能把它們當錯誤（刪欄位是不相容的改動）。
@@ -135,8 +136,9 @@ Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 # show 的 refresh 參數：auto（預設）＝節點自己決定（畫面完全沒變就不刷、改變的範圍小就只刷那一塊、殘影債高了就搭大更新或在債最高的格子上整頁）；
 # full＝這次一定整頁刷新、殘影債歸零（畫面沒變也刷；Hub 每天夜間用它把局部刷新累積的偏色洗掉）；
-# partial＝這次強制局部刷新、不看殘影債與面積（只給實驗用：債沒有人替你清，白色會逐次偏藍；不支援局部的螢幕當 auto）。
-RefreshMode = ["auto", "full", "partial"]
+# partial＝這次強制局部刷新、不看殘影債與面積（只給實驗用：債沒有人替你清，白色會逐次偏藍；不支援局部的螢幕當 auto）；
+# ambient＝沒有人在操作的畫面（鎖定畫面、時鐘牆）：只看殘影債，不搭便車整頁——碰到的格子債到 ghost_hard 才整頁，其他都局部（2026-11-24）。
+RefreshMode = ["auto", "full", "partial", "ambient"]
 ButtonEvent = ["down", "up", "click", "long"]
 TouchKind   = ["tap", "down", "move", "up"]
 WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
@@ -205,7 +207,8 @@ permission = "control"
 refresh（選用，預設 auto）：電子紙怎麼刷新。auto＝節點自己決定：新畫面和面板上的舊畫面完全一樣就不刷新（也不重存畫面）；改變的外框不超過 spec.partial_area_pct（預設整頁一半）、而且（大更新時）全螢幕的殘影債還沒到 spec.ghost_low、（小更新時）碰到的格子的債還沒到 spec.ghost_hard，就只刷那一塊；否則整頁（殘影債歸零）。
 full＝一定整頁（債歸零），畫面沒變也刷，用來洗掉局部刷新累積的偏色（Hub 每天夜間對支援局部刷新的螢幕送一次）。
 partial＝強制局部、不受殘影債與面積限制，只給實驗用（沒有人替你洗白，白色會逐次偏藍）；沒有舊畫面可比對、或這塊螢幕不支援局部刷新時當 auto。
-一輪裡 show 好幾次時取最強的（full 勝過 partial 勝過 auto）。發光螢幕（LCD／OLED）沒有這回事，refresh 被接受但不影響行為。"""
+ambient＝沒有人在操作的畫面（鎖定畫面、時鐘牆）：大更新也不搭便車整頁，只有碰到的格子的債到 spec.ghost_hard 才整頁，其他都局部；沒有舊畫面可比對、或這塊螢幕不支援局部刷新時當 auto。
+一輪裡 show 好幾次時取最強的（full 勝過 partial 勝過 ambient 勝過 auto）。發光螢幕（LCD／OLED）沒有這回事，refresh 被接受但不影響行為。"""
   args   = { scene = "Scene", next_wake_seconds = "int?", refresh = "RefreshMode?" }
   result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 

@@ -670,8 +670,8 @@ static int do_call(ew_system *s, ew_pending *c)
             const int is_show = strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0;
             const uint8_t *out_args = s->argbuf;
             size_t out_len = alen;
-            if (is_show) {                  /* 系統的外框（狀態列、標題列、軟鍵窄帶）附加在場景最後面（疊在最上面）才交給節點 */
-                const size_t clen = ew_chrome_compose(s, s->argbuf, alen, s->msgbuf, EW_MSG_MAX);
+            if (is_show) {                  /* what the system adds (chrome, the clock block of the lock screen) and the refresh hint: scene_compose.c */
+                const size_t clen = ew_scene_compose(s, s->argbuf, alen, NULL, s->msgbuf, EW_MSG_MAX);
                 if (clen > 0 && clen <= EW_ARG_MAX) {
                     out_args = s->msgbuf;
                     out_len = clen;
@@ -884,8 +884,8 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
     return 0;
 }
 
-/* 前景 app 最後一張畫面（沒附加外框的原樣）重新附加外框再畫一次：整分鐘、未讀數或連線變了（chrome.c）、設定頁的「清除殘影」（refresh＝full）用。
- * 前景不是 app、或這個 app 還沒畫過就什麼都不做。 */
+/* The last scene of the foreground app (as the app sent it, nothing added) composed again and shown: a new minute (the status bar, the clock block of the lock screen), the unread count or the
+ * connection changed (chrome.c), the settings button "clear afterimage" (refresh = "full"). Nothing happens when the foreground is not an app or the app has not drawn yet. */
 void ew_present_last(ew_system *s, const char *refresh)
 {
     const ew_cap *screen = NULL;
@@ -905,13 +905,7 @@ void ew_present_last(ew_system *s, const char *refresh)
     if (screen == NULL) {
         return;
     }
-    if (refresh != NULL) {
-        if (ew_cbor_map_set_text(s->lastshow, s->lastshow_len, "refresh", refresh, s->argbuf, EW_ARG_MAX, &alen) != 0) {
-            return;
-        }
-        src = s->argbuf;
-    }
-    clen = ew_chrome_compose(s, src, alen, s->msgbuf, EW_MSG_MAX);
+    clen = ew_scene_compose(s, src, alen, refresh, s->msgbuf, EW_MSG_MAX);
     if (clen > 0 && clen <= EW_ARG_MAX) {
         src = s->msgbuf;
         alen = clen;

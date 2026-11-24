@@ -79,6 +79,7 @@ void ew_fg_stop(ew_system *s)
     ew_apphost_reset_app(s);
     s->fg_def = NULL;
     s->fg_kind = EW_FG_NONE;
+    s->lock_ui = 0;
 }
 
 /* 第一行、最多 max 個位元組、不切斷 UTF-8 */
@@ -194,6 +195,7 @@ static void lock_set(ew_system *s, int on)
     s->lock_req = 0;
     ew_unlock(s);
     if (changed) {
+        s->ambient_once = !on;                     /* the updates of the unlock itself are ambient too (ew_fg_standby clears it when the app that comes back has had its first turn) */
         ew_logf(s, on ? "standby: locked" : "standby: unlocked");
         if (s->p.lock_store != NULL) {
             s->p.lock_store(s->p.ctx, on);
@@ -205,15 +207,15 @@ static void lock_set(ew_system *s, int on)
 void ew_fg_standby(ew_system *s, int on)
 {
     if (on) {
-        if (s->standby || ew_fg_find("standby") == NULL) {
+        if (s->standby || ew_fg_find(EW_LOCK_APP_ID) == NULL) {
             lock_set(s, s->standby);
             return;
         }
         s->standby_prev_kind = s->fg_kind;
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
-        launch_ex(s, "standby", NULL, 0);
-        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0);
+        launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
+        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
         return;
     }
     if (!s->standby) {
@@ -227,14 +229,16 @@ void ew_fg_standby(ew_system *s, int on)
         s->fg_reason = "unlock";
         ew_fg_launch(s, s->standby_prev[0] != '\0' ? s->standby_prev : home_id(s), NULL);
     }
+    s->ambient_once = 0;                           /* what the app draws after this is the user's own doing */
 }
 
-/* 待機頁的時鐘：每 10 分鐘（light sleep 計時器醒來）重畫一次＝重開一次待機頁；node_core 的局部刷新只刷有變的那一塊 */
+/* The lock screen app again (the power loop calls it when a sync window ended): its widgets and battery are drawn from the new data; the node refreshes only what changed.
+ * The clock block is not the app's: it is added to every scene of the lock screen (lockscreen.c) and the minute tick redraws it without this. */
 void ew_fg_standby_refresh(ew_system *s)
 {
     if (s->standby) {
-        launch_ex(s, "standby", NULL, 0);
-        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0);
+        launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
+        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
     }
 }
 
@@ -252,11 +256,11 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         ew_fg_open_remote(s);
         return;
     }
-    if (strcmp(id, "standby") != 0) {
+    if (strcmp(id, EW_LOCK_APP_ID) != 0) {
         lock_set(s, 0);
     }
     def = ew_fg_find(id);
-    ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, "standby") == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
+    ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
     ew_fg_stop(s);
     if (def == NULL) {
         snprintf(why, sizeof(why), "找不到 app：%.40s", id);
@@ -307,6 +311,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     s->rt = r;
     ew_unlock(s);
     s->fg_kind = EW_FG_APP;
+    s->lock_ui = strcmp(id, EW_LOCK_APP_ID) == 0;   /* the clock block and the ambient hint go with the lock screen app */
     s->launch_pass = pass;
     len = ew_apphost_init_msg(s, def, notice);
     if (len == 0) {
@@ -419,6 +424,13 @@ void ew_fg_open_remote(ew_system *s)
     s->rk_head = s->rk_tail = 0;
     s->rt_head = s->rt_tail = 0;
     ++s->launches;
+    if (!w.overflow) {                                  /* the only addition to a remote scene is the refresh hint (an unlock puts it back) */
+        const size_t clen = ew_scene_compose(s, s->argbuf, alen, NULL, s->msgbuf, EW_MSG_MAX);
+        if (clen > 0 && clen <= EW_ARG_MAX) {
+            memcpy(s->argbuf, s->msgbuf, clen);
+            alen = clen;
+        }
+    }
     if (w.overflow || node_local_call(s->node, "screen", "show", s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
         ew_logf(s, "cannot show the remote screen");
     }

@@ -9,6 +9,7 @@
 #include "ew_swipe.h"
 #include "ew_system.h"
 #include "node_cbor.h"
+#include "ew_scene.h"
 
 #define EW_MAX_LCAPS 28       /* 本機能力表 */
 #define EW_MAX_HANDLES 28     /* 一個 app 最多綁幾個能力 */
@@ -80,7 +81,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_TIMER, EW_EV_NET, EW_EV_SYNC };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -255,7 +256,10 @@ struct ew_system {
     uint32_t lock_since;                 /* 這一次鎖定開始的時間（請求的那一刻；ew_lock 保護） */
     int standby_prev_kind;
     char standby_prev[40];
-    uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
+    int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */
+    int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
+    unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
+    volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
@@ -279,7 +283,7 @@ struct ew_system {
     uint32_t boot_try_at;                /* 下一次嘗試記的時間（時鐘還沒校準時隔一段再試） */
 
     /* 救援組合鍵 */
-    uint32_t vold_t;                     /* 音量－按下的時間（0＝沒按著） */
+    volatile uint32_t vold_t;            /* when volume down went down inside the boot window (0 = not held); written by the input task, read by the ui task (rescue.c) */
     int rescue_done;
 
     /* 觀察 */
@@ -327,7 +331,8 @@ void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h);        
 int ew_screen_w(const ew_system *s);                                                /* 螢幕（板子宣告的場景）的寬與高 */
 int ew_screen_h(const ew_system *s);
 const char *ew_chrome_mode_name(int mode);                                          /* EW_CHROME_* 的名字（sys.app.info 與 ui.chrome 回報用） */
-size_t ew_chrome_compose(ew_system *s, const uint8_t *src, size_t n, uint8_t *dst, size_t cap);   /* 附加狀態列／標題列／軟鍵窄帶；0＝什麼都不用加或加不了 */
+void ew_chrome_build(ew_items *c);                                                 /* the chrome of the foreground app as items (scene_compose.c appends them to the scene) */
+void ew_chrome_forget_hits(ew_system *s);                                           /* no chrome on the screen: nothing to tap */
 int ew_chrome_touch(ew_system *s, int kind, int x, int y);                        /* 觸控落在外框上？回 1＝系統處理了（或吃掉了），不要送給 app */
 void ew_chrome_refresh(ew_system *s, int force);                                  /* 外框的內容和畫上去的不一樣了（分鐘、未讀、網路、電量）就用最後一張畫面重畫；force＝一定重畫 */
 void ew_chrome_resample(ew_system *s);                                            /* 4G、借網路的狀態變了：重讀平台狀態 */
@@ -414,6 +419,17 @@ void ew_fg_open_remote(ew_system *s);
 void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
 void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_standby 與開機鎖定共用；已經鎖著或請求過就不動） */
-void ew_fg_standby_refresh(ew_system *s);   /* 待機中：重開待機頁（時鐘重畫） */
+void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app again (its widgets and battery are drawn again; the clock block is the system's) */
+
+/* rescue.c: the rescue combo (volume down held for EW_RESCUE_HOLD_MS, pressed within EW_RESCUE_WINDOW_MS of boot). The one place that judges it. */
+void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t);   /* every physical key event, at the door: before the lock rule and before any queue */
+void ew_rescue_step(ew_system *s, uint32_t now);                    /* ui task: the hold is long enough now */
+int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long until it could be, -1 when nothing is held */
+
+/* lockscreen.c */
+void ew_lock_build(ew_items *c);                  /* the clock block of the lock screen, as items */
+int ew_lock_wants_ambient(const ew_system *s);    /* the scene being shown is part of the lock: the refresh hint is ambient */
+void ew_lock_tick(ew_system *s);                  /* a new minute while locked: redraw the clock block (no app runs) and log one line */
+#define EW_LOCK_APP_ID "standby"                  /* the app that is the lock screen */
 
 #endif

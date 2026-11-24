@@ -1045,10 +1045,10 @@ static void note_hint(node *n, uint32_t seconds)
     n->answer_sleep_s = seconds;
 }
 
-/* 一輪裡 show 好幾次時 refresh 取最強的：full（洗白）> partial（強制局部）> auto。 */
+/* When one round has several shows the strongest refresh wins: full > partial (forced) > ambient (nobody operating) > auto. */
 static int refresh_stronger(int cur, int now_req)
 {
-    static const int strength[] = {0, 2, 1};      /* 依 NODE_REFRESH_AUTO／FULL／PARTIAL 的數字 */
+    static const int strength[] = {0, 3, 2, 1};   /* indexed by NODE_REFRESH_AUTO, FULL, PARTIAL, AMBIENT */
 
     return strength[now_req] > strength[cur] ? now_req : cur;
 }
@@ -1084,7 +1084,8 @@ static int rpc_show(node *n, const rpc_req *q)
             if (ncbor_text_is(v, vl, "auto")) { refresh = NODE_REFRESH_AUTO; }
             else if (ncbor_text_is(v, vl, "full")) { refresh = NODE_REFRESH_FULL; }
             else if (ncbor_text_is(v, vl, "partial")) { refresh = NODE_REFRESH_PARTIAL; }
-            else { return reply_ok_flag(n, q->id, 0, "bad_refresh: refresh must be auto, full or partial"); }
+            else if (ncbor_text_is(v, vl, "ambient")) { refresh = NODE_REFRESH_AMBIENT; }
+            else { return reply_ok_flag(n, q->id, 0, "bad_refresh: refresh must be auto, full, partial or ambient"); }
         } else if (ncbor_text_is(k, kl, "scene")) {
             size_t s0 = r.pos;
 
