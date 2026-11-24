@@ -121,6 +121,11 @@
 #   - 契約條目多選用的 local（只有裝置系統層提供的種類）。
 #   全部是新名字與選用欄位：沒宣告 sys.install 的節點照舊，所以 contract_version 不變。
 
+# 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
+#   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
+#   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位。
+#   全部是新名字與選用欄位：舊節點、舊 Hub 照舊（沒帶 app 的請求維持以節點為單位），所以 contract_version 不變。
+
 contract_version = 0
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -1331,6 +1336,27 @@ confirm 是同意用預設（先問我）的類別。檢查：版本存在、app
   args   = { node = "text", app = "text", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", installed = "any?" }
 
+# ---------------------------------------------------------------- 裝置上的 app 綁定主機的能力（hub/devbind.py）
+
+# 綁定只有 Hub 一個主人（SPEC-METALIO §4.1-2）：連得到 Hub 時，裝置的系統層把 app 的 needs 交給這裡，Hub 依同一條規則（hub/binding.py，和 Hub 上跑的 app 共用）選出每個 need 要用的能力，
+# 規則多一條「app 跑在哪個節點，就優先綁那個節點自己的提供者」。回來的 BoundCap 有 own＝true 的是裝置自己的提供者（裝置用本機能力表呼叫，不經網路），其餘是別的節點或 Hub 自己（hub.apps）的能力，
+# 呼叫走 RPC（to＝node_id、cap＝id、帶 app）、訂閱走 SUBSCRIBE（source＝node_id、topic＝data 裡的編號）。呼叫方式同 hub.apps：RPC 的 to 是 Hub 的 node_id、cap 固定寫 bind。
+# 連不到 Hub 時裝置不呼叫它：自己的提供者照用，其餘的能力回 offline；Hub 回來之後再綁一次。
+[capability."hub.bind"]
+summary = "裝置上的 app 向 Hub 綁定能力：bind 把 needs 綁到能力池（和 Hub 上跑的 app 同一條規則，本機提供者優先），release 在 app 停掉時收回。只給裝置的系統層用。"
+permission = "read"
+  [capability."hub.bind".methods.bind]
+  summary = """綁定。app 是這個 app 的身分；perms 是裝置上這個 app 現在的權限 {net、notify、control: auto／ask／deny}（裝置的主人回答的，Hub 記下來，之後以 app 為單位檢查）；
+needs 是 app.toml 的 needs；own 是裝置自己的系統層提供的能力（板子宣告給 Hub 的不用重複）。每個 need 回一項 binding，caps 是綁到的能力（count 是 one 最多一個；optional 的 need 可以是空的）。
+必要的 need 綁不到時 ok＝false、code＝unbound，reasons 說明是哪個。同一個節點同時只有一個前景 app：再綁一次（換 app，或 Hub 重新連上之後）就取代上一次。"""
+  args   = { app = "AppIdentity", perms = "map<text>?", needs = "list<BindNeed>", own = "list<OwnCap>" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", rev = "int", bindings = "list<Binding>" }
+
+  [capability."hub.bind".methods.release]
+  summary = "這個 app 停了：Hub 忘掉這個節點的綁定與權限紀錄，它的訂閱一起收回。不是這個節點目前綁著的 app 就什麼都不做。"
+  args   = { app = "AppIdentity" }
+  result = { ok = "bool" }
+
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
 
 # 認證握手（reserved topic auth，docs/reference/auth.md）：節點先送 AuthHello，Hub 回 AuthChallenge（帶自己的證明），
@@ -1368,6 +1394,40 @@ to     = "int"
 cap    = "text"
 method = "text"
 args   = "map<any>"
+app    = "AppIdentity?"         # 裝置上的 app 發出的呼叫帶它（hub.bind 綁定時登記過的那個 app）；Hub 的權限以 app 為單位。Hub 上跑的 app 與工具不帶
+
+# 裝置上一個 app 的身分：id 是 app.toml 的 id（裝置上最多 27 字），version 是 app.toml 的 version（沒寫是空字串），contract_version 是這個 app 對照的契約版本（現在是裝置韌體的契約版本）。
+[types.AppIdentity]
+id               = "text"
+version          = "text"
+contract_version = "int"
+
+# app.toml 的一個 need：count 是 one 或 all；where 是對能力 spec 的條件（同 weave.need 的 where）。
+[types.BindNeed]
+name     = "text"
+kind     = "text"
+count    = "text"
+optional = "bool"
+where    = "map<any>"
+
+[types.OwnCap]
+id   = "text"
+kind = "text"
+
+[types.Binding]
+name = "text"
+caps = "list<BoundCap>"
+
+# 綁到的一個能力。own＝true：裝置自己的提供者（id 是本機能力表的 id）；node 是節點名稱（Hub 自己的是 hub），node_id 是呼叫與訂閱要用的節點編號。
+[types.BoundCap]
+node    = "text"
+node_id = "int"
+id      = "text"
+kind    = "text"
+spec    = "map<any>"
+data    = "map<int>"
+methods = "list<text>"
+own     = "bool"
 
 [types.RpcReply]
 id     = "int"
