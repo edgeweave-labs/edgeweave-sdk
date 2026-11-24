@@ -642,7 +642,7 @@ function L.hit(regions, x, y)
 end
 
 -- pager{ total =, per_page =, page = }：把 total 個項目分成每頁 per_page 個。
--- 鍵的慣例（SPEC §11-4）：prev 一下＝上一頁，prev 長按＝跳到第一頁；next 一下＝下一頁（長按之後系統每秒自動送一個 click＝連續翻頁）。
+-- 鍵的慣例（SPEC §11-4）：prev 一下＝上一頁，next 一下＝下一頁。長按在系統層沒有額外功能（2026-11-24）；prev 的 long＝跳到第一頁只是這個函式庫給 app 的選項，app 要不要用自己決定。
 -- p:key(name, code)：name 是 "prev"／"next"，code 是 "click"／"long"；回傳 changed（頁碼有沒有變）和 edge：
 --   在第一頁又按上一頁＝"first"、在最後一頁又按下一頁＝"last"（呼叫端可以拿來「回上一層」或「到下一個畫面」）；其他是 nil。
 local Pager = {}
@@ -679,7 +679,7 @@ end
 function Pager:key(name, code)
   if code == "long" then
     if name == "prev" then return self:jump(1), nil end
-    return false, nil                                -- next 的 long 只是開始連續翻頁的訊號：翻頁由之後的 click 做
+    return false, nil                                -- next 的 long 沒有動作（系統不再自動重複 click）
   end
   if code ~= "click" then return false, nil end
   if name == "prev" then

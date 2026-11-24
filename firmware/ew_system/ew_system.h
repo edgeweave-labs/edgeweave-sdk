@@ -76,7 +76,7 @@ typedef struct {
 } ew_keyroute;
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
-/* 換對照表（設定改了）：按著的鍵與連續翻頁的狀態保留；左鍵還是永遠屬於系統。 */
+/* 換對照表（設定改了）：按著的鍵的狀態保留；左鍵還是永遠屬於系統。 */
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
 int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max);
@@ -198,7 +198,7 @@ void ew_system_notify_post(ew_system *s, const char *kind, const char *title, co
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
 void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
-/* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、右鍵連續翻頁、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
+/* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、欠著的洗殘影到期（互動中延後的）、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
 int ew_system_wait_ms(ew_system *s);
 
 /* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
