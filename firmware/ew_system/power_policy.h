@@ -8,7 +8,10 @@
  *      剛從 light sleep 醒來：計時器醒來（同步窗口，docs/design/metalio-power.md 的 T1）→ 沒有固定的「保護時間」，改成「Hub 說沒有更多了就睡」：
  *      收到 Hub 的 node.sleep.settled 標記（hub_settled）而且已經醒著 EW_POWER_REDRAW_MS（讓待機頁重畫時鐘）→ LIGHT_SLEEP；
  *      舊 Hub 從不送標記，所以醒著超過 EW_POWER_SYNC_CAP_MS 一律睡（OTA 下載中例外：規則 1）。
- *      使用者叫醒的（碰螢幕、按鍵；wake_user，或醒來之後有過輸入）→ 醒來已滿而且最後一次輸入之後閒置也滿 EW_POWER_USER_GRACE_MS 才睡（標記不算數：使用者還在滑）。
+ *      使用者叫醒的（碰螢幕；wake＝EW_WAKE_USER，或計時器醒來之後有過輸入）→ 醒來已滿而且最後一次輸入之後閒置也滿 EW_POWER_TOUCH_IDLE_MS（4 秒）才睡（標記不算數：使用者還在滑）；
+ *      拖滑桿的接觸夠長，不需要更多時間，沒解鎖的碰觸 4 秒後回去睡，而且不為它開 Wi-Fi（電源迴圈：Wi-Fi 跟著鎖定狀態，解鎖才開）。
+ *      深睡醒來的開機（EW_WAKE_BOOT）：至少醒著 EW_POWER_BOOT_LOCK_MS，之後同上。
+ *      鎖定畫面還沒畫好（lock_ready＝0）：不睡（規則 3a）。
  *      計時器每 10 分鐘醒一次，最後一次被截短成剛好到深睡的時間點（睡醒就是 30 分鐘整，不會多睡到下一個 10 分鐘）。
  *   4. USB 接著永遠不深睡（規則 3 的第一句；SPEC §4.2「插 USB 時不深睡」）。原廠沒有深睡（待機 30 分鐘直接關機，[CZ] power_policy_priv.h:28-33），偏差見 SOURCE.md 41。
  * 低電量關機（ew_power_low_battery）照原廠 battery_uv_shutdown.cc:21-24,86-104。 */
@@ -26,7 +29,8 @@ extern "C" {
 #define EW_POWER_SLEEP_TIMER_S 600u         /* light sleep 的計時器：每 10 分鐘醒一次（待機頁時鐘每 10 分鐘更新一次） */
 #define EW_POWER_SYNC_CAP_MS 20000u         /* 同步窗口（計時器醒來）的硬上限：Wi-Fi 重連（約 3–5 秒）＋連 Hub、宣告、收完排隊的東西；Hub 沒送 settled（舊 Hub、連不上）就用它收尾 */
 #define EW_POWER_REDRAW_MS 4000u            /* 計時器醒來後至少醒著這麼久才能因為 settled 睡：待機頁要在這段時間重畫時鐘（排版＋電子紙刷新；睡前板子層會等面板鎖，刷新不會被切斷） */
-#define EW_POWER_USER_GRACE_MS 15000u       /* 使用者叫醒（碰螢幕沒滑成）之後，最後一次輸入起算閒置這麼久才再睡 */
+#define EW_POWER_TOUCH_IDLE_MS 4000u        /* 使用者叫醒（碰螢幕）之後，最後一次輸入起算閒置這麼久才再睡：一次拖動解鎖用不到這麼久，輕點、短拖、碰一下就放的，4 秒後回去睡（舊版 15 秒） */
+#define EW_POWER_BOOT_LOCK_MS 15000u        /* 深睡醒來的開機（落在鎖定畫面）：至少醒著這麼久（開機、畫待機頁要幾秒，使用者要看得到滑桿） */
 #define EW_POWER_NEVER_SLEPT 0xFFFFFFFFu    /* since_wake_ms 的「從沒睡過」 */
 #define EW_POWER_DEEP_MIN_DEFAULT 30u       /* 待機之後再閒置這麼久 → 深睡（SPEC §4.2 的 M，預設 30） */
 #define EW_POWER_DEEP_MIN_MAX 1440u         /* 超過就夾住（輸入來自設定值，不信任）：一天 */
@@ -46,13 +50,16 @@ typedef struct {
     int on_usb;                /* VBUS 有輸入 */
     int ota_active;            /* OTA 進行中 */
     int keep_awake;            /* 前景 app 要求保持清醒 */
-    int in_standby;            /* 目前已經在待機 */
-    int wake_user;             /* 這次醒來是使用者叫的（觸控、按鍵），不是計時器 */
+    int in_standby;            /* 目前鎖著（待機頁已請求；系統層擁有這個狀態，電源迴圈只問不記） */
+    int wake;                  /* 這次醒來是誰叫的：EW_WAKE_TIMER（計時器）、EW_WAKE_USER（碰螢幕；light sleep 之後鎖定畫面等他拖滑桿）、EW_WAKE_BOOT（深睡醒來的開機） */
+    int lock_ready;            /* 鎖定畫面（待機頁）已經在畫面上；請求了還沒畫好＝0（只在 in_standby 時有意義） */
     int hub_settled;           /* 這次醒來之後，Hub 已經送了 node.sleep.settled（沒有更多東西要送）；舊 Hub 永遠是 0 */
     int power_click;           /* 這一輪收到電源鍵短按（只在還沒待機時有意義；待機中的短按由呼叫端當成「叫醒」處理） */
     uint32_t standby_ms;       /* 進待機到現在多久（含睡著的時間）；還沒待機給 0 */
     uint32_t deep_sleep_min;   /* 待機之後多久深睡（分鐘）；0＝預設 30；EW_POWER_DEEP_NEVER＝不深睡 */
 } ew_power_input;
+
+enum { EW_WAKE_TIMER = 0, EW_WAKE_USER = 1, EW_WAKE_BOOT = 2 };
 
 typedef enum { EW_POWER_STAY = 0, EW_POWER_ENTER_STANDBY = 1, EW_POWER_LIGHT_SLEEP = 2, EW_POWER_DEEP_SLEEP = 3 } ew_power_action;
 
@@ -77,6 +84,16 @@ int ew_power_tier(int in_standby, int wake_user, int ota_active);
 #define EW_CPU_MHZ_FULL 240
 #define EW_CPU_MHZ_IDLE_DEFAULT 240
 int ew_power_cpu_mhz(int tier, int idle_mhz);
+
+/* ---- 開機鎖定的規則（唯一的地方；系統層 ew_system_start 在選第一個前景 app 時用它）。
+ * 這次開機的原因（平台從晶片的重置原因換算）：EW_BOOT_UNKNOWN（不知道）、POWER_ON（斷電之後上電：使用者關機後第一次開機、插上電源）、
+ * SOFTWARE（軟體要求重開機：韌體更新、遠端重開機）、DEEP_SLEEP（從深睡醒來）、CRASH（當機、看門狗、欠壓）。
+ * 規則：裝置一律鎖著開機（落在待機頁＝鎖定畫面，要拖滑桿才進首頁），只有兩種例外——使用者關機後的第一次上電（POWER_ON），
+ * 和韌體更新那種軟體重開機、而且重開機之前就沒鎖（SOFTWARE 且 saved_lock＝0；saved_lock＝重開機前最後的鎖定狀態，1 鎖著、0 沒鎖、-1 不知道）。
+ * 深睡醒來是重開機，不是解鎖：它不能變成繞過鎖定的路；當機重開機也一樣鎖著。理由：鎖定是「裝置在使用者手上之前的狀態」，只有人主動的電源動作（關機再開機）、
+ * 或人正在用的時候發生的更新，才算使用者在場。 */
+enum { EW_BOOT_UNKNOWN = 0, EW_BOOT_POWER_ON = 1, EW_BOOT_SOFTWARE = 2, EW_BOOT_DEEP_SLEEP = 3, EW_BOOT_CRASH = 4 };
+int ew_boot_locked(int boot, int saved_lock);
 
 /* 經過的時間（毫秒，32 位元會繞回）：now - then，但絕不為負。輸入與觸控 task 會在另一個執行緒更新時間戳，呼叫端讀到的 then 可能比 now 新幾毫秒，
  * 直接相減會繞成約 4294967 秒的「閒置」讓政策立刻進待機（v0.2.6 真機：使用者正在碰螢幕卻被踢進待機）。有號差 > 0 才回 now - then，否則 0；
