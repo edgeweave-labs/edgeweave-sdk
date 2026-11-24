@@ -186,24 +186,42 @@ void ew_fg_launch(ew_system *s, const char *id, const char *notice)
     launch_ex(s, id, notice, 0);
 }
 
+/* 鎖定狀態唯一的寫入點（待機頁在畫面上＝鎖著）：和 ew_system_lock_state 讀的是同一份，變了就記一行 log。
+ * 請求（lock_req）在這裡結束：待機頁畫好了、或鎖不起來，請求都算處理完。 */
+static void lock_set(ew_system *s, int on)
+{
+    int changed;
+
+    ew_lock(s);
+    changed = s->standby != on;
+    s->standby = on;
+    s->lock_req = 0;
+    ew_unlock(s);
+    if (changed) {
+        ew_logf(s, on ? "standby: locked" : "standby: unlocked");
+    }
+}
+
 /* 待機：進待機頁（記下進去之前的前景）／回到進待機之前的前景 */
 void ew_fg_standby(ew_system *s, int on)
 {
     if (on) {
         if (s->standby || ew_fg_find("standby") == NULL) {
+            lock_set(s, s->standby);
             return;
         }
         s->standby_prev_kind = s->fg_kind;
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
         launch_ex(s, "standby", NULL, 0);
-        s->standby = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0;
+        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0);
         return;
     }
     if (!s->standby) {
+        lock_set(s, 0);                            /* 請求解鎖時鎖定還只是請求（待機頁沒畫好）：一起取消 */
         return;
     }
-    s->standby = 0;
+    lock_set(s, 0);
     if (strcmp(s->standby_prev, "~remote") == 0 || s->standby_prev_kind == EW_FG_REMOTE) {
         ew_fg_open_remote(s);
     } else {
@@ -216,7 +234,7 @@ void ew_fg_standby_refresh(ew_system *s)
 {
     if (s->standby) {
         launch_ex(s, "standby", NULL, 0);
-        s->standby = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0;
+        lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, "standby") == 0);
     }
 }
 
@@ -230,12 +248,12 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     size_t heap, len;
 
     if (strcmp(id, "~remote") == 0) {
-        s->standby = 0;
+        lock_set(s, 0);
         ew_fg_open_remote(s);
         return;
     }
     if (strcmp(id, "standby") != 0) {
-        s->standby = 0;
+        lock_set(s, 0);
     }
     def = ew_fg_find(id);
     ew_fg_stop(s);

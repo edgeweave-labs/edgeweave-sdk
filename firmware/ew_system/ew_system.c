@@ -128,10 +128,30 @@ void ew_system_post_touch(ew_system *s, int kind, int x, int y)
     push_ev(s, &e);
 }
 
+void ew_lock_request(ew_system *s)
+{
+    ew_lock(s);
+    if (!s->standby && !s->lock_req) {
+        s->lock_req = 1;
+        s->lock_since = s->p.now_ms(s->p.ctx);
+    }
+    ew_unlock(s);
+}
+
 void ew_system_standby(ew_system *s, int on)
 {
     ew_ev e;
+    int post;
 
+    ew_lock(s);
+    post = on != 0 ? (!s->standby && !s->lock_req) : (s->standby || s->lock_req);   /* 已經鎖著（請求過）再請求鎖、沒鎖再請求解，都不投遞 */
+    ew_unlock(s);
+    if (!post) {
+        return;
+    }
+    if (on != 0) {
+        ew_lock_request(s);
+    }
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_STANDBY;
     e.code = (uint8_t)(on != 0);
@@ -139,14 +159,17 @@ void ew_system_standby(ew_system *s, int on)
     push_ev(s, &e);
 }
 
-int ew_system_in_standby(ew_system *s)
+int ew_system_lock_state(ew_system *s, uint32_t *since_ms)
 {
-    int on;
+    int st;
 
     ew_lock(s);
-    on = s->standby;
+    st = s->standby ? EW_LOCK_ON : (s->lock_req ? EW_LOCK_PENDING : EW_LOCK_OFF);
+    if (since_ms != NULL) {
+        *since_ms = s->lock_since;
+    }
     ew_unlock(s);
-    return on;
+    return st;
 }
 
 void ew_system_timer_wake(ew_system *s)
@@ -157,13 +180,6 @@ void ew_system_timer_wake(ew_system *s)
     e.type = EW_EV_TIMER;
     e.t = s->p.now_ms(s->p.ctx);
     push_ev(s, &e);
-}
-
-void ew_system_woke(ew_system *s, int by_touch)
-{
-    ew_lock(s);
-    s->swallow = by_touch != 0;
-    ew_unlock(s);
 }
 
 void ew_system_keymap_get(ew_system *s, ew_keymap *out)
@@ -536,7 +552,6 @@ static void handle_event(ew_system *s, const ew_ev *e)
                     ++s->home_taken;          /* 左鍵點一下在投遞時就記了一次 HOME：這一次用來離開待機 */
                 }
                 ew_fg_standby(s, 0);
-                s->swallow = 0;
                 *sw = (e->code == EW_KEY_CLICK) ? 0 : 1;
                 break;
             }
@@ -569,25 +584,15 @@ static void handle_event(ew_system *s, const ew_ev *e)
         if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
             if (ew_swipe_feed(&s->swipe, e->kind, e->x, e->y)) {
                 ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端）；這一下接觸的其餘部分不送給 app：還沒放開就吃到放開 */
-                s->swallow = e->kind == 3 ? 2 : 0;       /* 2＝滑動中解鎖：吃到放開為止（滑到底的接觸不會再跟著 tap） */
-                s->swallow_tap = 0;
-            } else if (e->kind == 1 || e->kind == 4) {
-                s->swallow = 0;              /* 觸控叫醒（ew_system_woke）留下的「吃掉」旗標：待機中接觸本身就是滑動的起點、不用吃，放開時清掉，免得之後鍵盤解鎖把 app 的第一下觸控吃了 */
+                s->swallow = e->kind == 3;   /* 滑動中解鎖：吃到 up（滑動沒有 tap）；在 up 才判斷出來的接觸已經結束 */
             }
             break;
         }
-        if (s->swallow) {                    /* light sleep 被觸控叫醒的那一下：吃掉，直到放開（tap 或 up） */
+        if (s->swallow) {                    /* 滑動解鎖那一下接觸的其餘部分：吃掉，直到放開 */
             if (e->kind == 1 || e->kind == 4) {
-                s->swallow_tap = e->kind == 4 && s->swallow != 2;      /* 放開（up）之後緊跟著的 tap 也是同一下接觸（滑動沒有 tap） */
                 s->swallow = 0;
             }
             break;
-        }
-        if (s->swallow_tap) {
-            s->swallow_tap = 0;
-            if (e->kind == 1) {
-                break;
-            }
         }
         if (swipe_filter(s, e)) {
             break;

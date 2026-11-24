@@ -45,6 +45,9 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         }
         return d;
     }
+    if (!in->lock_ready) {
+        return d;                                        /* 規則 3a：鎖定畫面還沒畫好（請求中）：不睡，睡著會把畫面卡在一半 */
+    }
     if (in->on_usb) {
         return d;                                        /* 規則 3、4：USB 接著不睡、不深睡 */
     }
@@ -53,10 +56,12 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         d.action = EW_POWER_DEEP_SLEEP;                  /* 規則 3：到點就深睡 */
         return d;
     }
-    if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* 睡過：還在醒來之後的窗口裡嗎 */
-        if (in->wake_user || in->idle_ms < in->since_wake_ms) {
-            if (in->idle_ms < EW_POWER_USER_GRACE_MS || in->since_wake_ms < EW_POWER_USER_GRACE_MS) {
-                return d;                                /* 使用者還在（輸入之後閒置不夠久）：不睡，Hub 的標記不算 */
+    if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* 睡過（或從深睡開機）：還在醒來之後的窗口裡嗎 */
+        if (in->wake != EW_WAKE_TIMER || in->idle_ms < in->since_wake_ms) {
+            /* 使用者叫醒的（碰螢幕；或計時器醒來之後有人碰了）：鎖定畫面等他拖滑桿。最後一次輸入之後閒置 EW_POWER_TOUCH_IDLE_MS 才睡
+             * （輕點、短拖、碰一下就放：不是解鎖，很快回去睡）。 */
+            if (in->idle_ms < EW_POWER_TOUCH_IDLE_MS || in->since_wake_ms < EW_POWER_TOUCH_IDLE_MS) {
+                return d;                                /* 使用者還在：不睡，Hub 的標記不算 */
             }
         } else if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !(in->hub_settled && in->since_wake_ms >= EW_POWER_REDRAW_MS)) {
             return d;                                    /* 同步窗口：等 Hub 說沒有更多了（最多到上限） */
