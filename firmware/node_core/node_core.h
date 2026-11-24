@@ -143,6 +143,8 @@ typedef struct {
     uint32_t asleep_ms;
     uint32_t ticks;
     uint32_t syncs;
+    uint32_t wakes;                   /* 自開機起從 light sleep 醒來的次數（契約 PowerRecord.wakes） */
+    uint32_t wifi_ms;                 /* 自開機起 Wi-Fi 無線電開著的毫秒（契約 PowerRecord.wifi_ms） */
     node_lat_record lat;              /* 互動延遲（契約 PowerRecord.lat）：不是累計值，是自上一次成功回報以來的量；全 0＝這段期間沒有互動，woke 不帶 lat */
 } node_power_record;
 

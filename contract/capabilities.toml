@@ -525,6 +525,8 @@ lat       = "list<LatEntry>?"   # 互動延遲：自上一次成功回報以來�
 kind  = "LatKind"
 phase = "LatPhase"
 hist  = "list<int>"        # 每桶的次數，桶界在 [latency] bounds_ms（共 len(bounds_ms)+1 桶）；同一個 kind 的三個 phase 次數一樣
+wakes     = "int?"         # 自開機起累計、從 light sleep 醒來的次數（計時器、電源鍵、觸控）；舊韌體不帶
+wifi_ms   = "int?"         # 自開機起累計、Wi-Fi 無線電開著的毫秒；舊韌體不帶
 max   = "int"              # 這段期間最長的一次（毫秒）
 
 [types.SwipeEvent]

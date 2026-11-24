@@ -839,7 +839,7 @@ static int publish_woke(node *n, int reason)
     if (have_power) {
         ncbor_w_text(&w, "power");
         nlat = lat_entries(&pw.lat);
-        ncbor_w_map(&w, 5 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0));
+        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -861,6 +861,10 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.ticks);
         ncbor_w_text(&w, "syncs");
         ncbor_w_uint(&w, pw.syncs);
+        ncbor_w_text(&w, "wakes");
+        ncbor_w_uint(&w, pw.wakes);
+        ncbor_w_text(&w, "wifi_ms");
+        ncbor_w_uint(&w, pw.wifi_ms);
         if (nlat > 0u) {
             put_lat(&w, &pw.lat, nlat);
         }
