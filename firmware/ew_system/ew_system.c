@@ -368,6 +368,39 @@ static void deliver_key(ew_system *s, int role, int code)
     }
 }
 
+/* App 自訂的軟鍵：這顆鍵有標籤、前景 app 也訂閱了 press，就把 click／long 當 press 送給它（down／up 吃掉）；回 1＝處理了，0＝照全域的上一頁／下一頁 */
+static int deliver_softkey(ew_system *s, int pkey, int code)
+{
+    const int key = s->fg_kind == EW_FG_APP ? ew_softkeys_key_of(s, pkey) : 0;
+    unsigned i;
+    const ew_cap *cap = NULL;
+
+    if (key == 0 || !ew_apphost_subscribed_data(s, "sys.softkeys", "press")) {
+        return 0;
+    }
+    if (code != EW_KEY_CLICK && code != EW_KEY_LONG) {
+        return 1;
+    }
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, "sys.softkeys") == 0) {
+            cap = &s->lcaps[i];
+        }
+    }
+    if (cap != NULL) {
+        uint8_t buf[48];
+        ncbor_w w;
+        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_map(&w, 2);
+        ncbor_w_text(&w, "key");
+        ncbor_w_int(&w, key);
+        ncbor_w_text(&w, "code");
+        ncbor_w_text(&w, k_btn_name[code]);
+        ew_apphost_deliver_data(s, cap, "press", buf, w.len);
+        ew_fg_after_turn(s);
+    }
+    return 1;
+}
+
 static void apply(ew_system *s, const ew_kact *a)
 {
     switch (a->act) {
@@ -392,7 +425,9 @@ static void apply(ew_system *s, const ew_kact *a)
         }
         break;
     case EW_KACT_APP:
-        deliver_key(s, a->role, a->code);
+        if (!deliver_softkey(s, a->pkey, a->code)) {            /* App 設了標籤的中鍵／右鍵：送 press，不是上一頁／下一頁 */
+            deliver_key(s, a->role, a->code);
+        }
         break;
     default:
         break;
@@ -482,7 +517,7 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 s->vold_t = 0;
             }
         }
-        n = ew_keyroute_key(&s->kr, e->pkey, e->code, e->t, acts, 4);
+        n = ew_keyroute_key(&s->kr, e->pkey, e->code, acts, 4);
         for (i = 0; i < n; ++i) {
             apply(s, &acts[i]);
         }
@@ -619,19 +654,14 @@ void ew_system_launch(ew_system *s, const char *id)
 void ew_system_step(ew_system *s)
 {
     uint32_t now = s->p.now_ms(s->p.ctx);
-    ew_kact acts[4];
     ew_ev e;
-    int n, i, guard;
+    int guard;
 
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
         handle_event_measured(s, &e);
     }
     if (!s->standby && node_idle_clean_wait_ms(s->node) == 0L) {
         (void)node_idle_clean(s->node);       /* 互動中延後的洗殘影：使用者閒置夠久了才整頁洗一次（待機頁本來就是整頁，不用另外洗） */
-    }
-    n = ew_keyroute_tick(&s->kr, now, acts, 4);
-    for (i = 0; i < n; ++i) {
-        apply(s, &acts[i]);
     }
     if (s->vold_t != 0 && !s->rescue_done && (uint32_t)(now - s->vold_t) >= EW_RESCUE_HOLD_MS) {
         trigger_rescue(s);
@@ -676,7 +706,6 @@ int ew_system_wait_ms(ew_system *s)
     if (s->rt != NULL) {
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
-    w = min_wait(w, ew_keyroute_wait_ms(&s->kr, now));
     if (!s->standby) {
         w = min_wait(w, (int)node_idle_clean_wait_ms(s->node));
     }

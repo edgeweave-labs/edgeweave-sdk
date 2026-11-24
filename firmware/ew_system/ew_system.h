@@ -66,27 +66,20 @@ typedef struct {
     int act;
     int role;
     int code;
+    int pkey;                 /* 是哪一顆實體鍵（EW_PKEY_*）：App 自訂的軟鍵（softkeys）要知道是中鍵還是右鍵 */
 } ew_kact;
 
-#define EW_REPEAT_MS 1000u   /* 右鍵長按後自動重複 click 的間隔 */
-
+/* 只有全域的上一頁／下一頁：長按沒有系統層的額外功能（不再有「跳到第一頁」與「連續翻頁」），細節操作由 app 自己定義（softkeys） */
 typedef struct {
     ew_keymap map;
     uint8_t held[EW_PKEY_COUNT];
-    uint8_t repeating;        /* 右鍵已經長按，正在自動重複 */
-    int repeat_key;
-    uint32_t repeat_at;
 } ew_keyroute;
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
 /* 換對照表（設定改了）：按著的鍵與連續翻頁的狀態保留；左鍵還是永遠屬於系統。 */
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
-int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, uint32_t now_ms, ew_kact out[], int max);
-/* 時間到了：右鍵長按的連續翻頁（每 EW_REPEAT_MS 一個 click，直到放開）。 */
-int ew_keyroute_tick(ew_keyroute *kr, uint32_t now_ms, ew_kact out[], int max);
-/* 距離下一次 tick 有事做還要幾毫秒；沒有回 -1。 */
-int ew_keyroute_wait_ms(const ew_keyroute *kr, uint32_t now_ms);
+int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max);
 
 /* ---------------------------------------------------------------- Hub 來源（骨架；M3 接上 Hub 綁定） */
 

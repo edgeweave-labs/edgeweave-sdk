@@ -21,7 +21,13 @@
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
 
-enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_REMOTE };
+enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS, EW_PROV_REMOTE };
+
+/* App 自訂軟鍵（softkeys.c）：中鍵（2）與右鍵（3）；窄帶高 36（最下面），標籤最多 8 個字 */
+#define EW_SK_KEYS 2
+#define EW_SK_STRIP_H 36
+#define EW_SK_LABEL_CHARS 8
+#define EW_SK_LABEL_MAX 40
 
 typedef struct {
     const char *id;
@@ -188,6 +194,7 @@ struct ew_system {
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
     int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
+    char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
     ew_lat lat;                          /* 互動延遲的量測（ew_system.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
@@ -233,6 +240,13 @@ size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, siz
 size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, size_t n);
+/* softkeys.c：App 自訂軟鍵 */
+size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, size_t n);
+int ew_softkeys_active(const ew_system *s);
+int ew_softkeys_usable_h(const ew_system *s);
+int ew_softkeys_key_of(const ew_system *s, int pkey);                 /* 這顆實體鍵有 App 設的標籤：回 2 或 3；沒有回 0 */
+void ew_softkeys_clear(ew_system *s);
+size_t ew_softkeys_compose(ew_system *s, const uint8_t *src, size_t n, uint8_t *dst, size_t cap);   /* 把窄帶附加在 show 的場景後面；0＝不用加或加不了 */
 size_t ew_result_error(ew_system *s, const char *error);
 /* 把一行文字點陣化後畫成一張簡單的整頁畫面（fgapp 的備援畫面用）；回 0＝成功 */
 int ew_show_text(ew_system *s, const char *title, const char *line);
@@ -267,6 +281,7 @@ void ew_apphost_announce_offline(ew_system *s);
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id);
 const ew_cap *ew_apphost_role_cap(const ew_system *s, int role);
 int ew_apphost_subscribed(const ew_system *s, const char *kind);
+int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name);   /* 前景 app 訂閱了這個能力種類的這個數據點 */
 
 /* fgapp.c */
 const ew_app_def *ew_fg_find(const char *id);
