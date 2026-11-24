@@ -1,0 +1,45 @@
+# Rules a downstream repository (a board pack, a device product) reuses to build host-side artifacts from the SDK's sources.
+# Include it after setting BUILD (the output folder) and PY; SDK is found from this file's own location, so it works wherever the SDK is checked out
+# (normally as the submodule deps/edgeweave-sdk).
+#
+#   include deps/edgeweave-sdk/mk/fw.mk
+#   $(eval $(call BOARD_HEADER,e1002,board.toml))                       # $(BUILD)/gen/board_e1002.h from the board profile
+#   $(eval $(call NODE_HOST,edgeweave-node-host-e1002,e1002,-include $(CURDIR)/idf/node_limits.h))
+#
+# NODE_HOST builds the Linux node (firmware/host/host_node.c: node core + scene + BorrowLink + Molt's log ring) for that board.
+SDK := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+PY ?= /usr/bin/python3
+BUILD ?= $(if $(EDGEWEAVE_BUILD),$(EDGEWEAVE_BUILD),$(CURDIR)/build)
+export EDGEWEAVE_BUILD := $(BUILD)
+export PYTHONDONTWRITEBYTECODE := 1
+
+SDK_BL = $(SDK)/deps/borrowlink
+SDK_FW_CORE_SRC = $(wildcard $(SDK)/firmware/node_core/*.c)
+SDK_FW_MOLT_SRC = $(SDK)/deps/molt/src/logring.c
+SDK_SCENE_SRC = $(SDK)/scene/weave_scene.c $(SDK)/scene/font_data.c
+SDK_FW_BL_SRC = $(SDK_BL)/src/wire.c $(SDK_BL)/src/session.c $(SDK_BL)/src/binding.c $(SDK_BL)/profiles/message.c $(SDK_BL)/adapters/common/bl_driver.c
+SDK_FW_INC = -I$(SDK)/firmware/node_core -I$(SDK)/scene -I$(BUILD)/gen -I$(SDK_BL)/include -I$(SDK_BL)/adapters/common -I$(SDK)/deps/molt/include
+SDK_LUA_SRCS = $(wildcard $(SDK)/deps/lua/src/*.c)
+SDK_LUA_OBJS = $(patsubst $(SDK)/deps/lua/src/%.c,$(BUILD)/lua/%.o,$(SDK_LUA_SRCS))
+
+# the contract's generated files (the SDK's own Makefile has the same rule)
+$(BUILD)/gen/contract_defs.py $(BUILD)/gen/weave_contract.h: $(SDK)/contract/capabilities.toml $(SDK)/contract/gen.py $(SDK)/contract/types.py
+	$(PY) $(SDK)/contract/gen.py
+
+# The shared SDK artifacts a downstream repository needs (Lua objects, the embedded runtime): built by the SDK's own Makefile into the same BUILD folder.
+$(SDK_LUA_OBJS) $(BUILD)/rt_embed.c:
+	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@
+
+# BOARD_HEADER(key, board profile path): $(BUILD)/gen/board_<key>.h
+define BOARD_HEADER
+$(BUILD)/gen/board_$(1).h: $(2) $(SDK)/firmware/tools/gen_board.py $(BUILD)/gen/contract_defs.py
+	$$(PY) $(SDK)/firmware/tools/gen_board.py $(2) $$@
+endef
+
+# NODE_HOST(binary name, board key, extra compiler flags)
+define NODE_HOST
+$(BUILD)/fw/$(1): $(SDK)/firmware/host/host_node.c $(SDK_FW_CORE_SRC) $(SDK_FW_MOLT_SRC) $(SDK_SCENE_SRC) $(SDK_FW_BL_SRC) $(BUILD)/gen/board_$(2).h $(SDK)/firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic $(3) -DBOARD_HEADER='"board_$(2).h"' $(SDK_FW_INC) \
+	  $(SDK)/firmware/host/host_node.c $(SDK_FW_CORE_SRC) $(SDK_FW_MOLT_SRC) $(SDK_SCENE_SRC) $(SDK_FW_BL_SRC) -o $$@
+endef

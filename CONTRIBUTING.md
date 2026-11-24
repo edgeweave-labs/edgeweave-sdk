@@ -1,0 +1,28 @@
+# Contributing to the EdgeWeave SDK
+
+Thank you for helping. This repository is the shared foundation of the platform, the board packs and the device products, so a change here reaches all of them: keep it generic.
+
+## Get the code and build
+
+```sh
+git clone --recurse-submodules git@github.com:edgeweave-labs/edgeweave-sdk.git
+cd edgeweave-sdk
+make
+make test
+```
+
+You need `git`, `gcc`, `make` and Python 3.11+ (`/usr/bin/python3`; `make PY=python3` when yours is elsewhere). The SDK's tests use `unittest` (no pytest).
+
+## Rules
+
+- **One thing, one owner.** Capability definitions only in `contract/capabilities.toml`; the BorrowLink wire format only upstream (`deps/borrowlink`); update and rescue logic only in Molt (`deps/molt`).
+- **The SDK never imports or builds against a downstream repository** (the platform, a board pack, a product). `tests/test_sdk_boundary.py` enforces the Python side. A board-specific or product-specific constant is a parameter, not a `#define` in a shared file.
+- **A scene that fails validation is rejected as a whole.** Add the validation rule and the rendering of a new element kind together.
+- **Contract changes keep the evolution rule**: a new field is optional; a removed or retyped field is a new `contract_version` (see `docs/capability-contract.md`).
+- **Fixes are generic.** No hard-coded device id, board or app.
+- `make check-clean` rejects private network addresses, secret formats, words of the maintainers' private deny lists (kept outside the repository; `EDGEWEAVE_CLEAN_DENY`), non-no-reply commit authors and non-public submodule urls. Rewrite text in a general way instead of silencing it.
+- Write documents and code comments in English. Commit with a GitHub no-reply address and never add generated attribution lines.
+
+## Documentation
+
+The root holds only `README.md`, `README.zh-TW.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `LICENSE`, `Makefile`, `.gitignore`, `.gitmodules`. Documents live under `docs/`. Every relative link must resolve (`make check-docs`).

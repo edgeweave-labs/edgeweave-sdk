@@ -1,0 +1,17 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a security problem. Report it privately: on GitHub use **Security > Report a vulnerability** of this repository, or ask a maintainer for a private channel in an issue that does not describe the problem.
+Include what you found, how to reproduce it, which version or commit you used and the impact you expect. Please give us a reasonable time to fix a problem before you publish it.
+
+## What the SDK covers
+
+- The capability contract and its checker decide what a Hub accepts from a node. The checker is strict about known fields; unknown fields are tolerated only from a peer that declares a newer `contract_version`, and are dropped, never interpreted.
+- The scene validator rejects a malformed scene as a whole; the renderer and validator are pure functions.
+- The app runtime (`runtime/`) runs Lua in a sandbox that opens only the base, table, string, math and coroutine libraries.
+- Authentication and encryption of the transport are BorrowLink's (`deps/borrowlink`); the firmware updates are Molt's (`deps/molt`). See their security notes.
+
+## Supported versions
+
+There is no release yet. Fixes go to the main branch.

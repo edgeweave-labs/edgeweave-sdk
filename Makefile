@@ -1,0 +1,107 @@
+# EdgeWeave SDK: contract, portable device-firmware core, scene renderer, app runtime, generic device system layer.
+# `make` builds what the SDK itself owns; `make test` runs the SDK's own tests (no Hub, no board, no platform needed).
+#
+# Output goes to $(BUILD) (default: ./build). A downstream repository that pins this one as the submodule deps/edgeweave-sdk builds the shared
+# pieces with `make -C deps/edgeweave-sdk BUILD=<its build dir> ...` (see mk/fw.mk for the rules a board or product reuses); the Python modules
+# read EDGEWEAVE_BUILD, which this Makefile exports, so Python and C always agree on where the artifacts are.
+PY ?= /usr/bin/python3
+BUILD ?= $(if $(EDGEWEAVE_BUILD),$(EDGEWEAVE_BUILD),$(CURDIR)/build)
+export EDGEWEAVE_BUILD := $(BUILD)
+export PYTHONPATH := $(CURDIR)
+export PYTHONDONTWRITEBYTECODE := 1
+
+# Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
+# A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute
+SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
+
+.PHONY: all gen test clean check-clean check-docs
+
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(SYS_PURE_LIBS)
+
+gen:
+	$(PY) contract/gen.py
+
+# The full output goes to $(BUILD)/test.log; only the last lines stay on the screen (when a test fails: its name and the reason)
+test: all
+	@mkdir -p $(BUILD)
+	@$(PY) -W ignore::ResourceWarning -m unittest discover -s tests -t . > $(BUILD)/test.log 2>&1; rc=$$?; \
+	  if [ $$rc -ne 0 ]; then grep -E "^(ERROR|FAIL):" $(BUILD)/test.log | head -20; fi; tail -n 4 $(BUILD)/test.log; exit $$rc
+
+# Cleanliness check (tools/check_clean.py): generic rules; a maintainer adds `CHECK_CLEAN_ARGS=--require-private` and a deny list (EDGEWEAVE_CLEAN_DENY)
+check-clean:
+	@$(PY) tools/check_clean.py $(CHECK_CLEAN_ARGS)
+
+# Documentation check: every relative link in the Markdown documents resolves
+check-docs:
+	@$(PY) tools/check_doc_links.py
+
+clean:
+	rm -rf $(BUILD)
+
+# ---- Transport: compile BorrowLink's wire.c into a .so so that tests can compare the Python and C encodings through ctypes
+$(BUILD)/libborrowlink_wire.so: deps/borrowlink/src/wire.c deps/borrowlink/include/borrowlink/borrowlink.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fPIC -shared -Ideps/borrowlink/include $< -o $@
+
+# ---- The ring buffer of the remote log is in Molt (deps/molt/src/logring.c): compiled into a .so so that tests (ctypes) and the simulator's Python version can be compared one by one
+$(BUILD)/libmolt_logring.so: deps/molt/src/logring.c deps/molt/include/molt/logring.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ideps/molt/include $< -o $@
+
+# ---- The decision of "do not refresh when nothing changed" and of partial refresh on e-paper (firmware/node_core/node_refresh.c, a pure function)
+$(BUILD)/libnode_refresh.so: firmware/node_core/node_refresh.c firmware/node_core/node_refresh.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ifirmware/node_core $< -o $@
+
+# ---- Offline Chinese: parsing the bitmap font file, line breaking and rasterising (firmware/ew_font, portable C; the firmware and the tests use the same source)
+$(BUILD)/libew_font.so: firmware/ew_font/ew_font.c firmware/ew_font/ew_font.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ifirmware/ew_font $< -o $@
+
+# ---- Scene (C): the same source is compiled into the firmware; here it is compiled into a .so for Python and the simulator
+SCENE_SRC = scene/weave_scene.c scene/font_data.c
+$(BUILD)/libweave_scene.so: $(SCENE_SRC) scene/weave_scene.h $(BUILD)/gen/weave_contract.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Iscene -I$(BUILD)/gen $(SCENE_SRC) -o $@
+
+$(BUILD)/gen/weave_contract.h: contract/capabilities.toml contract/gen.py contract/types.py
+	$(PY) contract/gen.py
+
+$(BUILD)/gen/contract_defs.py: contract/capabilities.toml contract/gen.py contract/types.py
+	$(PY) contract/gen.py
+
+# ---- App runner: Lua 5.4 (vendored) + the weave module
+LUA_SRCS = $(wildcard deps/lua/src/*.c)
+LUA_OBJS = $(patsubst deps/lua/src/%.c,$(BUILD)/lua/%.o,$(LUA_SRCS))
+RT_LUA = $(sort $(wildcard runtime/lua/*.lua))
+
+$(BUILD)/lua/%.o: deps/lua/src/%.c
+	@mkdir -p $(BUILD)/lua
+	$(CC) -std=gnu99 -O2 -DLUA_USE_POSIX -c $< -o $@
+
+# The built-in Lua files are compiled (without debug info) at build time: the runtime never parses source text of its own libraries (runtime/embed.py, runtime/luastrip.c)
+$(BUILD)/luastrip: runtime/luastrip.c $(LUA_OBJS)
+	@mkdir -p $(BUILD)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src runtime/luastrip.c $(LUA_OBJS) -lm -o $@
+
+$(BUILD)/rt_embed.c: runtime/embed.py $(BUILD)/luastrip $(RT_LUA)
+	@mkdir -p $(BUILD)
+	$(PY) runtime/embed.py $@ $(BUILD)/luastrip $(RT_LUA)
+
+# The portable core rt_core.c + the Linux platform rt_linux.c (the device version is firmware/idf/common/ew_runtime)
+$(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtime/wcbor.c runtime/wcbor.h $(BUILD)/rt_embed.c $(LUA_OBJS)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src -Iruntime runtime/rt_core.c runtime/rt_linux.c runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
+# power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic
+define SYS_PURE_RULE
+$(BUILD)/lib$(1).so: firmware/ew_system/$(2).c firmware/ew_system/$(2).h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)
+	$$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ifirmware/ew_system -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common $$< -o $$@
+endef
+# keyroute.c reads the shell's key description (ew_shell.h) and the system layer's types: it needs the node core, the font and the runtime headers too
+$(BUILD)/libew_keyroute.so: firmware/ew_system/keyroute.c firmware/ew_system/ew_system.h firmware/ew_system/ew_shell.h $(BUILD)/gen/weave_contract.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared -Ifirmware/ew_system -Ifirmware/node_core -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common $< -o $@
+$(foreach p,$(filter-out ew_keyroute:keyroute,$(SYS_PURE)),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(eval $(call SYS_PURE_RULE,$(word 1,$(subst :, ,$(p))),$(word 2,$(subst :, ,$(p)))))))
