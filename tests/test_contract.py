@@ -191,5 +191,30 @@ class CheckerTests(unittest.TestCase):
                 self.ck.check("Element", dict(base, radius=bad))
 
 
+class ExtraFragmentsTests(unittest.TestCase):
+    """The contract knows no plugin: the caller hands it fragments (contract.load(extra=...)) or registers a function that does (set_extras)."""
+    FRAG = {"types": {}, "enums": {}, "capabilities": {"zz.demo": {"label": "Demo"}}}
+
+    def test_extra_fragments_are_merged_into_a_copy_and_the_base_stays_untouched(self):
+        import contract
+        merged = contract.load(extra=[self.FRAG])
+        self.assertIn("zz.demo", merged["capabilities"])
+        self.assertNotIn("zz.demo", contract.base()["capabilities"])
+        self.assertNotIn("zz.demo", contract.load()["capabilities"])              # an explicit `extra` is not cached
+        self.assertEqual(contract.load(extra=[])["capabilities"].keys(), contract.base()["capabilities"].keys())
+
+    def test_a_registered_function_supplies_the_fragments_once_and_reset_asks_again(self):
+        import contract
+        calls = []
+        self.addCleanup(contract.set_extras, contract._extras)      # put the platform's own function back (and drop what was merged)
+        contract.set_extras(lambda: calls.append(1) or [self.FRAG])
+        self.assertIn("zz.demo", contract.load()["capabilities"])
+        contract.load()
+        self.assertEqual(len(calls), 1)
+        contract.reset()
+        contract.load()
+        self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

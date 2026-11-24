@@ -25,12 +25,12 @@ static void start(ew_swipe *s, int x, int y)
     s->valid = (uint8_t)(y >= top && y < bottom && x >= left && x <= right);
 }
 
-/* 從起點到 (x, y)：往右夠遠（到軌道寬度的 80%）、而且水平壓過垂直 */
+/* 從起點到 (x, y)：到軌道寬度的 80%、從起點往右至少 EW_SLIDER_MIN_TRAVEL_PX、而且水平壓過垂直 */
 static int is_slide(const ew_swipe *s, int x, int y)
 {
     const int dx = x - (int)s->x0;
     const int dy = y >= s->y0 ? y - (int)s->y0 : (int)s->y0 - y;
-    return s->valid && x >= EW_SLIDER_X + EW_SLIDER_W * EW_SLIDER_REACH_PCT / 100 && dx > ew_swipe_dominance * dy;
+    return s->valid && x >= EW_SLIDER_X + EW_SLIDER_W * EW_SLIDER_REACH_PCT / 100 && dx >= EW_SLIDER_MIN_TRAVEL_PX && dx > ew_swipe_dominance * dy;
 }
 
 int ew_swipe_feed(ew_swipe *s, int kind, int x, int y)

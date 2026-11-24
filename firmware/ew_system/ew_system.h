@@ -22,6 +22,7 @@
 
 #include "ew_apps.h"
 #include "ew_font.h"
+#include "power_policy.h"   /* EW_BOOT_*、ew_boot_locked（開機鎖定的規則）*/
 #include "node_core.h"
 #include "rt_core.h"
 
@@ -139,7 +140,12 @@ typedef struct {
     int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
     int (*kv_del)(void *ctx, const char *key);
     int (*epoch)(void *ctx, int64_t *epoch_s);               /* 現在的 UTC 秒；時間還不可信回非 0 */
+    /* ---- 鎖定畫面（待機頁）的開機規則（ew_boot_locked）：這次開機的原因，以及重開機前最後的鎖定狀態。不給（0、NULL）＝原因不明＝開機就鎖著。 */
+    int boot;                                                /* EW_BOOT_*（power_policy.h）：這次開機的原因，平台從晶片的重置原因換算 */
+    int (*lock_load)(void *ctx);                             /* 重開機前最後的鎖定狀態：1＝鎖著、0＝沒鎖、-1＝不知道（沒存過、存的東西不可信）；可為 NULL */
+    void (*lock_store)(void *ctx, int locked);               /* 鎖定狀態每變一次就存起來（要撐過軟體重開機、深睡、當機）；可為 NULL */
 } ew_sysplat;
+
 
 #define EW_KV_MAX 1024u
 #define EW_QUIET_CLEAN_MS 2000u      /* 互動中不洗殘影：使用者最後一次輸入之後安靜這麼久才整頁洗（也是「輸入後多久內不該有整頁」的判斷） */
@@ -162,8 +168,6 @@ void ew_system_free(ew_system *s);
 /* ---- 投遞（輸入 task、net task 呼叫；不碰 Lua）。code 是 EW_KEY_*；kind 是契約 TouchKind 的 1 tap、2 down、3 move、4 up。 */
 void ew_system_post_key(ew_system *s, int pkey, int code);
 void ew_system_post_touch(ew_system *s, int kind, int x, int y);
-/* light sleep 醒來之後呼叫（T4 的電源迴圈）：by_touch 為真＝叫醒的是觸控，那一下接觸被吃掉、不送給 app（待機中例外：它是滑桿解鎖的起點，不吃）。 */
-void ew_system_woke(ew_system *s, int by_touch);
 /* 目前的按鍵對照表（實體鍵 → 語意）：關機畫面印每顆鍵的用途就讀這一份，所以改了用途關機畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
 void ew_system_keymap_get(ew_system *s, ew_keymap *out);
 /* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
@@ -182,14 +186,17 @@ void ew_system_scene_stash(void *s, const uint8_t *cbor, size_t len);
 int ew_system_poll_key(ew_system *s, int *role, int *code);
 int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
-/* ---- 待機（T8）：電源政策決定進待機（閒置、電源鍵短按）時呼叫 ew_system_standby(s, 1)，畫面換成待機頁；之後任何一下觸控或按鍵就回到原來那一頁，
- * 觸控只有「握住待機頁下方滑桿的滑塊、往右拖到底」才算（ew_swipe.c：從左 40% 起、拖到軌道寬度的 80%、水平壓過垂直）；輕點、短拖、別處的拖在待機中被吃掉、什麼都不做，不重畫。實體鍵照舊按任何一顆就回去。
- * 回去的那一下接觸（或按鍵）不送給 app。light sleep 被觸控叫醒的那一下接觸不用另外吃：它就是滑動的起點（第一個 down 遺失時以第一個 move 為起點）。
- * on＝0 是「電源迴圈那邊已經判斷離開了」（電源鍵、其他叫醒），沒在待機就什麼都不做。可以從任何 task 呼叫（只投遞、不碰 Lua）。
- * ew_system_in_standby：目前是不是還在待機頁（電源迴圈用它判斷「有觸控但沒解鎖」不算離開待機）。
+/* ---- 待機＝鎖定畫面（T8）：系統層是「鎖著沒有」的唯一擁有者，電源迴圈只發請求、只問答案。
+ * 電源政策決定進待機（閒置、電源鍵短按）時呼叫 ew_system_standby(s, 1)，畫面換成待機頁；之後任何一顆實體鍵就回到原來那一頁，
+ * 觸控只有「把待機頁下方的滑桿往右拖到底」才算（ew_swipe.c：第一個看到的點在左 70%、到軌道寬度的 80%、往右至少 100 px、水平壓過垂直）；輕點、短拖、別處的拖在待機中被吃掉、
+ * 什麼都不做，不重畫。回去的那一下接觸（或按鍵）不送給 app。light sleep 被觸控叫醒的接觸不用另外處理：它的點照常進滑桿判斷。
+ * on＝0 是「電源迴圈那邊已經判斷離開了」（電源鍵），沒鎖著就什麼都不做。可以從任何 task 呼叫（只投遞、不碰 Lua）。重複請求不會重複投遞。
+ * ew_system_lock_state：EW_LOCK_OFF（沒鎖）、EW_LOCK_PENDING（已請求，待機頁還沒畫好：不能睡）、EW_LOCK_ON（待機頁在畫面上）；*since_ms（可為 NULL）＝這一次鎖定的開始時間
+ * （PENDING 與 ON 才有意義；平台的 now_ms 時間軸）。開機鎖著也有（ew_boot_locked）。
  * ew_system_timer_wake：light sleep 的計時器醒來（每 10 分鐘）：待機頁重畫一次時鐘；不在待機就什麼都不做。 */
+enum { EW_LOCK_OFF = 0, EW_LOCK_PENDING = 1, EW_LOCK_ON = 2 };
 void ew_system_standby(ew_system *s, int on);
-int ew_system_in_standby(ew_system *s);
+int ew_system_lock_state(ew_system *s, uint32_t *since_ms);
 void ew_system_timer_wake(ew_system *s);
 
 /* ---- 小工具與通知（T8） */

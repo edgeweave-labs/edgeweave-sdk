@@ -155,7 +155,7 @@ struct ew_system {
     volatile unsigned home_posted;       /* 左鍵點過幾次（投遞當下就加一，並中止正在跑的那一輪） */
     unsigned home_taken;                 /* 已經處理的次數 */
     unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
-    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開（待機中不吃：那一下接觸是滑桿解鎖的起點；2＝滑動中解鎖，吃到放開、後面沒有 tap） */
+    int swallow;                         /* 滑動解鎖時手指還沒放開：這一次接觸的其餘部分吃掉，到 up（滑動沒有 tap） */
     volatile int hub;
     volatile int wifi;                   /* 平台最後一次回報的 Wi-Fi 狀態（ew_system_wifi_changed）；和 hub 一起決定「狀態變了」 */
     volatile unsigned status_gen;        /* Wi-Fi 或 Hub 連線翻轉一次就加一（sys.status 的 changed 資料點也是這時候發） */
@@ -189,11 +189,12 @@ struct ew_system {
     unsigned nnotices;
 
     /* 待機：進待機之前的前景，離開時回到它 */
-    int standby;
+    int standby;                         /* 待機頁在畫面上（鎖定的唯一狀態；變更只經 fgapp.c 的 lock_set，ew_lock 保護） */
+    int lock_req;                        /* 鎖定已經請求、待機頁還沒畫好（ew_lock 保護）；和 standby 一起答 ew_system_lock_state */
+    uint32_t lock_since;                 /* 這一次鎖定開始的時間（請求的那一刻；ew_lock 保護） */
     int standby_prev_kind;
     char standby_prev[40];
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
-    int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
@@ -297,6 +298,7 @@ void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、
 void ew_fg_open_remote(ew_system *s);
 void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
+void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_standby 與開機鎖定共用；已經鎖著或請求過就不動） */
 void ew_fg_standby_refresh(ew_system *s);   /* 待機中：重開待機頁（時鐘重畫） */
 int ew_fg_in_pass(const ew_system *s);
 

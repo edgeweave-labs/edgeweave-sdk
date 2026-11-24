@@ -1,35 +1,30 @@
 """The model library: list, read, import and verify board profiles. One implementation for `weave board ...` and the workbench.
 
-Folders (plugins/sources.board_sources): the platform's boards/ ("builtin"), each plugin's ("plugin:<id>") and my models
-(the `boards_dir` setting, "mine"). The first folder that has a model id wins; the same id further down is "shadowed".
-Only "my models" are ever written; an import always lands there, as a draft.
+Where to look is the caller's business: every function that reads takes `folders`, a list of (folder, origin) in precedence order.
+The platform passes its boards/ ("builtin"), each plugin's ("plugin:<id>") and my models ("mine"); plugins/library.py binds these
+functions to the platform's folders. The first folder that has a model id wins; the same id further down is "shadowed".
+Only "my models" are ever written (`mine_dir`, given to import_text); an import always lands there, as a draft.
+This module does not import the platform: refusals carry a code and parameters, the platform words them (i18n/boardtext.py).
 """
 import os
 import re
 import tempfile
-import urllib.parse
 from pathlib import Path
 
-import plugins
 from contract import boardprofile as bp
-from plugins import sources
 
+BUILTIN, MINE = "builtin", "mine"                      # origin names of the platform's own folder and of my models
 MAX_BYTES = 256 * 1024
 SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 class LibraryError(Exception):
-    """A refusal with a stable `code` (catalog key board.err.<code>), `params` for the sentence and, for an invalid profile,
-    the `problems` (boardprofile problems)."""
+    """A refusal with a stable `code` (the platform's catalog key board.err.<code>), `params` for the sentence and, for an invalid
+    profile, the `problems` (boardprofile problems)."""
 
     def __init__(self, code, problems=None, **params):
         super().__init__(code)
         self.code, self.problems, self.params = code, problems or [], params
-
-    def to_dict(self, lang="en"):
-        import i18n
-        return {"code": self.code, "message": i18n.t("board.err." + self.code, lang, **self.params),
-                "problems": bp.explain_all(self.problems, lang)}
 
 
 def _short(text, n=140):
@@ -59,12 +54,12 @@ def revision_uncertain(data):
     return isinstance(src, dict) and src.get("confidence", "unknown") in ("unknown", "inferred")
 
 
-def list_models():
-    """Every model file of every folder, in precedence order. Each entry:
+def list_models(folders):
+    """Every model file of every folder (`folders`: [(folder, origin)]), in precedence order. Each entry:
     id, name, chip, origin, path, status (draft/verified), todo_count, source, revision, revision_uncertain, valid, problem_count, shadowed (a model of
     the same id from an earlier folder wins), shadowed_by (that origin), screen (screen_of), capability_kinds."""
     out, first = [], {}
-    for folder, origin in sources.board_sources():
+    for folder, origin in folders:
         for path in sorted(folder.glob("*.toml")):
             data, problems = bp.load_and_validate(path)
             d = data if isinstance(data, dict) else {}
@@ -82,18 +77,18 @@ def list_models():
     return out
 
 
-def origin_of(path):
+def origin_of(path, folders):
     """The origin ("builtin", "plugin:<id>", "mine") of the folder a file lies in; None for a file somewhere else."""
     parent = Path(path).resolve().parent
-    for folder, origin in sources.board_sources():
-        if folder.resolve() == parent:
+    for folder, origin in folders:
+        if Path(folder).resolve() == parent:
             return origin
     return None
 
 
-def find_model(model_id):
+def find_model(model_id, folders):
     """(entry, data, problems) of the winning model of this id; raises LibraryError('not_found')."""
-    for e in list_models():
+    for e in list_models(folders):
         if e["id"] == model_id and not e["shadowed"]:
             data, problems = bp.load_and_validate(e["path"])
             return e, data or {}, problems
@@ -168,8 +163,8 @@ def check_text(text):
     return data, bp.validate(data)
 
 
-def import_text(text, model_id=None, force=False, trust_status=False):
-    """Validate `text` and save it into my models as a draft. Returns {id, path, status, todo_count, replaced}.
+def import_text(text, folders, mine_dir, model_id=None, force=False, trust_status=False):
+    """Validate `text` and save it into `mine_dir` (my models) as a draft; `folders` are the folders that already have models (the id must be free there). Returns {id, path, status, todo_count, replaced}.
     Refuses: an invalid profile, an id of a platform/plugin model, an existing id of mine (unless force), an unsafe id.
     `status`: always saved as draft, except when the file says verified, validates and has no todo and `trust_status` is true."""
     if isinstance(text, bytes):
@@ -182,10 +177,10 @@ def import_text(text, model_id=None, force=False, trust_status=False):
         raise LibraryError("bad_id", id=mid)
     if mid != data["id"]:
         text = _edited(text, "id", mid, _quote(mid))
-    for e in list_models():
-        if e["id"] == mid and e["origin"] != sources.MINE and not e["shadowed"]:
+    for e in list_models(folders):
+        if e["id"] == mid and e["origin"] != MINE and not e["shadowed"]:
             raise LibraryError("id_taken", id=mid, origin=e["origin"])
-    dest = plugins.boards_dir() / (mid + ".toml")
+    dest = Path(mine_dir) / (mid + ".toml")
     exists = dest.exists()
     if exists and not force:
         raise LibraryError("exists", id=mid)
@@ -196,10 +191,10 @@ def import_text(text, model_id=None, force=False, trust_status=False):
     return {"id": mid, "path": str(dest), "status": status, "todo_count": len(data.get("todo") or []), "replaced": exists}
 
 
-def verify(model_id):
+def verify(model_id, folders):
     """Mark one of my models verified: it must validate and have nothing left in `todo`. Returns {id, path, status}."""
-    e, data, problems = find_model(model_id)
-    if e["origin"] != sources.MINE:
+    e, data, problems = find_model(model_id, folders)
+    if e["origin"] != MINE:
         raise LibraryError("verify_not_mine", id=model_id)
     if problems:
         raise LibraryError("invalid", problems)
@@ -210,44 +205,3 @@ def verify(model_id):
     new = _edited(text, "status", "verified", _quote("verified"))
     _write(path, new if new.endswith("\n") else new + "\n")
     return {"id": model_id, "path": str(path), "status": "verified"}
-
-
-# ---------------------------------------------------------------- fetching a model file from a link
-
-def fetch_text(url, check=None, getter=None):
-    """The text behind an http(s) link: public addresses only (cli/fetch.check_url, every redirect again), 15 s, 256 KB.
-    Nothing from the file is executed. `check` and `getter` are for tests."""
-    import http.client
-    from cli import fetch
-    check = check or fetch.check_url
-    cur = url
-    for _ in range(fetch.MAX_REDIRECTS + 1):
-        try:
-            host, port, addrs = check(cur)
-        except fetch.FetchError:
-            raise LibraryError("url_refused") from None
-        try:
-            conn, resp = (getter or fetch._get)(cur, host, port, addrs[0])
-        except (OSError, http.client.HTTPException) as e:
-            raise LibraryError("url_failed", detail=str(e)) from None
-        try:
-            if resp.status in (301, 302, 303, 307, 308):
-                loc = resp.getheader("Location")
-                if not loc:
-                    raise LibraryError("url_failed", detail="redirect without Location")
-                cur = urllib.parse.urljoin(cur, loc)
-                continue
-            if resp.status != 200:
-                raise LibraryError("url_failed", detail="HTTP %d" % resp.status)
-            cl = resp.getheader("Content-Length")
-            if cl and cl.isdigit() and int(cl) > MAX_BYTES:
-                raise LibraryError("too_big", kb=MAX_BYTES // 1024)
-            data = resp.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise LibraryError("too_big", kb=MAX_BYTES // 1024)
-            return data.decode("utf-8", "replace") if isinstance(data, bytes) else data
-        except (OSError, http.client.HTTPException) as e:
-            raise LibraryError("url_failed", detail=str(e)) from None
-        finally:
-            conn.close()
-    raise LibraryError("url_failed", detail="too many redirects")
