@@ -49,6 +49,19 @@ The Linux platform layer `firmware/host` sits at the same level as the glue laye
 | **node_core** | The portable core: send and receive through BorrowLink's `bl_driver`, authentication, capability declaration, the RPC protocol surface (the encoding of `sys.firmware` and `sys.log`), `display.scene`, the sleep cycle. | Know Molt: no Molt header, no `ota::`, `molt_` or `remote_log::`. No ring buffers or file writing. No wire formats of its own. | In the platform repository; the contract is only in `contract/capabilities.toml`. |
 | **Hub / CLI** | The capability pool, RPC routing, permissions, version comparison and the *semantics* of pushing firmware (which board gets which image, chunk size, timeouts, resume, log cursors), and `weave`. | Put semantics into BorrowLink or Molt. | In the platform repository. |
 
+## Borrowing capabilities from the Hub
+
+An app on the device may use capabilities of other nodes and of the Hub ([apps that use the Hub](metalio-remote.md)). The layers split it like this:
+
+| Layer | Does | Does not |
+|---|---|---|
+| **node_core** | Encodes the `RpcRequest` (with the app's identity) and `SUBSCRIBE`, keeps the table of calls waiting for an answer (`NODE_REMOTE_PENDING`), hands answers and data points to the platform (`remote_done`, `remote_data`), reports when the session is usable (`hub_link`) | Know which app, which permission, why; bind; keep any buffer of its own for it |
+| **System layer** (`firmware/ew_system/remote.c`) | Asks the Hub to bind (`hub.bind`), queues the app's calls and subscriptions for node_core, delivers answers on the ui task, offline and found | Run a binding rule of its own; format anything for the wire |
+| **Board layer** | Wires the four hooks to the system layer (`system_main.cpp`) | Anything else; the Wi-Fi and the socket stay where they were |
+| **Hub** | The rule of binding and the per-app permission check (`hub/binding.py`, `hub/devbind.py`) | |
+
+The wire format is not changed here: `RpcRequest` gains one optional field in `contract/capabilities.toml`, and BorrowLink's `SUBSCRIBE` is used as it is.
+
 ## Where does a new feature go
 
 Ask in this order.

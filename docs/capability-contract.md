@@ -176,7 +176,9 @@ the field's comment. Examples already in the file: `display.scene.spec.emissive`
 | `net.http` | App HTTP requests, queued and sent in the system's sync windows (the radio is never controlled by an app); permission `net` is asked per app | Device system layer (a Wi-Fi, later 4G and borrowed-link provider) | `network` |
 | `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
 | `sys.install` | Install, update, roll back and remove apps on the device itself (SD card or internal storage): `begin`, `chunk`, `commit` take a package, `remove`, `rollback`, `status`, `list` ([apps on the device](design/metalio-apps.md)); not firmware OTA | The device (declared to the Hub; the Hub's installer calls it) | `control` |
-| `hub.control`, `hub.deploy`, `hub.devices`, `hub.apps` | The Hub's own management interface (trace, apps, install and roll back, my devices, the apps that live on devices: catalogue, install, roll back, remove) | The Hub; not in the pool, apps cannot `need` them | `control` |
+| `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |
+| `hub.apps` | The apps that live on devices: catalogue, install, roll back, remove | The Hub; not in the pool, but the Hub lends it: an app on a device can `need` it and is bound to it ([apps that use the Hub](design/metalio-remote.md)) | `control` |
+| `hub.bind` | A device's system layer binds an app's needs (`bind`) and ends it (`release`); the Hub's one rule of binding, the node's own providers first | The Hub; for the device's system layer, apps cannot `need` it | `read` |
 
 The generated [`build/gen/api.md`](#one-file-everything-else-generated) has the exact `spec` fields, methods and types of each kind.
 
