@@ -9,7 +9,7 @@
 --   local h = ui:row(20, 160, 440, "網路", "Wi-Fi 已連線", { fn = function() ... end })
 --   ui:flush()                                   -- 交給螢幕；點擊區域（hotspot）留著，之後 ui:tap(x, y) 找得到
 local weave = ...
-local L = weave.layout
+local nav = weave.nav
 local U = {}
 U.__index = U
 
@@ -62,11 +62,6 @@ end
 function U:rect(x, y, w, h, o)
   o = o or {}
   self.els[#self.els + 1] = { kind = "rect", x = x, y = y, w = w, h = h, color = o.color or "black", filled = o.filled, radius = o.radius }
-end
-
--- 粗線（預設 2 px 高，實心）
-function U:rule(x, y, w, h)
-  self:rect(x, y, w, h or 2, { filled = true })
 end
 
 -- 圓角外框（2 點粗）
@@ -309,7 +304,7 @@ end
 
 -- 點到哪一個區域（重疊時 z 大的、同 z 取後登記的）；沒有回 nil
 function U:hit(x, y)
-  return L.hit(self.hot, x, y)
+  return nav.hit(self.hot, x, y)
 end
 
 -- 一次輕點：找到區域就呼叫它的 fn（pcall：一個動作出錯不會讓整個回呼死掉），回傳那個區域；沒有回 nil
@@ -670,9 +665,9 @@ function U.stamp_text(entry, now, tz_min, hub_up)
   return string.format("%d:%02d 的資料", t // 3600, (t % 3600) // 60)
 end
 
--- 還沒有 weave.layout 提供的就沿用：點擊判定與翻頁器（layout.lua）
-U.hit_test = L.hit
-U.pager = L.pager
+-- 點選判定與翻頁器：和 weave.layout.hit／weave.layout.pager 同一份（nav.lua），用 weave.ui 的 app 不必為了它們載入整個 weave.layout
+U.hit_test = nav.hit
+U.pager = nav.pager
 
 weave.ui = U
 return U

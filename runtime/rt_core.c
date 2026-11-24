@@ -14,6 +14,7 @@
 /* 編進來的內建 Lua 檔（runtime/lua 底下的 .lua，由 runtime/embed.py 編成去掉除錯資訊的位元碼；一份來源，Hub 與裝置共用） */
 #define BUILTIN(name) extern const char rt_##name##_bc[]; extern const size_t rt_##name##_len
 BUILTIN(weave);
+BUILTIN(nav);
 BUILTIN(layout);
 BUILTIN(layout_panels);
 BUILTIN(layout_photo_half);
@@ -341,7 +342,7 @@ static int run_embedded(lua_State *L, const char *bc, size_t len, int nargs)
 
 /* 內建模組：第一次用到才載入（每個 app 一個 Lua state，載入的位元碼算在這個 app 的記憶體上限裡，用不到的不該付）。
  * 載入單位是一組檔案（依序執行，每個都收到 weave 當參數）。兩張表有「名稱 → 一組檔案」的對照：
- *   weave：weave.layout、weave.forecast、weave.ui 讀到時載入（檔案自己把模組放進 weave，見各檔最後一行）；
+ *   weave：weave.nav（點選判定與翻頁）、weave.layout、weave.forecast、weave.ui 讀到時載入（檔案自己把模組放進 weave，見各檔最後一行）；
  *   weave.layout：它上面沒有的名稱（整頁版面 photo_full、card_grid…）讀到時，把 layout_panels 與 layout_photo_half 補進來（它們往 weave.layout 加函式）。
  * 載入失敗是建置出了問題（內建檔都有測試），照一般的 Lua 錯誤丟出去。 */
 typedef struct builtin_chunk {
@@ -357,13 +358,14 @@ typedef struct lazy_def {
     unsigned nsub;
 } lazy_def;
 
+static const builtin_chunk CH_NAV[] = {{rt_nav_bc, &rt_nav_len}};
 static const builtin_chunk CH_LAYOUT[] = {{rt_layout_bc, &rt_layout_len}};
 static const builtin_chunk CH_FORECAST[] = {{rt_forecast_bc, &rt_forecast_len}};
 static const builtin_chunk CH_UI[] = {{rt_ui_bc, &rt_ui_len}};
 static const builtin_chunk CH_PAGES[] = {{rt_layout_panels_bc, &rt_layout_panels_len}, {rt_layout_photo_half_bc, &rt_layout_photo_half_len}};
 
 static const lazy_def LAZY_LAYOUT[] = {{NULL, CH_PAGES, 2, NULL, 0}};
-static const lazy_def LAZY_WEAVE[] = {{"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 1, NULL, 0}};
+static const lazy_def LAZY_WEAVE[] = {{"nav", CH_NAV, 1, NULL, 0}, {"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 1, NULL, 0}};
 
 static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
 
@@ -476,7 +478,7 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
     }
     lua_pushvalue(L, -1);
     lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
-    install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
+    install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.nav／weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
     lua_pop(L, 1);
     lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
     return r;
