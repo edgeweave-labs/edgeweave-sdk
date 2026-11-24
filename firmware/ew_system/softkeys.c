@@ -10,11 +10,6 @@
 
 #include "ew_sys_priv.h"
 
-static int screen_h(const ew_system *s)
-{
-    return s->node->cfg.board->scene.height;
-}
-
 int ew_softkeys_active(const ew_system *s)
 {
     return s->sk_label[0][0] != '\0' || s->sk_label[1][0] != '\0';
@@ -22,7 +17,7 @@ int ew_softkeys_active(const ew_system *s)
 
 int ew_softkeys_usable_h(const ew_system *s)
 {
-    return screen_h(s) - (ew_softkeys_active(s) ? EW_SK_STRIP_H : 0);
+    return ew_screen_h(s) - (ew_softkeys_active(s) ? EW_SK_STRIP_H : 0);
 }
 
 /* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：有標籤、而且 app 訂閱了 press 的鍵；設了標籤卻沒人聽的鍵照舊是全域的上一頁／下一頁（鍵不會憑空消失） */
@@ -78,18 +73,16 @@ static void set_label(char *dst, const char *src, size_t n)
     dst[i] = '\0';
 }
 
-static size_t usable_result(ew_system *s, int with_ok)
+static size_t usable_result(ew_system *s)
 {
     ncbor_w w;
     int x, y, rw, rh;
 
     ew_chrome_rect(s, &x, &y, &rw, &rh);
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, with_ok ? 3 : 2);
-    if (with_ok) {
-        ncbor_w_text(&w, "ok");
-        ncbor_w_bool(&w, 1);
-    }
+    ncbor_w_map(&w, 3);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
     ncbor_w_text(&w, "usable_h");
     ncbor_w_int(&w, ew_softkeys_usable_h(s));
     ncbor_w_text(&w, "rect");
@@ -107,11 +100,10 @@ static size_t usable_result(ew_system *s, int with_ok)
 
 size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    char err[64];
 
     if (strcmp(method, "clear") == 0) {
         ew_softkeys_clear(s);
-        return usable_result(s, 1);
+        return usable_result(s);
     }
     if (strcmp(method, "set") == 0) {
         ncbor_r r;
@@ -157,8 +149,7 @@ size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, s
             }
         }
         memcpy(s->sk_label, labels, sizeof(labels));
-        return usable_result(s, 1);
+        return usable_result(s);
     }
-    snprintf(err, sizeof(err), "not_supported: sys.softkeys.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "sys.softkeys", method);
 }

@@ -100,7 +100,6 @@ size_t ew_prov_notify(ew_system *s, const char *method, const uint8_t *args, siz
 {
     ncbor_w w;
     unsigned i;
-    char err[64];
 
     if (strcmp(method, "count") == 0) {
         ew_lock(s);
@@ -253,6 +252,5 @@ size_t ew_prov_notify(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_int(&w, removed);
         return w.len;
     }
-    snprintf(err, sizeof(err), "not_supported: sys.notify.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "sys.notify", method);
 }

@@ -211,14 +211,12 @@ static size_t status_get(ew_system *s)
 
 size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t call_id, const uint8_t *args, size_t n)
 {
-    char err[64];
 
     if (strcmp(cap->kind, "net.status") == 0) {
         if (strcmp(method, "get") == 0) {
             return status_get(s);
         }
-        snprintf(err, sizeof(err), "not_supported: net.status.%.32s", method);
-        return ew_result_error(s, err);
+        return ew_result_not_supported(s, "net.status", method);
     }
     if (strcmp(method, "request") == 0 || strcmp(method, "get") == 0) {
         hreq q;
@@ -252,8 +250,7 @@ size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t 
         ++s->nhttpq;
         return EW_DEFERRED;
     }
-    snprintf(err, sizeof(err), "not_supported: net.http.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "net.http", method);
 }
 
 /* 同步窗口開著嗎？現在的政策：前景 app 有排著的請求就開（即時）。PWR-3 的同步政策（每 15 分鐘、每小時）只改這裡：

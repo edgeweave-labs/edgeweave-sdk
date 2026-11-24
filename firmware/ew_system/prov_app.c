@@ -10,16 +10,10 @@
 
 #include "ew_sys_priv.h"
 
-static const char *chrome_name(int m)
-{
-    return m == EW_CHROME_FULL ? "full" : (m == EW_CHROME_BARE ? "bare" : "fullscreen");
-}
-
 /* ---- sys.app */
 
 size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    char err[64];
     ncbor_w w;
 
     if (strcmp(method, "get") == 0) {
@@ -35,7 +29,7 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         ncbor_w_text(&w, "system");
         ncbor_w_bool(&w, d != NULL && d->system);
         ncbor_w_text(&w, "chrome");
-        ncbor_w_text(&w, chrome_name(d != NULL ? d->chrome : EW_CHROME_FULL));
+        ncbor_w_text(&w, ew_chrome_mode_name(d != NULL ? d->chrome : EW_CHROME_FULL));
         if (d != NULL && d->refresh_min_s > 0) {
             ncbor_w_text(&w, "refresh_min_seconds");
             ncbor_w_uint(&w, d->refresh_min_s);
@@ -89,8 +83,7 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         ncbor_w_int(&w, sec);
         return w.len;
     }
-    snprintf(err, sizeof(err), "not_supported: sys.app.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "sys.app", method);
 }
 
 int ew_system_keep_awake(ew_system *s)
@@ -256,7 +249,6 @@ int ew_app_minute_wait_ms(ew_system *s)
 
 size_t ew_prov_haptic(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    char err[64];
     ncbor_w w;
 
     if (strcmp(method, "play") == 0) {
@@ -299,6 +291,5 @@ size_t ew_prov_haptic(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_bool(&w, 1);
         return w.len;
     }
-    snprintf(err, sizeof(err), "not_supported: haptic.pulse.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "haptic.pulse", method);
 }

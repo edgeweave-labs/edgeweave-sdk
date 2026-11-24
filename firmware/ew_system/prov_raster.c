@@ -17,6 +17,14 @@ size_t ew_result_error(ew_system *s, const char *error)
     return w.overflow ? 0 : w.len;
 }
 
+/* 「這個能力種類沒有這個方法」的標準回覆（所有 ew_prov_* 的 default 分支共用；契約有、本機不提供的方法也是這個）。 */
+size_t ew_result_not_supported(ew_system *s, const char *kind, const char *method)
+{
+    char err[80];
+    snprintf(err, sizeof(err), "not_supported: %.24s.%.32s", kind, method);
+    return ew_result_error(s, err);
+}
+
 /* 把 render 的結果（w、h、bits 在 src 裡）包成 result map 放進 outbuf */
 static size_t pack_result(ew_system *s, int w, int h, const uint8_t *bits, size_t bits_len)
 {
@@ -42,11 +50,9 @@ size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, siz
     const ew_font *f;
     int w = 0, h = 0, missing = 0, rc;
     size_t bits_len;
-    char err[64];
 
     if (strcmp(method, "render") != 0) {
-        snprintf(err, sizeof(err), "not_supported: raster.text.%.24s", method);
-        return ew_result_error(s, err);
+        return ew_result_not_supported(s, "raster.text", method);
     }
     ncbor_r_init(&r, args, n);
     if (ncbor_r_map(&r, &pairs) != 0) {

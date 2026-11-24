@@ -412,12 +412,7 @@ void ew_apphost_drop_pending(ew_system *s)
 
 void ew_apphost_reset_app(ew_system *s)
 {
-    unsigned i;
-    for (i = 0; i < s->npend; ++i) {
-        ew_free(s, s->pend[i].args);
-        s->pend[i].args = NULL;
-    }
-    s->npend = 0;
+    ew_apphost_drop_pending(s);
     ew_net_drop(s);                         /* 排著的網路請求跟著 app 一起丟掉 */
     s->keep_on = 0;                         /* 保持清醒的要求只在 app 在前景時有效 */
     s->nsubs = 0;
@@ -661,8 +656,7 @@ static int do_call(ew_system *s, ew_pending *c)
         size_t alen = 0;
         static const uint8_t empty_map[] = {0xa0};
         if (!method_allowed(cap, c->method)) {
-            snprintf(err, sizeof(err), "not_supported: %s.%.32s", cap->kind, c->method);
-            rlen = ew_result_error(s, err);
+            rlen = ew_result_not_supported(s, cap->kind, c->method);
             break;
         }
         if (c->args_len == 0) {
@@ -733,8 +727,7 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_SETTINGS:
         if (!method_allowed(cap, c->method)) {
-            snprintf(err, sizeof(err), "not_supported: %s.%.32s", cap->kind, c->method);
-            rlen = ew_result_error(s, err);
+            rlen = ew_result_not_supported(s, cap->kind, c->method);
         } else {
             rlen = ew_prov_settings(s, c->method, c->args, c->args_len);
         }

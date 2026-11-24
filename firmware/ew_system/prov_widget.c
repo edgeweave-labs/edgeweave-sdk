@@ -966,7 +966,6 @@ void ew_widget_drop(ew_system *s, const char *app)
 
 size_t ew_prov_widget(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    char err[64];
 
     if (strcmp(method, "publish") == 0 || strcmp(method, "clear") == 0) {
         const char *self = s->fg_def != NULL ? s->fg_def->id : "";
@@ -998,8 +997,7 @@ size_t ew_prov_widget(ew_system *s, const char *method, const uint8_t *args, siz
         }
         return do_reset(s);
     }
-    snprintf(err, sizeof(err), "not_supported: ui.widget.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "ui.widget", method);
 }
 
 /* ---- Hub 上的 app 經節點發來的呼叫（net task；node_platform.ext_call） */

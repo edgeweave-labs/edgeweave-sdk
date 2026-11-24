@@ -49,12 +49,12 @@ typedef struct {
     int ok;
 } cctx;
 
-static int screen_w(const ew_system *s)
+int ew_screen_w(const ew_system *s)
 {
     return s->node->cfg.board->scene.width;
 }
 
-static int screen_h(const ew_system *s)
+int ew_screen_h(const ew_system *s)
 {
     return s->node->cfg.board->scene.height;
 }
@@ -74,7 +74,7 @@ void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h)
 
     *x = 0;
     *y = top;
-    *w = screen_w(s);
+    *w = ew_screen_w(s);
     *h = bottom - top;
 }
 
@@ -325,7 +325,7 @@ static void set_hit(int16_t *hit, int x, int y, int w, int h)
 static void build_bar(cctx *c, const bar_data *d)
 {
     ew_system *s = c->s;
-    const int W = screen_w(s);
+    const int W = ew_screen_w(s);
     int x = W - MARGIN, w;
     char buf[16];
 
@@ -367,7 +367,7 @@ static void build_bar(cctx *c, const bar_data *d)
 static void build_title(cctx *c)
 {
     ew_system *s = c->s;
-    const int W = screen_w(s);
+    const int W = ew_screen_w(s);
     int x = 20, avail;
     char title[EW_CHROME_TITLE_MAX];
     const char *src = s->chrome_title[0] != '\0' ? s->chrome_title : (s->fg_def != NULL ? s->fg_def->name : "");
@@ -409,7 +409,7 @@ static void build_strip(cctx *c)
 {
     static const int key_x[EW_SK_KEYS] = {240, 400};
     ew_system *s = c->s;
-    const int W = screen_w(s), y0 = screen_h(s) - (int)EW_SK_STRIP_H;
+    const int W = ew_screen_w(s), y0 = ew_screen_h(s) - (int)EW_SK_STRIP_H;
     int k;
 
     add_rect(c, 0, y0, W, (int)EW_SK_STRIP_H, "white", 1, 0);
@@ -704,7 +704,7 @@ static void rect_put(ncbor_w *w, const ew_system *s)
     ncbor_w_int(w, h);
 }
 
-static const char *mode_name(int m)
+const char *ew_chrome_mode_name(int m)
 {
     return m == EW_CHROME_FULL ? "full" : (m == EW_CHROME_BARE ? "bare" : "fullscreen");
 }
@@ -712,13 +712,12 @@ static const char *mode_name(int m)
 size_t ew_prov_chrome(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
     ncbor_w w;
-    char err[64];
 
     if (strcmp(method, "get") == 0) {
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
         ncbor_w_map(&w, 4);
         ncbor_w_text(&w, "mode");
-        ncbor_w_text(&w, mode_name(s->chrome_mode));
+        ncbor_w_text(&w, ew_chrome_mode_name(s->chrome_mode));
         ncbor_w_text(&w, "title");
         ncbor_w_text(&w, s->chrome_title[0] != '\0' ? s->chrome_title : (s->fg_def != NULL ? s->fg_def->name : ""));
         ncbor_w_text(&w, "back");
@@ -822,11 +821,10 @@ size_t ew_prov_chrome(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_text(&w, "ok");
         ncbor_w_bool(&w, 1);
         ncbor_w_text(&w, "mode");
-        ncbor_w_text(&w, mode_name(s->chrome_mode));
+        ncbor_w_text(&w, ew_chrome_mode_name(s->chrome_mode));
         ncbor_w_text(&w, "rect");
         rect_put(&w, s);
         return w.overflow ? ew_result_error(s, "too_large") : w.len;
     }
-    snprintf(err, sizeof(err), "not_supported: ui.chrome.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "ui.chrome", method);
 }

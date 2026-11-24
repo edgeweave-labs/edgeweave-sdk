@@ -113,22 +113,19 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         ncbor_w_bool(&w, 1);
         return finish(s, &w);
     }
-    snprintf(err, sizeof(err), "not_supported: sys.apps.%.32s", method);
-    return ew_result_error(s, err);
+    return ew_result_not_supported(s, "sys.apps", method);
 }
 
 size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
     ew_status st;
     ncbor_w w;
-    char err[64];
     uint32_t up_s;
 
     (void)args;
     (void)n;
     if (strcmp(method, "get") != 0) {
-        snprintf(err, sizeof(err), "not_supported: sys.status.%.32s", method);
-        return ew_result_error(s, err);
+        return ew_result_not_supported(s, "sys.status", method);
     }
     memset(&st, 0, sizeof(st));
     st.battery = -1;

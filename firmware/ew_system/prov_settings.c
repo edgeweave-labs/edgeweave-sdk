@@ -1051,7 +1051,6 @@ static size_t sys_info(ew_system *s)
 size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
     sargs a;
-    char err[64];
 
     if (parse_args(args, n, &a) != 0) {
         return fail(s, "bad_args: need a map");
@@ -1086,6 +1085,5 @@ size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, s
     if (strcmp(method, "clear_afterimage") == 0) {
         return sys_clear_afterimage(s);
     }
-    snprintf(err, sizeof(err), "not_supported: sys.settings.%.32s", method);
-    return fail(s, err);
+    return ew_result_not_supported(s, "sys.settings", method);
 }
