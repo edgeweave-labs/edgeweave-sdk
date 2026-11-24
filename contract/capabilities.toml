@@ -81,6 +81,7 @@
 #   - 新增 sys.settings（裝置本機提供：系統設定的讀寫、App 設定的讀寫與恢復預設、放在首頁與否）與型別 SettingItem、PermEntry：新的能力種類與型別，
 #     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
 #     app.toml 的 [settings.<鍵>] 宣告格式（choice／toggle／number／text）不是契約的一部分，規則在 hub/settingsdecl.py（weave-app skill 有說明）。
+#   - 2026-11-24：sys.settings 新增方法 clear_afterimage（手動整頁刷新，設定頁的「清除殘影」按鈕）；系統設定拿掉「side」（側上鍵固定是個人助理，不再是設定項）。新增方法，contract_version 不變。
 
 contract_version = 0
 
@@ -758,6 +759,11 @@ permission = "control"
   summary = "系統與更新頁要的數字：最近 24 小時重開機幾次（時鐘還沒校準、算不出來時 -1）。"
   args   = {}
   result = { reboots_24h = "int" }
+
+  [capability."sys.settings".methods.clear_afterimage]
+  summary = "手動清除殘影：這一輪事件處理完，整頁刷新一次（FULL）。設定頁的「清除殘影」按鈕走這裡；自動清殘影（連續局部刷新幾次之後整頁一次）由系統設定「殘影清除」決定，不受影響。只有系統 app 可以呼叫。"
+  args   = {}
+  result = { ok = "bool", error = "text?" }
 
 [types.SettingItem]
 key     = "text"

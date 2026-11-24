@@ -20,7 +20,7 @@ static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
 static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post"};
 static const char *const M_NOW[] = {"now"};
-static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info"};
+static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
 /* ---- 小工具 */
@@ -90,10 +90,7 @@ static int role_of_id(const char *id)
     if (strcmp(id, "vol_down") == 0) {
         return EW_ROLE_VOL_DOWN;
     }
-    if (strcmp(id, "side") == 0) {
-        return EW_ROLE_SIDE;
-    }
-    return EW_ROLE_NONE;                  /* home、power 等：app 永遠拿不到 */
+    return EW_ROLE_NONE;                  /* home、side（個人助理）、power 等：app 永遠拿不到 */
 }
 
 /* ---- 本機能力表 */
@@ -146,7 +143,7 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "status", "sys.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_STATUS, EW_ROLE_NONE, M_GET, 1);
     add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
     add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 4);
-    add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 8);
+    add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 9);
 }
 
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id)
@@ -551,7 +548,7 @@ static int method_allowed(const ew_cap *c, const char *method)
     return 0;
 }
 
-/* 側鍵與前景 show 共用：記下最後一次 show 的 args（原樣，Lua 的字串已轉成 text） */
+/* 前景 show 的紀錄：記下最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用）（原樣，Lua 的字串已轉成 text） */
 static void remember_show(ew_system *s, const uint8_t *args, size_t n)
 {
     if (s->lastshow == NULL) {

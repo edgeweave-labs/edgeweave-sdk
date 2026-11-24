@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ew_swipe.h"
 #include "ew_system.h"
 #include "node_cbor.h"
 
@@ -121,7 +122,7 @@ struct ew_system {
     uint8_t *argbuf;                     /* 轉成 text 之後的 args */
     uint8_t *outbuf;                     /* 本機呼叫的回覆 */
     uint8_t *msgbuf;                     /* 給 app 的訊息 */
-    uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（側鍵整頁刷新用） */
+    uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用） */
     size_t lastshow_len;
     uint8_t *stash;                      /* 遠端 app 最後一張畫面（show 的 scene） */
     size_t stash_len;
@@ -136,7 +137,7 @@ struct ew_system {
     volatile unsigned home_posted;       /* 左鍵點過幾次（投遞當下就加一，並中止正在跑的那一輪） */
     unsigned home_taken;                 /* 已經處理的次數 */
     unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
-    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開 */
+    int swallow;                         /* light sleep 被觸控叫醒：吃掉那一下接觸，直到放開（待機中不吃：那一下接觸是上滑解鎖的起點；2＝滑動中解鎖，吃到放開、後面沒有 tap） */
     volatile int hub;
 
     /* 前景 */
@@ -172,8 +173,10 @@ struct ew_system {
     char standby_prev[40];
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
     int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
+    ew_swipe swipe;                      /* 待機頁的上滑解鎖手勢（ew_swipe.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
+    int full_req;                        /* 設定頁「清除殘影」：這一輪處理完整頁刷新一次 */
     int pass_active;
     unsigned pass_i;
     uint32_t last_pass_ms;
@@ -257,6 +260,7 @@ void ew_fg_go_home(ew_system *s, const char *notice);
 void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
 void ew_fg_open_remote(ew_system *s);
+void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
 void ew_fg_standby_refresh(ew_system *s);   /* 待機中：重開待機頁（時鐘重畫） */
 int ew_fg_in_pass(const ew_system *s);
