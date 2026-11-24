@@ -1,0 +1,11 @@
+# Public settings of `make check-clean` (tools/check_clean.py). Nothing private belongs in this file: it is part of the open repository.
+
+# Author and committer addresses that are accepted besides no-reply addresses (exact address, or a glob such as "*@example.org").
+# A contributor whose commits carry a personal address is added here by a maintainer.
+allowed_emails = []
+
+# The repositories this project publishes. Every url in .gitmodules must be one of them (any spelling: https, ssh, with or without .git).
+public_submodule_urls = [
+  "github.com/edgeweave-labs/borrowlink",
+  "github.com/edgeweave-labs/molt",
+]
