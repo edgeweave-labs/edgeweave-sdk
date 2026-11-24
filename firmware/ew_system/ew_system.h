@@ -145,6 +145,7 @@ typedef struct {
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u
+#define EW_QUIET_CLEAN_MS 2000u      /* 互動中不洗殘影：使用者最後一次輸入之後安靜這麼久才整頁洗（也是「輸入後多久內不該有整頁」的判斷） */
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */
 #define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
@@ -239,6 +240,10 @@ typedef struct {
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
     unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
+    unsigned lat_inputs;          /* 互動延遲的量測：造成面板刷新的互動次數（log 的 lat 行與 lat summary 行） */
+    unsigned lat_partial, lat_full;   /* 其中局部與整頁的次數 */
+    unsigned lat_full_in_use;     /* 整頁而且離輸入不到 2 秒、又不是頁面自己需要的整頁：這個數字該是 0 */
+    unsigned lat_avg_ms, lat_max_ms;   /* 輸入到刷新結束的毫秒（平均、最長） */
 } ew_system_info;
 void ew_system_info_get(const ew_system *s, ew_system_info *out);
 /* 目前前景 app 的 runtime 統計（沒有前景 app 時全 0）。 */

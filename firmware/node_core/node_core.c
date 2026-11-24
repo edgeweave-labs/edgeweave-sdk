@@ -2081,6 +2081,9 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     info.rect = p->rect;
     info.partial_n = p->partial_n;
     info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
+    n->lat.t_start = now(n);
+    n->lat.t_draw = n->draw_ms != 0u ? n->draw_ms : n->lat.t_start;
+    n->draw_ms = 0u;
     logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d n=%u%s", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
           node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->partial_n, info.fast ? " fast" : "");
     if (with_marker) {
@@ -2097,11 +2100,21 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     }
     n->partial_n = rc == 0 ? p->partial_n : 0u;
     n->panel_unsure = rc != 0;
+    n->lat.t_end = now(n);
+    n->lat.partial = info.partial;
+    n->lat.why = p->why;
+    n->lat.fast = info.fast;
+    n->lat.rect = p->rect;
+    ++n->lat.seq;
     if (rc == 0 && p->mode == NODE_PRESENT_PARTIAL) {
         n->partial_area += node_rect_area(&p->rect);    /* 局部累積面積（partial_budget_pct） */
+        if (p->deferred) {
+            n->clean_owed = 1;                          /* 這一次本來要洗，互動中先局部：欠一次洗 */
+        }
     } else {
         n->partial_area = 0L;                           /* 整頁（或失敗：下一次一定整頁）歸零 */
         n->full_ms = now(n);
+        n->clean_owed = 0;
     }
     n->result.presented = 1;
     n->result.present_mode = p->mode;
@@ -2141,6 +2154,78 @@ static void refresh_in_board(node *n, node_refresh_in *in)
     in->full_after_s = b->full_after_s;
     in->since_full_s = (now(n) - n->full_ms) / 1000u;
     in->clean_fast = b->clean_fast;
+    in->quiet_after_ms = n->quiet_after_ms;
+    in->since_input_ms = n->has_input ? (unsigned)(now(n) - n->last_input_ms) : 0xFFFFFFFFu;
+}
+
+void node_set_quiet_clean(node *n, unsigned ms)
+{
+    if (n != NULL) {
+        n->quiet_after_ms = ms;
+    }
+}
+
+void node_note_input(node *n)
+{
+    if (n != NULL) {
+        n->last_input_ms = now(n);
+        n->has_input = 1;
+    }
+}
+
+long node_idle_clean_wait_ms(node *n)
+{
+    unsigned since;
+
+    if (n == NULL || n->cfg.board->emissive || n->panel_unsure || !n->fb_live) {
+        return -1L;
+    }
+    since = n->has_input ? (unsigned)(now(n) - n->last_input_ms) : 0xFFFFFFFFu;
+    return node_refresh_idle_wait_ms(n->clean_owed, n->quiet_after_ms, since);
+}
+
+/* 欠著的洗殘影：使用者閒置夠久了，把現在的 framebuffer（就是面板上的內容）整頁刷一次（快速整頁若板子宣告 clean_fast）。 */
+int node_idle_clean(node *n)
+{
+    const node_board *b;
+    node_refresh_plan p;
+    long w;
+
+    if (n == NULL) {
+        return 0;
+    }
+    lock_(n);
+    w = node_idle_clean_wait_ms(n);
+    if (w != 0L) {
+        unlock_(n);
+        return 0;
+    }
+    b = n->cfg.board;
+    if (!n->state_valid) {
+        state_load(n);
+    }
+    p.mode = NODE_PRESENT_FULL;
+    p.rect.x = 0; p.rect.y = 0; p.rect.w = b->scene.width; p.rect.h = b->scene.height;
+    p.partial_n = 0u;
+    p.why = NODE_WHY_IDLE_CLEAN;
+    p.fast = b->clean_fast ? 1 : 0;
+    p.deferred = 0;
+    present_with(n, &p, 0);
+    if (n->partial_n == 0u && !n->panel_unsure) {
+        state_save(n);                                   /* 連續局部次數歸零要記下來（斷電也一樣） */
+    }
+    unlock_(n);
+    return 1;
+}
+
+void node_last_present(node *n, node_present_stat *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (n != NULL) {
+        lock_(n);
+        *out = n->lat;
+        unlock_(n);
+    }
 }
 
 /* 連不上 Hub 連續失敗到門檻：在右上角畫離線標記。畫面本身沒有變，所以只要驅動標記那一小塊（支援局部刷新、舊畫面可信的話）。 */
@@ -2211,6 +2296,9 @@ static void present_cycle(node *n)
     }
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {
+        if (p.deferred) {
+            n->clean_owed = 1;                           /* 互動中先不洗：欠一次洗 */
+        }
         logf_(n, "epd skip unchanged");
         if (!n->result.presented) {                      /* 這一輪稍早已經真的刷過（hold 中提早上屏）：結果記那一次，不被後來的「沒變」蓋掉 */
             n->result.present_mode = NODE_PRESENT_SKIP;
@@ -2816,6 +2904,9 @@ int node_local_call(node *n, const char *cap_id, const char *method, const uint8
     bad = rc != 0 || n->cap_overflow || n->cap_len == 0u;
     n->cap_buf = NULL;
     n->call_origin = NODE_ORIGIN_REMOTE;
+    if (n->fb_dirty) {
+        n->draw_ms = now(n);                 /* 畫面剛畫進 framebuffer：之後是比對、存檔、刷新（量測互動延遲用） */
+    }
     if (n->fb_dirty) {                       /* 本機的 show：當場上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束 */
         if (!n->state_valid) {
             state_load(n);                   /* 之後要 state_save：不能把沒讀過的零值寫回去 */

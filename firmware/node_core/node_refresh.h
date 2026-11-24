@@ -21,6 +21,12 @@
  * 第 1、6、7 條（呼叫端要求、內容大改、定時）一律一般整頁（fast＝0）。
  * 連續局部刷新會讓白色逐次偏藍（Spectra 6 沒有快速波形、局部刷新只是只驅動一個視窗；SSD1677 則是殘影），所以要靠 6–9 和每天一次的 full 洗掉。
  * 新增的欄位全是 0＝照舊（沒宣告的板子行為完全不變）。
+ *
+ * 互動中不洗殘影（quiet_after_ms，Metalio 2026-11-24）：使用者最近 quiet_after_ms 毫秒內碰過畫面（since_input_ms 比它小），而且這一次是自動（AUTO）決策時，
+ * 因為「清殘影」而要整頁的那幾條（第 7、8、9 條與第 3 條的 clean）先不洗：改成只局部刷新改變的外框（沒變就跳過），plan.deferred＝1，
+ * 呼叫端記下「欠一次洗」，等使用者閒置夠久（node_refresh_idle_wait_ms 回 0）再補洗一次。
+ * 第 1、2、4、5、6 條（app 明確要求、面板內容不可信、板子不支援局部、內容幾乎整頁都變了）是頁面自己需要的整頁，不延後。
+ * quiet_after_ms＝0（預設）就完全照舊。
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -41,7 +47,7 @@ enum { NODE_PRESENT_NONE = 0, NODE_PRESENT_SKIP = 1, NODE_PRESENT_FULL = 2, NODE
 enum {
     NODE_WHY_FORCED_FULL = 0, NODE_WHY_NO_BASELINE = 1, NODE_WHY_UNCHANGED = 2, NODE_WHY_NO_PARTIAL = 3,
     NODE_WHY_FORCED_PARTIAL = 4, NODE_WHY_OVER_HALF = 5, NODE_WHY_CAP = 6, NODE_WHY_PARTIAL = 7, NODE_WHY_CLEAN = 8,
-    NODE_WHY_BUDGET = 9, NODE_WHY_AGED = 10
+    NODE_WHY_BUDGET = 9, NODE_WHY_AGED = 10, NODE_WHY_IDLE_CLEAN = 11    /* idle_clean：欠著的洗殘影，使用者閒置夠久之後補洗 */
 };
 
 typedef struct {
@@ -58,6 +64,8 @@ typedef struct {
     unsigned full_after_s;            /* 距離上一次整頁幾秒就整頁（spec.full_after_s）；0＝不用 */
     unsigned since_full_s;            /* 距離上一次整頁已經幾秒（開機算起；開機那一次一定整頁） */
     int clean_fast;                   /* 1＝清殘影的整頁（cap、budget、clean）用快速整頁（spec.clean_fast） */
+    unsigned quiet_after_ms;          /* 互動中延後清殘影：使用者最後一次輸入之後要安靜這麼久才洗；0＝不延後（預設，行為照舊） */
+    unsigned since_input_ms;          /* 距離使用者最後一次輸入（觸控、按鍵）已經幾毫秒；沒有輸入紀錄的平台給 UINT_MAX */
 } node_refresh_in;
 
 typedef struct {
@@ -66,10 +74,13 @@ typedef struct {
     unsigned partial_n;               /* 這一次之後的連續局部次數（整頁歸零、跳過不變） */
     int why;                          /* NODE_WHY_* */
     int fast;                         /* 整頁時：1＝清殘影用快速整頁（板子宣告 clean_fast 而且原因是 cap、budget、clean）；局部、跳過時是 0 */
+    int deferred;                     /* 1＝這一次本來要洗殘影，因為使用者剛碰過畫面而延後（局部或跳過）：呼叫端要記下欠一次洗 */
 } node_refresh_plan;
 
 node_refresh_plan node_refresh_decide(const node_refresh_in *in);
 const char *node_refresh_why_name(int why);
+/* 欠著一次洗殘影（owed）時，還要等幾毫秒才能洗：0＝現在可以（使用者已閒置 quiet_after_ms）；-1＝不用洗（沒欠，或 quiet_after_ms 是 0＝功能沒開）。 */
+long node_refresh_idle_wait_ms(int owed, unsigned quiet_after_ms, unsigned since_input_ms);
 
 int node_rect_is_empty(const node_rect *r);
 node_rect node_rect_union(const node_rect *a, const node_rect *b);

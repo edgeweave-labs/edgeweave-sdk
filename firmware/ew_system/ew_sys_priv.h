@@ -111,6 +111,17 @@ typedef struct {
     char detail[120];
 } ew_notice;
 
+/* 互動延遲的量測（輸入 → 畫完 → 刷新開始 → 刷新結束）：每次輸入造成一次面板刷新就寫一行 log，並累計次數 */
+typedef struct {
+    unsigned inputs;                     /* 互動輸入的次數（輕點、放開、按鍵點擊／長按、滑動） */
+    unsigned painted;                    /* 其中造成面板刷新的次數 */
+    unsigned partial, full;              /* 刷新是局部還是整頁 */
+    unsigned full_in_use;                /* 整頁而且離輸入不到 2 秒、又不是頁面自己需要的（forced_full／no_baseline／over_half／no_partial）：這個數字該是 0 */
+    unsigned long total_sum;             /* 輸入到刷新結束的毫秒總和 */
+    unsigned total_max;
+    unsigned last_summary;               /* 上一次寫摘要時的 inputs */
+} ew_lat;
+
 struct ew_system {
     ew_sysplat p;
     node *node;
@@ -177,6 +188,7 @@ struct ew_system {
     uint8_t swallow_key[EW_PKEY_COUNT];  /* 待機離開那一下按鍵：吃掉到這顆鍵的 click 為止（1＝按著、2＝放開了在等 click） */
     int swallow_tap;                     /* 接觸放開（up）之後緊跟著的 tap 也吃掉 */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
+    ew_lat lat;                          /* 互動延遲的量測（ew_system.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
     int full_req;                        /* 設定頁「清除殘影」：這一輪處理完整頁刷新一次 */
