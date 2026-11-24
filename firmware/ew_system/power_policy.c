@@ -55,8 +55,8 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         return d;                                        /* rule 1 */
     }
     if (!in->in_standby) {
-        if (in->power_click || in->idle_ms >= standby_ms(in->standby_min)) {
-            d.action = EW_POWER_ENTER_STANDBY;           /* rule 2 */
+        if (in->idle_ms >= standby_ms(in->standby_min)) {
+            d.action = EW_POWER_ENTER_STANDBY;           /* rule 2: the idle timeout only; a press of the power key is an input of the system layer (ew_system_power_click), not a policy input */
         }
         return d;
     }

@@ -105,7 +105,7 @@ void ew_push_event(ew_system *s, const ew_ev *e)
 
 /* What a locked device accepts. There is one rule and it is here, next to the lock state:
  *   - the slider (touch): judged by handle_event, because a drag has to be followed from its first point to its last (ew_swipe.c);
- *   - the power key: it never comes through here; the power loop turns a short press into ew_system_standby(s, 0) and a long press into the shutdown;
+ *   - the power key: a short press is an event of its own (ew_system_power_click, EW_EV_POWER_CLICK), queued in order with every other input and judged by handle_event; a long press is the shutdown (the power loop);
  *   - the rescue combo (volume down held at boot) is not an input of the lock rule: rescue.c reads it at the door, before this rule;
  *   - everything else is dropped before it is queued: the bottom keys, the side key, the volume keys. No event, no redraw, no change of what the app that comes back will see.
  * The lock is "requested" from the moment the power loop asks for it, so a key pressed while the lock screen is still being drawn is dropped too. */
@@ -168,25 +168,44 @@ void ew_lock_request(ew_system *s)
     ew_unlock(s);
 }
 
-void ew_system_standby(ew_system *s, int on)
+void ew_system_request_lock(ew_system *s)
 {
     ew_ev e;
     int post;
 
     ew_lock(s);
-    post = on != 0 ? (!s->standby && !s->lock_req) : (s->standby || s->lock_req);   /* 已經鎖著（請求過）再請求鎖、沒鎖再請求解，都不投遞 */
+    post = !s->standby && !s->lock_req;    /* already locked (or requested): not queued again */
     ew_unlock(s);
     if (!post) {
         return;
     }
-    if (on != 0) {
-        ew_lock_request(s);
-    }
+    ew_lock_request(s);
     memset(&e, 0, sizeof(e));
-    e.type = EW_EV_STANDBY;
-    e.code = (uint8_t)(on != 0);
+    e.type = EW_EV_LOCK;
     e.t = s->p.now_ms(s->p.ctx);
     ew_push_event(s, &e);
+}
+
+/* The two power key inputs. Neither reads the lock state: what a press means (lock, or unlock back to the previous page) is decided when the event is handled, from the lock state of that moment,
+ * after every input that was queued before it. The caller's own view of the lock may be older than the queue; the event is not. */
+static void post_power(ew_system *s, int type)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = (uint8_t)type;
+    e.t = s->p.now_ms(s->p.ctx);
+    ew_push_event(s, &e);
+}
+
+void ew_system_power_click(ew_system *s)
+{
+    post_power(s, EW_EV_POWER_CLICK);
+}
+
+void ew_system_power_wake(ew_system *s)
+{
+    post_power(s, EW_EV_POWER_WAKE);
 }
 
 int ew_system_lock_state(ew_system *s, uint32_t *since_ms)
@@ -573,8 +592,21 @@ static void handle_event(ew_system *s, const ew_ev *e)
     int n, i;
 
     switch (e->type) {
-    case EW_EV_STANDBY:
-        ew_fg_standby(s, e->code);
+    case EW_EV_LOCK:
+        ew_fg_standby(s, 1);
+        break;
+    case EW_EV_POWER_CLICK:
+        if (s->standby) {
+            ew_fg_standby(s, 0);             /* locked, or a lock still being drawn (the request event ahead of this one has run): the press leaves it */
+        } else {
+            ew_lock_request(s);              /* an explicit press always locks: keep_awake and OTA are the policy's rules for sleeping, not a veto on the user */
+            ew_fg_standby(s, 1);
+        }
+        break;
+    case EW_EV_POWER_WAKE:
+        if (s->standby) {
+            ew_fg_standby(s, 0);             /* the key that woke the CPU from sleep: unlock only, never lock (the device was locked when it slept) */
+        }
         break;
     case EW_EV_LOCK_REDRAW:
         ew_fg_standby_refresh(s);
@@ -667,13 +699,13 @@ static void handle_event(ew_system *s, const ew_ev *e)
 
 /* 互動延遲：一次輸入（輕點、放開、按鍵點擊或長按、滑動、解鎖）造成面板刷新，就寫一行 log：輸入的時間、畫完的時間、刷新開始與結束的時間（平台的毫秒），
  * 同一組時間點記進累計器（ew_latency.c；電源紀錄發 woke 時取走，Hub 的 `weave device health` 讀它）。log 只給接 USB 時看，不是遙測的來源。 */
-static int is_interaction(const ew_ev *e)
+static int is_interaction(const ew_ev *e, int was_locked)
 {
     if (e->type == EW_EV_KEY) {
         return e->code == EW_KEY_CLICK || e->code == EW_KEY_LONG;
     }
-    if (e->type == EW_EV_STANDBY) {
-        return e->code == 0;             /* 電源鍵解鎖（電源迴圈請求）；進待機（code 1）不是使用者在等的互動 */
+    if (e->type == EW_EV_POWER_CLICK || e->type == EW_EV_POWER_WAKE) {
+        return was_locked;               /* 電源鍵解鎖；進待機（電源鍵或閒置）不是使用者在等的互動 */
     }
     return e->type == EW_EV_TOUCH;       /* 輕點、放開、滑動（move 判成滑動）都是；沒有造成刷新的不會被數 */
 }
@@ -681,7 +713,7 @@ static int is_interaction(const ew_ev *e)
 /* 這次互動屬於契約 LatKind 的哪一種：解鎖（鎖著的時候進來、做完不鎖了，或電源鍵解鎖）、按鍵、輕點、滑動（move 與滑動後的放開）。 */
 static int interaction_kind(const ew_ev *e, int was_locked, int now_locked)
 {
-    if (e->type == EW_EV_STANDBY || (was_locked && !now_locked)) {
+    if (was_locked && !now_locked) {
         return WEAVE_LATKIND_UNLOCK;
     }
     if (e->type == EW_EV_KEY) {
@@ -703,7 +735,7 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
     node_present_stat before, after;
     const int was_locked = s->standby;
 
-    if (!is_interaction(e)) {
+    if (!is_interaction(e, was_locked)) {
         handle_event(s, e);
         return;
     }

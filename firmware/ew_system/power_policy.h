@@ -1,8 +1,8 @@
 /* 電源政策（可攜純函式）：閒置 → 待機 → light sleep → 深睡的決定，與低電量關機的規則。沒有 ESP-IDF、FreeRTOS、Molt、時間來源——輸入全由
  * 呼叫端給，所以主機上可以逐條測（tests/test_metalio_power.py），裝置上由 main/power_main.cpp 接硬體。
  * 規則（SPEC-METALIO §4.2、計畫 T4）：
- *   1. OTA 進行中、或前景 app 要求保持清醒：一律 STAY（不進待機、不睡）。
- *   2. 還沒待機：閒置滿 standby_min 分鐘（預設 3），或電源鍵短按 → ENTER_STANDBY（畫面保留最後一頁，T8 起顯示待機頁）。
+ *   1. OTA 進行中、或前景 app 要求保持清醒：一律 STAY（不因閒置進待機、不睡）。這只管政策自己的決定；使用者按電源鍵是明確的鎖定，不經政策（ew_system_power_click），所以不受它擋。
+ *   2. 還沒待機：閒置滿 standby_min 分鐘（預設 3）→ ENTER_STANDBY（畫面換成待機頁）。電源鍵短按不是政策的輸入：系統層依當下的鎖定狀態決定鎖或解（ew_system.h）。
  *   3. In standby (the lock screen):
  *      - USB attached: STAY (light sleep drops the built-in USB-Serial/JTAG, so on USB sleeping saves nothing and the maintainer needs the serial port; the minute tick runs anyway: the ui task wakes at the minute).
  *      - The lock screen is not drawn yet (lock_ready = 0): STAY (rule 3a). The system layer still has a tick, a redraw or input to handle (screen_busy): STAY.
@@ -59,7 +59,6 @@ typedef struct {
     int wake;                  /* 這次醒來是誰叫的：EW_WAKE_TIMER（計時器）、EW_WAKE_USER（碰螢幕；light sleep 之後鎖定畫面等他拖滑桿）、EW_WAKE_BOOT（深睡醒來的開機） */
     int lock_ready;            /* 鎖定畫面（待機頁）已經在畫面上；請求了還沒畫好＝0（只在 in_standby 時有意義） */
     int hub_settled;           /* 這次醒來之後，Hub 已經送了 node.sleep.settled（沒有更多東西要送）；舊 Hub 永遠是 0 */
-    int power_click;           /* 這一輪收到電源鍵短按（只在還沒待機時有意義；待機中的短按由呼叫端當成「叫醒」處理） */
     int screen_busy;           /* the system layer still has something to draw or handle for a wake (ew_system_busy): the minute tick, the redraw after a sync window, queued input */
     int sync_window;           /* this wake of the minute timer opened a sync window (the radio is on): ew_power_sync_due said so when it woke */
     int lock_redrawn;          /* this sync window's redraw of the lock screen was already asked for (END_SYNC returned once) */

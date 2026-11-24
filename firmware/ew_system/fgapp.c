@@ -203,7 +203,7 @@ static void lock_set(ew_system *s, int on)
     }
 }
 
-/* 待機：進待機頁（記下進去之前的前景）／回到進待機之前的前景 */
+/* 待機：進待機頁（記下進去之前的前景）／回到進待機之前的前景（on＝0 只在鎖著時呼叫：呼叫者是滑桿與電源鍵事件，都先看過 s->standby） */
 void ew_fg_standby(ew_system *s, int on)
 {
     if (on) {
@@ -216,10 +216,6 @@ void ew_fg_standby(ew_system *s, int on)
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
         launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
         lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
-        return;
-    }
-    if (!s->standby) {
-        lock_set(s, 0);                            /* 請求解鎖時鎖定還只是請求（待機頁沒畫好）：一起取消 */
         return;
     }
     lock_set(s, 0);

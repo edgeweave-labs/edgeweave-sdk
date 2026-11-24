@@ -82,7 +82,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_STANDBY, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -417,7 +417,7 @@ void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、
 void ew_fg_open_remote(ew_system *s);
 void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
-void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_standby 與開機鎖定共用；已經鎖著或請求過就不動） */
+void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_request_lock、電源鍵與開機鎖定共用；已經鎖著或請求過就不動） */
 void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app again (its widgets and battery are drawn again; the clock block is the system's) */
 
 /* rescue.c: the rescue combo (volume down held for EW_RESCUE_HOLD_MS, pressed within EW_RESCUE_WINDOW_MS of boot). The one place that judges it. */

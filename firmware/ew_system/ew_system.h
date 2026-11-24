@@ -221,13 +221,16 @@ int ew_system_poll_key(ew_system *s, int *role, int *code);
 int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
 /* ---- Standby = the lock screen (T8). The system layer is the only owner of the lock; the power loop only asks and only requests.
- * The power policy decides to enter standby (idle, a short press of the power key) and calls ew_system_standby(s, 1): the screen becomes the lock screen. Then the device accepts exactly two things:
+ * Two things lock the device: the idle timeout (the power policy calls ew_system_request_lock) and a short press of the power key (ew_system_power_click). The screen becomes the lock screen. Then the device accepts exactly two things:
  *   - the slider: a drag of the knob at the bottom of the lock screen to the right end (ew_swipe.c: the first point in the left 70 %, to 80 % of the track, at least 100 px to the right, more horizontal than vertical).
  *     Anything else on the screen (a tap, a short drag, a drag elsewhere) is eaten and draws nothing;
- *   - the power key: a short press is ew_system_standby(s, 0) from the power loop (the key never reaches the system layer); a long press shuts down (also the power loop).
+ *   - the power key: a short press is ew_system_power_click; a long press shuts down (the power loop).
  * Every other key (the bottom keys 1 to 3, the side key 4, the volume keys 5 and 6) is dropped in ew_system_post_key, before it is queued: no event, no redraw. The key that unlocks is gone; the rule is in ew_system.c.
  * The unlock puts back whatever was in the foreground before the standby, including a remote app (`~remote`); the contact (or press) that unlocked is not sent to it.
- * on = 0 is "the power loop decided to leave" (the power key); nothing happens when it is not locked. Callable from any task (it only queues). A repeated request is not queued again.
+ * ew_system_power_click: a short press of the power key. It is queued like every other input and means "lock" when the lock is off and "unlock, back to the previous page" when the lock is requested or on, judged
+ * when it is handled (after everything queued before it), never from a snapshot the caller took. It always toggles: keep_awake and OTA do not veto it (they only keep the device from sleeping, power_policy.h rule 1).
+ * ew_system_power_wake: the power key woke the CPU from light sleep (the board layer swallows that press's click): unlock if locked, never lock.
+ * ew_system_request_lock: the idle timeout of the power policy; nothing happens when it is locked or already requested. All three are callable from any task (they only queue).
  * ew_system_lock_state: EW_LOCK_OFF, EW_LOCK_PENDING (requested, the lock screen is not drawn yet: do not sleep), EW_LOCK_ON (the lock screen is on the screen); *since_ms (may be NULL) = when this lock began
  * (meaningful for PENDING and ON; the now_ms time line of the platform). A boot that lands locked has it too (ew_boot_locked).
  * ew_system_timer_wake: the power loop woke the CPU at a minute boundary (or for a sync window): the ui task runs its step, and the step draws the minute of the lock screen (lockscreen.c; no Lua, no radio).
@@ -235,7 +238,9 @@ int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
  * ew_system_busy: something the wakes asked for is not finished (the tick is not drawn, the redraw is not drawn) or input is queued: the power loop must not sleep yet.
  * ew_system_lock_ticks: the minute ticks of the lock screen since boot (the T0 count of the power record). */
 enum { EW_LOCK_OFF = 0, EW_LOCK_PENDING = 1, EW_LOCK_ON = 2 };
-void ew_system_standby(ew_system *s, int on);
+void ew_system_request_lock(ew_system *s);
+void ew_system_power_click(ew_system *s);
+void ew_system_power_wake(ew_system *s);
 int ew_system_lock_state(ew_system *s, uint32_t *since_ms);
 void ew_system_timer_wake(ew_system *s);
 void ew_system_lock_redraw(ew_system *s);
