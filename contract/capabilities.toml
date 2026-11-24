@@ -123,8 +123,9 @@
 
 # 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
 #   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
-#   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位。
+#   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位；只走呼叫端→Hub，Hub 不轉送給目標節點（docs/reference/rpc-request.md）。
 #   全部是新名字與選用欄位：舊節點、舊 Hub 照舊（沒帶 app 的請求維持以節點為單位），所以 contract_version 不變。
+#   方向：舊節點照舊，因為 app 不會轉送給它；新韌體送 app 給還沒更新的舊 Hub 會被嚴格檢查拒絕，所以 Hub 先於裝置更新。
 
 contract_version = 0
 
@@ -1394,7 +1395,7 @@ to     = "int"
 cap    = "text"
 method = "text"
 args   = "map<any>"
-app    = "AppIdentity?"         # 裝置上的 app 發出的呼叫帶它（hub.bind 綁定時登記過的那個 app）；Hub 的權限以 app 為單位。Hub 上跑的 app 與工具不帶
+app    = "AppIdentity?"         # 裝置上的 app 發出的呼叫帶它（hub.bind 綁定時登記過的那個 app）；Hub 的權限以 app 為單位。Hub 上跑的 app 與工具不帶。只走「呼叫端→Hub」這一段：Hub 轉送給目標節點時重組請求（只有 id、to、cap、method、args），不帶 app，所以目標節點（含舊韌體）看不到它
 
 # 裝置上一個 app 的身分：id 是 app.toml 的 id（裝置上最多 27 字），version 是 app.toml 的 version（沒寫是空字串），contract_version 是這個 app 對照的契約版本（現在是裝置韌體的契約版本）。
 [types.AppIdentity]
