@@ -226,12 +226,17 @@ function CapMethods.on(self, name, fn)
   end
   table.insert(subs[key], fn)
 end
+-- 這個能力離線了或回來了（Hub 斷線、會睡的節點醒來）：fn(online)；不用輪詢 cap.online
+function CapMethods.on_link(self, fn)
+  if type(fn) ~= "function" then error("on_link(fn)：fn 要是函式", 2) end
+  self._link[#self._link + 1] = fn
+end
 local CapMeta = { __index = CapMethods }
 
 local function build_cap(c)
   local cap = setmetatable({
     _handle = c.handle, node = c.node, id = c.id, kind = c.kind, spec = c.spec,
-    online = true, _data = {}, _datalist = {},
+    online = c.online ~= false, _data = {}, _datalist = {}, _link = {},
   }, CapMeta)
   for _, d in ipairs(c.data or {}) do
     cap._data[d] = true
@@ -300,11 +305,21 @@ function weave._on_message(msg)
     end
   elseif op == "lost" then
     local cap = handles[msg.handle]
-    if cap then cap.online = false end
+    if cap then
+      cap.online = false
+      for _, fn in ipairs(cap._link) do spawn(fn, "on_link", false) end
+    end
   elseif op == "found" then
-    -- 先前消失的能力回到能力池（例如會睡覺的節點醒來重新連上）；同一個 handle 繼續可用
+    -- 先前消失的能力回到能力池（例如會睡覺的節點醒來重新連上、Hub 重新連上）；同一個 handle 繼續可用。
+    -- 重新綁定可能換了提供者：回來的訊息帶了新的 node、id、spec 就更新（Hub 上的 app 沒有，維持原樣）
     local cap = handles[msg.handle]
-    if cap then cap.online = true end
+    if cap then
+      if msg.node ~= nil then cap.node = msg.node end
+      if msg.id ~= nil then cap.id = msg.id end
+      if msg.spec ~= nil then cap.spec = msg.spec end
+      cap.online = true
+      for _, fn in ipairs(cap._link) do spawn(fn, "on_link", true) end
+    end
   elseif op == "advance" then
     -- 只有 weave-rt --virtual-clock 才有：時鐘往前撥 seconds 秒，途中到期的睡眠依時間順序、
     -- 各自在它到期的那一刻醒來（一次撥很久也不會漏掉中間的週期）。
