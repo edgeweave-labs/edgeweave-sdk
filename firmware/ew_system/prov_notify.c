@@ -1,4 +1,4 @@
-/* sys.notify：通知中心（SPEC-METALIO §11-6）。清單、未讀數、「全部看過了」；app 可以發自己的通知（post）與清掉自己發的（clear），要有「發通知」權限（perm.c）；
+/* sys.notify：通知中心。清單、未讀數、「全部看過了」；app 可以發自己的通知（post）與清掉自己發的（clear），要有「發通知」權限（perm.c）；
  * kind 是 update 只有系統能發。每一則記下編號（post 回給 app）與發的人，所以 clear 只清自己的。decide（需要決定）而且系統設定「要我決定的」是「震動」時，馬達震一下。
  * 只存在記憶體裡（最多 EW_MAX_NOTICES 則，新的在前）；狀態列的鈴鐺與未讀數讀同一份。 */
 #include <stdio.h>

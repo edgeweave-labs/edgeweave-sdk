@@ -1,0 +1,69 @@
+/* ew_shell：系統層跑在哪一台裝置上的描述（"shell"）。系統層（firmware/ew_system 的 SDK 檔案）不認識任何一塊板子：實體鍵有哪幾顆、各是什麼用途、
+ * 鎖定畫面的版面、電源政策的數字、救援組合鍵，全是這份資料，由裝置自己給（板子層在 ew_system_new 之前準備一份 const 的 ew_shell，經 ew_sysplat.shell 交進來）。
+ *
+ * 一件事一個主人：
+ *   - 機制在系統層：按鍵路由（keyroute.c）、救援組合鍵的判斷（rescue.c）、鎖定畫面的時鐘區塊（lockscreen.c）、滑桿手勢（ew_swipe.c）、電源政策（power_policy.c）。
+ *   - 數字在 shell：這台裝置有哪幾顆鍵、哪顆鍵屬於系統、救援鍵與秒數、時鐘區塊與滑桿的座標、電池與休眠的門檻。
+ * 換一台裝置只換這份資料，不改系統層的任何一個檔案。shell 的內容在 ew_system_new 之後不會變，指標要活到 ew_system_free。 */
+#ifndef EW_SHELL_H
+#define EW_SHELL_H
+
+#include <stdint.h>
+
+#include "ew_swipe.h"
+#include "power_policy.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- 實體鍵 */
+
+#define EW_KEYS_MAX 8        /* 系統層最多認得幾顆實體鍵（編號 0 到 nkeys-1；電源鍵不在其中，它只給電源政策，永遠到不了 app） */
+#define EW_SK_KEYS 2         /* App 自訂軟鍵（sys.softkeys）的鍵數：契約的 press.key 是 2 和 3 */
+
+/* 語意（app 看到的鍵）：HOME 屬於系統，沒有任何 app 綁得到；ASSISTANT（shell 指定的那顆鍵）也屬於系統：固定打開個人助理，不能改、app 也拿不到。 */
+enum { EW_ROLE_NONE = -1, EW_ROLE_HOME = 0, EW_ROLE_PREV, EW_ROLE_NEXT, EW_ROLE_VOL_UP, EW_ROLE_VOL_DOWN, EW_ROLE_ASSISTANT, EW_ROLE_COUNT };
+
+typedef struct {
+    int nkeys;                          /* 板子層會回報幾顆實體鍵（編號 0 到 nkeys-1），最多 EW_KEYS_MAX */
+    int8_t role_default[EW_KEYS_MAX];   /* 預設的對照表：每顆鍵的語意（EW_ROLE_*；nkeys 之後的項目不看） */
+    int8_t role_vol_own[EW_KEYS_MAX];   /* 「音量鍵當自己的鍵」時的對照表（app 綁得到 VOL+／VOL-，不再翻頁） */
+    int8_t home_pkey;                   /* 永遠屬於系統的 HOME 鍵（對照表改不了；click 回首頁、long 開通知中心；app 拿不到它的任何事件）；-1＝沒有 */
+    const char *home_name;              /* 畫面上怎麼稱呼 HOME 鍵（給「按○○回到首頁」那種提示用） */
+    int8_t assistant_pkey;              /* 固定是個人助理的鍵（對照表改不了；app 看不到）；-1＝沒有 */
+    int8_t soft_pkey[EW_SK_KEYS];       /* 軟鍵 2、3 各是哪顆實體鍵（app 設了標籤、也訂閱了 press 才算被 app 自訂）；-1＝沒有 */
+    int16_t soft_x[EW_SK_KEYS];         /* 軟鍵標籤的中心 x（正對著那顆實體鍵） */
+    int8_t rescue_pkey;                 /* 救援組合鍵：開機後 rescue_window_ms 之內按下這顆鍵、連續按住 rescue_hold_ms 就切到救援映像；-1＝沒有救援組合鍵 */
+    uint32_t rescue_window_ms;
+    uint32_t rescue_hold_ms;
+} ew_keys;
+
+/* ---------------------------------------------------------------- 鎖定畫面 */
+
+typedef struct {
+    int16_t x, y;                       /* 文字區塊的左上角 */
+    int16_t px;                         /* 字的大小（px） */
+} ew_text_pos;
+
+typedef struct {
+    ew_text_pos date;                   /* 時鐘區塊的日期那一行 */
+    ew_text_pos time;                   /* 時鐘區塊的時間 */
+    ew_text_pos sync;                   /* 日期那一行右邊的「同步 hh:mm」：x 是右緣（靠右對齊），y 與字大小另給 */
+    ew_slider slider;                   /* 解鎖的滑桿（待機 app 照同一組數字畫） */
+} ew_lock_geom;
+
+/* ---------------------------------------------------------------- 整份描述 */
+
+typedef struct {
+    ew_keys keys;
+    ew_lock_geom lock;
+    ew_power_profile power;
+    const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
+} ew_shell;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

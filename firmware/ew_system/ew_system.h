@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "ew_apps.h"
+#include "ew_shell.h"
 #include "ew_font.h"
 #include "power_policy.h"   /* EW_BOOT_*、ew_boot_locked（開機鎖定的規則）*/
 #include "node_core.h"
@@ -32,26 +33,22 @@ extern "C" {
 
 /* ---------------------------------------------------------------- 按鍵 */
 
-/* 實體鍵（板子無關的名字）：蓋板三顆虛擬鍵由左到右、側邊兩顆音量鍵、側上鍵（個人助理）。電源鍵不在這裡（它只給電源政策，永遠到不了 app）。 */
-enum { EW_PKEY_LEFT = 0, EW_PKEY_MIDDLE, EW_PKEY_RIGHT, EW_PKEY_VOL_UP, EW_PKEY_VOL_DOWN, EW_PKEY_SIDE, EW_PKEY_COUNT };
-
-/* 語意（app 看到的鍵）：HOME 屬於系統，沒有任何 app 綁得到；ASSISTANT（側上鍵）也屬於系統：固定打開個人助理，不能改、app 也拿不到。 */
-enum { EW_ROLE_NONE = -1, EW_ROLE_HOME = 0, EW_ROLE_PREV, EW_ROLE_NEXT, EW_ROLE_VOL_UP, EW_ROLE_VOL_DOWN, EW_ROLE_ASSISTANT, EW_ROLE_COUNT };
+/* 實體鍵是一個編號（0 到 shell 的 nkeys-1）：有哪幾顆、各叫什麼，是 shell 的資料（ew_shell.h），系統層不認識任何一顆鍵的名字。電源鍵不在這裡（它只給電源政策，永遠到不了 app）。 */
 
 /* 事件碼（和 node_core 的 poll_key、板子層的 keys_poll 同數字） */
 enum { EW_KEY_DOWN = 1, EW_KEY_UP = 2, EW_KEY_CLICK = 3, EW_KEY_LONG = 4 };
 
 /* 實體鍵 → 語意的對照表（資料：T9 的按鍵設定與 T10 的關機畫面都讀同一份） */
 typedef struct {
-    int8_t role[EW_PKEY_COUNT];
+    int8_t role[EW_KEYS_MAX];      /* nkeys 之後的項目是 EW_ROLE_NONE */
 } ew_keymap;
 
-/* 預設（SPEC-METALIO §11-4）：左＝首頁；中＝上一頁；右＝下一頁；音量＋／－＝下一頁／上一頁；側上＝個人助理（固定，沒有設定項）。 */
-void ew_keymap_default(ew_keymap *km);
+/* 預設的對照表（shell 的 role_default；HOME 鍵與 ASSISTANT 鍵是固定的，沒有設定項）。 */
+void ew_keymap_default(const ew_keys *keys, ew_keymap *km);
 /* 系統設定的按鍵設定轉成對照表：vol_own＝音量鍵當自己的鍵。 */
-void ew_keymap_from_settings(ew_keymap *km, int vol_own);
-/* 音量鍵當自己的鍵（app 綁得到 VOL+／VOL-），不再翻頁。 */
-void ew_keymap_vol_own(ew_keymap *km);
+void ew_keymap_from_settings(const ew_keys *keys, ew_keymap *km, int vol_own);
+/* 音量鍵當自己的鍵（shell 的 role_vol_own；app 綁得到 VOL+／VOL-），不再翻頁。 */
+void ew_keymap_vol_own(const ew_keys *keys, ew_keymap *km);
 /* 路由結果 */
 enum {
     EW_KACT_NONE = 0,
@@ -65,18 +62,19 @@ typedef struct {
     int act;
     int role;
     int code;
-    int pkey;                 /* 是哪一顆實體鍵（EW_PKEY_*）：App 自訂的軟鍵（softkeys）要知道是中鍵還是右鍵 */
+    int pkey;                 /* 是哪一顆實體鍵（編號）：App 自訂的軟鍵（softkeys）要知道是哪一顆 */
 } ew_kact;
 
 /* 只有全域的上一頁／下一頁：長按沒有系統層的額外功能（不再有「跳到第一頁」與「連續翻頁」），細節操作由 app 自己定義（softkeys） */
 typedef struct {
+    const ew_keys *keys;      /* shell 的按鍵描述（有幾顆鍵、哪顆是 HOME、哪顆是助理）；活到系統層結束 */
     ew_keymap map;
-    uint8_t held[EW_PKEY_COUNT];
-    unsigned soft;            /* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：由系統層在每次路由前設（ew_keyroute_set_soft） */
+    uint8_t held[EW_KEYS_MAX];
+    unsigned soft;            /* 被前景 app 自訂的實體鍵（位元 1 << 鍵的編號）：由系統層在每次路由前設（ew_keyroute_set_soft） */
 } ew_keyroute;
 
-void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
-/* 換對照表（設定改了）：按著的鍵的狀態保留；左鍵還是永遠屬於系統。 */
+void ew_keyroute_init(ew_keyroute *kr, const ew_keys *keys, const ew_keymap *km);
+/* 換對照表（設定改了）：按著的鍵的狀態保留；HOME 鍵與助理鍵還是永遠屬於系統。 */
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
 /* 哪些實體鍵現在被前景 app 自訂了（App 設了標籤、也訂閱了 press）：路由只有這一條，鍵不是全域功能就是 app 的軟鍵。 */
 void ew_keyroute_set_soft(ew_keyroute *kr, unsigned mask);
@@ -124,8 +122,8 @@ typedef struct {
 } ew_http_resp;
 
 /* ---------------------------------------------------------------- 儲存（SD 卡、內建儲存）
- * app 放在 <根>/apps/<id>/（SPEC-METALIO §4.1-8）。系統層只用相對於根的路徑（"apps/<id>/app.cbor"，斜線分隔、不以斜線開頭、沒有 ".."），根怎麼對到實際的
- * 檔案系統（SD 是 /sdcard，內建儲存是 sys 分區的 /sys）是平台的事。兩個儲存的介面一樣；SD 可能不在（present 回 0），內建儲存一直在（掛不上就沒有）。
+ * app 放在 <根>/apps/<id>/。系統層只用相對於根的路徑（"apps/<id>/app.cbor"，斜線分隔、不以斜線開頭、沒有 ".."），根怎麼對到實際的
+ * 檔案系統（例如 SD 掛在哪、內建儲存是哪個分區）是平台的事。兩個儲存的介面一樣；SD 可能不在（present 回 0），內建儲存一直在（掛不上就沒有）。
  * 讀的函式在 ui task 與 net task 都會被呼叫（安裝在 net task 寫暫存、ui task 換上），平台的實作要能同時用。 */
 enum { EW_STORE_SD = 0, EW_STORE_INTERNAL = 1, EW_STORE_COUNT = 2 };
 typedef int (*ew_fs_visit)(void *user, const char *name, int is_dir);      /* 回非 0＝停止 */
@@ -155,6 +153,7 @@ typedef struct {
     uint64_t instr_limit;                                    /* 每輪事件的指令數上限；0＝EW_SYS_DEFAULT_INSTR_LIMIT */
     size_t heap_limit;                                       /* 每個 app 的 Lua heap 上限；0＝EW_SYS_DEFAULT_HEAP_LIMIT */
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
+    const ew_shell *shell;                                   /* 這台裝置的描述（鍵、鎖定畫面的版面、電源的數字、救援組合鍵；ew_shell.h）：必填，NULL 建不起來 */
     /* ---- 小工具快照的持久化與時間（T8 的小工具快照與 T9 的設定共用；全部可為 NULL＝只活到重開機、時間不知道。T9 的鍵：set.sys、set.boots、set.app.<app id>；一筆最多 EW_KV_MAX 位元組） */
     int (*kv_get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);   /* 0＝讀到；其他＝沒有（或放不下） */
     int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
@@ -181,8 +180,6 @@ typedef struct {
 #define EW_SYS_DEFAULT_INSTR_LIMIT RT_DEFAULT_INSTR_LIMIT
 #define EW_SYS_DEFAULT_HEAP_LIMIT (2u * 1024u * 1024u)       /* SPEC §4.1-5 */
 #define EW_SYS_MAX_HEAP_LIMIT (4u * 1024u * 1024u)           /* 系統允許的最大值 */
-#define EW_RESCUE_WINDOW_MS 5000u                            /* 開機後這麼久之內按下音量－才算 */
-#define EW_RESCUE_HOLD_MS 5000u                              /* 要連續按住這麼久 */
 
 typedef struct ew_system ew_system;
 
@@ -195,7 +192,7 @@ void ew_system_free(ew_system *s);
 /* ---- 投遞（輸入 task、net task 呼叫；不碰 Lua）。code 是 EW_KEY_*；kind 是契約 TouchKind 的 1 tap、2 down、3 move、4 up。 */
 void ew_system_post_key(ew_system *s, int pkey, int code);
 void ew_system_post_touch(ew_system *s, int kind, int x, int y);
-/* 目前的按鍵對照表（實體鍵 → 語意）：關機畫面印每顆鍵的用途就讀這一份，所以改了用途關機畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
+/* 目前的按鍵對照表（實體鍵 → 語意）：板子層的畫面（例如關機畫面）印每顆鍵的用途就讀這一份，所以改了用途畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
 void ew_system_keymap_get(ew_system *s, ew_keymap *out);
 /* Hub 連線可以用了或沒了（node_platform.hub_link；net task 呼叫）：向 Hub 借來的能力會收到 lost（呼叫回 offline）；回來時前景 app 重新綁定、收到 found。
  * 「可以用」是 BorrowLink 連上、認證過、宣告被 Hub 接受之後，不是 TCP 連上而已。 */
@@ -225,10 +222,10 @@ int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
 
 /* ---- Standby = the lock screen (T8). The system layer is the only owner of the lock; the power loop only asks and only requests.
  * Two things lock the device: the idle timeout (the power policy calls ew_system_request_lock) and a short press of the power key (ew_system_power_click). The screen becomes the lock screen. Then the device accepts exactly two things:
- *   - the slider: a drag of the knob at the bottom of the lock screen to the right end (ew_swipe.c: the first point in the left 70 %, to 80 % of the track, at least 100 px to the right, more horizontal than vertical).
+ *   - the slider: a drag of the knob at the bottom of the lock screen to the right end (ew_swipe.c: the first point in the left part of the track, to a share of the track width, a minimum travel to the right, more horizontal than vertical; the numbers are the shell's slider).
  *     Anything else on the screen (a tap, a short drag, a drag elsewhere) is eaten and draws nothing;
  *   - the power key: a short press is ew_system_power_click; a long press shuts down (the power loop).
- * Every other key (the bottom keys 1 to 3, the side key 4, the volume keys 5 and 6) is dropped in ew_system_post_key, before it is queued: no event, no redraw. The key that unlocks is gone; the rule is in ew_system.c.
+ * Every other key (every key of the shell) is dropped in ew_system_post_key, before it is queued: no event, no redraw. The key that unlocks is gone; the rule is in ew_system.c.
  * The unlock puts back whatever was in the foreground before the standby, including a remote app (`~remote`); the contact (or press) that unlocked is not sent to it.
  * ew_system_power_click: a short press of the power key. It is queued like every other input and means "lock" when the lock is off and "unlock, back to the previous page" when the lock is requested or on, judged
  * when it is handled (after everything queued before it), never from a snapshot the caller took. It always toggles: keep_awake and OTA do not veto it (they only keep the device from sleeping, power_policy.h rule 1).
@@ -279,20 +276,19 @@ int ew_system_keep_awake(ew_system *s);
 /* 某個 app 被移除了（裝置的 SD／Hub 安裝移除它的時候呼叫）：它的 weave.store、App 設定與權限一起刪掉（App 的資料跟著 App 走）。要在 ui task 呼叫。 */
 void ew_system_app_removed(ew_system *s, const char *app_id);
 
-/* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
+/* ---- 設定（prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
 enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
 /* 某項系統設定目前選的選項編號（任何 task 都可以呼叫：一個位元組）。 */
 int ew_system_setting(const ew_system *s, int which);
-/* 待機分鐘（1、3、10）：電源政策（power_policy）的 standby_min。 */
+/* 待機分鐘（設定頁的選項）：電源政策（power_policy）的 standby_min。 */
 unsigned ew_system_standby_min(const ew_system *s);
 /* 同步頻率（即時／每 15 分鐘／每小時）：EW_SYNC_*（power_policy.h），電源政策（power_policy）的 sync_mode；週期的數字只在政策裡（ew_power_sync_period_ms）。 */
 int ew_system_sync_mode(const ew_system *s);
 /* 殘影債門檻的比例（殘影清除 少／平衡／多＝200／100／50％）：開機與改設定時已經交給 node_core（node_set_ghost_scale），這裡只給測試與顯示用。 */
 unsigned ew_system_ghost_scale_pct(const ew_system *s);
 
-/* 關機畫面上方的裝置名稱：節點的顯示名稱（cfg.name，Hub 上看到的那個）；沒有名稱時 "PDA"。平台不寫死任何人的稱呼；
- * 太長畫不下的由關機畫面自己退回 "PDA"。指標活到 ew_system_free。 */
+/* 裝置名稱（給板子層的畫面用）：節點的顯示名稱（cfg.name，Hub 上看到的那個）；沒有名稱時 shell 的 title_default。平台不寫死任何人的稱呼。指標活到 ew_system_free。 */
 const char *ew_system_device_title(const ew_system *s);
 
 /* ---- app 的儲存與安裝（appcat.c、install.c）

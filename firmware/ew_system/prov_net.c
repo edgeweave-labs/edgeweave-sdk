@@ -1,6 +1,6 @@
 /* net.status（連線種類、上線與否、最後同步）與 net.http（app 的網路請求）。
  *
- * 規則：app 不控制無線電。它只用 net.http 提出請求；請求先排進系統的佇列，等「同步窗口」才一起送（docs/design/metalio-power.md 的 T1：
+ * 規則：app 不控制無線電。它只用 net.http 提出請求；請求先排進系統的佇列，等「同步窗口」才一起送（電源設計文件的 T1：
  * 無線電一次開起來、把排著的東西都送完、再關）。窗口怎麼開是系統的政策（window_open）：使用中（沒鎖）的裝置，無線電是開著的，前景 app 有排著的請求就開；
  * 鎖著的裝置沒有前景 app 會發請求，它的同步窗口是電源迴圈的事（同步頻率設定，power_policy.c 的 ew_power_sync_due 是「何時該同步」唯一算的地方），這裡不重算。請求在 ui task 裡阻塞地送（plat.http），一次一個；
  * HOME 鍵會讓進行中的請求盡快放棄。每個窗口結束發 net.status 的 synced 資料點。

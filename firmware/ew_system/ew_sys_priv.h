@@ -8,6 +8,7 @@
 #include "ew_latency.h"
 #include "ew_pivot.h"
 #include "ew_swipe.h"
+#include "ew_shell.h"
 #include "ew_system.h"
 #include "node_cbor.h"
 #include "node_sha256.h"
@@ -47,8 +48,7 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
 #define EW_PERM_COUNT 3
 enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 
-/* App 自訂軟鍵（softkeys.c）：中鍵（2）與右鍵（3）；窄帶高 36（最下面），標籤最多 8 個字 */
-#define EW_SK_KEYS 2
+/* App 自訂軟鍵（softkeys.c）：兩顆鍵（EW_SK_KEYS，編號 2 與 3，是哪兩顆實體鍵由 shell 決定）；窄帶高 36（最下面），標籤最多 8 個字 */
 #define EW_SK_STRIP_H 36
 #define EW_SK_LABEL_CHARS 8
 #define EW_SK_LABEL_MAX 40
@@ -422,8 +422,8 @@ size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, s
 size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, size_t n);
 int ew_softkeys_active(const ew_system *s);
 int ew_softkeys_usable_h(const ew_system *s);
-unsigned ew_softkeys_mask(const ew_system *s);                        /* 被前景 app 自訂的實體鍵（有標籤而且訂閱了 press）：位元 1 << EW_PKEY_* */
-int ew_softkeys_number(int pkey);                                     /* 軟鍵的編號：中鍵 2、右鍵 3 */
+unsigned ew_softkeys_mask(const ew_system *s);                        /* 被前景 app 自訂的實體鍵（有標籤而且訂閱了 press）：位元 1 << 鍵的編號 */
+int ew_softkeys_number(const ew_system *s, int pkey);                 /* 軟鍵的編號：shell 的第一顆軟鍵 2、第二顆 3；不是軟鍵回 0 */
 void ew_softkeys_clear(ew_system *s);
 size_t ew_result_error(ew_system *s, const char *error);
 size_t ew_result_not_supported(ew_system *s, const char *kind, const char *method);   /* "not_supported: <kind>.<method>" */
@@ -557,7 +557,7 @@ void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之
 void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_request_lock、電源鍵與開機鎖定共用；已經鎖著或請求過就不動） */
 void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app again (its widgets and battery are drawn again; the clock block is the system's) */
 
-/* rescue.c: the rescue combo (volume down held for EW_RESCUE_HOLD_MS, pressed within EW_RESCUE_WINDOW_MS of boot). The one place that judges it. */
+/* rescue.c: the rescue combo (the shell's rescue key, pressed within rescue_window_ms of boot and held for rescue_hold_ms). The one place that judges it. */
 void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t);   /* every physical key event, at the door: before the lock rule and before any queue */
 void ew_rescue_step(ew_system *s, uint32_t now);                    /* ui task: the hold is long enough now */
 int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long until it could be, -1 when nothing is held */

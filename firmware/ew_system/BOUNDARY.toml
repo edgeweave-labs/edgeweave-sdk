@@ -1,0 +1,110 @@
+# The boundary of the platform split: what goes to the generic `edgeweave-sdk` repository (`sdk`) and what goes to the downstream `edgeweave-metalio` repository (`metalio`).
+# The split script reads this file; tests/test_sdk_boundary.py keeps it exact. Paths are repository-relative, no globs.
+#
+# [files]    every file under firmware/ew_system (this file excepted), one entry each, `sdk` or `metalio`.
+#            An `sdk` file carries no Metalio fact: tests/test_sdk_boundary.py scans every one of them (names, key and slider constants, factory markers, panel geometry).
+#            What differs between devices is the shell (firmware/ew_system/ew_shell.h: keys, lock screen layout, power numbers, rescue key); the SDK reads it, the Metalio side gives it
+#            (firmware/ew_system/metalio/metalio_shell.c) together with the screens that are drawn at the factory key positions (shutdown_screen.c).
+# [trees]    whole directories (everything below them): all `metalio`.
+# [docs]     documents: `metalio`.
+# [tests]    test files, only where the owner is plain: `sdk` (pure functions or the boundary itself, no Metalio name in them) or `metalio`.
+#            `pending` = the file mixes both (an SDK mechanism driven through the Metalio host simulation tests/c/sys_host.c, or SDK pure functions next to Metalio wiring checks);
+#            it goes to the Metalio side (confirmed by maintainer) until a generic host harness exists, and the SDK part is then carved out of it. The split script must not drop a `pending` file.
+
+[files]
+"firmware/ew_system/apphost.c" = "sdk"
+"firmware/ew_system/appcat.c" = "sdk"          # the app catalogue (built-in, SD, internal storage); the mounts come from the platform (ew_fs), the SD pins stay in the board layer
+"firmware/ew_system/chrome.c" = "sdk"
+"firmware/ew_system/ew_apps.h" = "sdk"
+"firmware/ew_system/ew_cbor.c" = "sdk"
+"firmware/ew_system/ew_latency.c" = "sdk"
+"firmware/ew_system/ew_latency.h" = "sdk"
+"firmware/ew_system/ew_pivot.c" = "sdk"
+"firmware/ew_system/ew_pivot.h" = "sdk"
+"firmware/ew_system/ew_scene.h" = "sdk"
+"firmware/ew_system/ew_shell.h" = "sdk"
+"firmware/ew_system/ew_swipe.c" = "sdk"
+"firmware/ew_system/ew_swipe.h" = "sdk"
+"firmware/ew_system/ew_sys_priv.h" = "sdk"
+"firmware/ew_system/ew_system.c" = "sdk"
+"firmware/ew_system/ew_system.h" = "sdk"
+"firmware/ew_system/fgapp.c" = "sdk"
+"firmware/ew_system/install.c" = "sdk"         # hub.apps / sys.install: any board that has a store can install apps
+"firmware/ew_system/keyroute.c" = "sdk"
+"firmware/ew_system/lockscreen.c" = "sdk"
+"firmware/ew_system/metalio/metalio_shell.c" = "metalio"
+"firmware/ew_system/metalio/metalio_shell.h" = "metalio"
+"firmware/ew_system/metalio/shutdown_screen.c" = "metalio"
+"firmware/ew_system/metalio/shutdown_screen.h" = "metalio"
+"firmware/ew_system/panic_record.c" = "sdk"
+"firmware/ew_system/panic_record.h" = "sdk"
+"firmware/ew_system/perm.c" = "sdk"
+"firmware/ew_system/power_policy.c" = "sdk"
+"firmware/ew_system/power_policy.h" = "sdk"
+"firmware/ew_system/prov_app.c" = "sdk"
+"firmware/ew_system/prov_apps.c" = "sdk"
+"firmware/ew_system/prov_net.c" = "sdk"
+"firmware/ew_system/prov_notify.c" = "sdk"
+"firmware/ew_system/prov_raster.c" = "sdk"
+"firmware/ew_system/prov_settings.c" = "sdk"
+"firmware/ew_system/prov_widget.c" = "sdk"
+"firmware/ew_system/remote.c" = "sdk"           # device apps use the Hub's capabilities (hub.bind); the link state comes from node_core
+"firmware/ew_system/rescue.c" = "sdk"
+"firmware/ew_system/scene_compose.c" = "sdk"
+"firmware/ew_system/softkeys.c" = "sdk"
+"firmware/ew_system/store.c" = "sdk"
+
+[trees]
+"firmware/sysapps" = "metalio"          # the 480x800 PDA shell: home, lock screen, settings, ask, about
+"firmware/idf/metalio" = "metalio"      # the board layer: drivers (SOURCE.md), pins, partitions, main/ (power_main, system_main, ...)
+"tests/sysapps" = "metalio"             # test apps for the PDA shell
+"docs/design/metalio-ui" = "metalio"
+"docs/metalio-ui" = "metalio"
+
+[docs]
+"SPEC-METALIO.md" = "metalio"
+"docs/design/metalio-apps.md" = "metalio"
+"docs/design/metalio-design-direction.md" = "metalio"
+"docs/design/metalio-remote.md" = "metalio"
+"docs/design/metalio-power.md" = "metalio"
+"docs/design/metalio-ui.md" = "metalio"
+"docs/metalio-backlog.md" = "metalio"
+"docs/metalio-epd-bench.md" = "metalio"
+"docs/metalio-m0-bench.md" = "metalio"
+"docs/metalio-ota-drill.md" = "metalio"
+
+[tests]
+"tests/test_ew_pivot.py" = "sdk"
+"tests/test_ew_shell.py" = "sdk"
+"tests/test_rpc_app_compat.py" = "sdk"       # the Hub and node_core only
+"tests/test_sdk_boundary.py" = "sdk"
+"tests/support_shell.py" = "sdk"
+"tests/support_metalio_shell.py" = "metalio"
+"tests/c/sys_host.c" = "metalio"        # simulates the Metalio device (its key names, its shutdown screen, board_metalio.h)
+"tests/test_ew_swipe.py" = "metalio"    # the slider of the Metalio lock screen and the standby app that draws it
+"tests/test_lock_screen.py" = "metalio"
+"tests/test_metalio_board.py" = "metalio"
+"tests/test_metalio_power.py" = "metalio"
+"tests/test_metalio_power_phase1.py" = "metalio"
+"tests/test_ota_drill.py" = "metalio"
+"tests/test_settings_screens.py" = "metalio"
+"tests/test_shutdown_screen.py" = "metalio"
+"tests/test_sys_home.py" = "metalio"
+"tests/test_sysapps_host.py" = "metalio"
+"tests/test_app_api.py" = "pending"
+"tests/test_app_remote.py" = "pending"
+"tests/support_remote.py" = "pending"
+"tests/test_sync_policy.py" = "pending"
+"tests/test_app_install.py" = "pending"
+"tests/test_install_device.py" = "pending"
+"tests/test_sd_apps.py" = "pending"
+"tests/test_epd_system_wiring.py" = "pending"
+"tests/test_ew_latency.py" = "pending"
+"tests/test_ew_panic.py" = "pending"
+"tests/test_ew_settings.py" = "pending"
+"tests/test_ew_system.py" = "pending"
+"tests/test_firmware_layers.py" = "pending"
+"tests/test_interaction_latency.py" = "pending"
+"tests/test_runtime_core.py" = "pending"
+"tests/test_softkeys.py" = "pending"
+"tests/test_ui_kit.py" = "pending"

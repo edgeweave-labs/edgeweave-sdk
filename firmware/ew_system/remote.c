@@ -1,4 +1,4 @@
-/* 裝置上的 app 用別的節點與 Hub 的能力（SPEC-METALIO §4.1-2、§4.1-3；docs/design/metalio-remote.md）。
+/* 裝置上的 app 用別的節點與 Hub 的能力（見裝置的 remote 設計文件）。
  *
  * 誰管什麼：
  *   - 綁定規則與以 app 為單位的權限只在 Hub（hub/binding.py、hub/devbind.py）。這裡只把 app 的 needs 與身分交給它（hub.bind），把答案接成 handle。

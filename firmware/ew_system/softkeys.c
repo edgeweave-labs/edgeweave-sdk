@@ -1,5 +1,5 @@
-/* App 自訂軟鍵（sys.softkeys）：蓋板中鍵（2）與右鍵（3）預設只有全域的上一頁／下一頁；App 設了標籤之後，系統在螢幕最下方一條窄帶、
- * 正對著那顆實體鍵的位置（中鍵 x≈240、右鍵 x≈400）畫標籤，按那顆鍵送 press 事件給 App（不再是上一頁／下一頁）。
+/* App 自訂軟鍵（sys.softkeys）：shell 指定的兩顆實體鍵（軟鍵 2 與 3）預設只有全域的上一頁／下一頁；App 設了標籤之後，系統在螢幕最下方一條窄帶、
+ * 正對著那顆實體鍵的位置（shell 的 soft_x）畫標籤，按那顆鍵送 press 事件給 App（不再是上一頁／下一頁）。
  *
  * 為什麼走「能力」而不是 Lua 的共用函式庫：標籤的位置和窄帶的保留是系統的事（App 的內容不能蓋到它，也要對得準實體鍵），而且 SD 卡或遠端來的 App 沒有系統 app 的函式庫；
  * 能力的呼叫、事件投遞、離開時自動清掉，全部走既有的 apphost 路徑（和 net.status 的 changed 一樣用 subscribe／data），沒有新的系統呼叫種類。
@@ -20,27 +20,35 @@ int ew_softkeys_usable_h(const ew_system *s)
     return ew_screen_h(s) - (ew_softkeys_active(s) ? EW_SK_STRIP_H : 0);
 }
 
-/* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：有標籤、而且 app 訂閱了 press 的鍵；設了標籤卻沒人聽的鍵照舊是全域的上一頁／下一頁（鍵不會憑空消失） */
+/* 被前景 app 自訂的實體鍵（位元 1 << 鍵的編號）：有標籤、而且 app 訂閱了 press 的鍵；設了標籤卻沒人聽的鍵照舊是全域的上一頁／下一頁（鍵不會憑空消失） */
 unsigned ew_softkeys_mask(const ew_system *s)
 {
+    const ew_keys *keys = &s->p.shell->keys;
     unsigned m = 0;
+    int k;
 
     if (s->fg_kind != EW_FG_APP || !ew_softkeys_active(s) || !ew_apphost_subscribed_data(s, "sys.softkeys", "press")) {
         return 0;
     }
-    if (s->sk_label[0][0] != '\0') {
-        m |= 1u << EW_PKEY_MIDDLE;
-    }
-    if (s->sk_label[1][0] != '\0') {
-        m |= 1u << EW_PKEY_RIGHT;
+    for (k = 0; k < EW_SK_KEYS; ++k) {
+        if (s->sk_label[k][0] != '\0' && keys->soft_pkey[k] >= 0) {
+            m |= 1u << keys->soft_pkey[k];
+        }
     }
     return m;
 }
 
-/* 軟鍵的編號（契約的 press.key）：中鍵 2、右鍵 3 */
-int ew_softkeys_number(int pkey)
+/* 軟鍵的編號（契約的 press.key）：shell 的第一顆軟鍵是 2、第二顆是 3；不是軟鍵的鍵回 0 */
+int ew_softkeys_number(const ew_system *s, int pkey)
 {
-    return pkey == EW_PKEY_MIDDLE ? 2 : 3;
+    int k;
+
+    for (k = 0; k < EW_SK_KEYS; ++k) {
+        if (s->p.shell->keys.soft_pkey[k] == pkey) {
+            return 2 + k;
+        }
+    }
+    return 0;
 }
 
 void ew_softkeys_clear(ew_system *s)

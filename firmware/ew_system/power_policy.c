@@ -1,12 +1,12 @@
 #include "power_policy.h"
 
-static uint32_t standby_ms(uint32_t minutes)
+static uint32_t standby_ms(const ew_power_profile *p, uint32_t minutes)
 {
     if (minutes == 0u) {
-        minutes = EW_POWER_STANDBY_MIN_DEFAULT;
+        minutes = p->standby_min_default;
     }
-    if (minutes > EW_POWER_STANDBY_MIN_MAX) {
-        minutes = EW_POWER_STANDBY_MIN_MAX;
+    if (minutes > p->standby_min_max) {
+        minutes = p->standby_min_max;
     }
     return minutes * 60000u;
 }
@@ -17,51 +17,47 @@ uint32_t ew_power_elapsed_ms(uint32_t now, uint32_t then)
     return (int32_t)d > 0 ? d : 0u;
 }
 
-uint32_t ew_power_ms_to_minute(int64_t epoch_ms)
+uint32_t ew_power_ms_to_minute(const ew_power_profile *p, int64_t epoch_ms)
 {
     int64_t r = epoch_ms % 60000;
 
     if (r < 0) {
         r += 60000;
     }
-    return (uint32_t)(r == 0 ? 0 : 60000 - r) + EW_POWER_TICK_MARGIN_MS;
+    return (uint32_t)(r == 0 ? 0 : 60000 - r) + p->tick_margin_ms;
 }
 
-uint32_t ew_power_sync_period_ms(int mode)
+uint32_t ew_power_sync_period_ms(const ew_power_profile *p, int mode)
 {
-    switch (mode) {
-    case EW_SYNC_LIVE:
-        return 0u;
-    case EW_SYNC_HOURLY:
-        return EW_POWER_SYNC_HOURLY_MS;
-    case EW_SYNC_15MIN:
-    default:
-        return EW_POWER_SYNC_15MIN_MS;                   /* an unknown mode is the default, not "never" and not "always" */
+    if (mode < 0 || mode >= EW_SYNC_MODES) {
+        mode = EW_SYNC_DEFAULT;                          /* an unknown mode is the default, not "never" and not "always" */
     }
+    return p->sync_period_ms[mode];
 }
 
-int ew_power_sync_due(int mode, uint32_t since_sync_ms)
+int ew_power_sync_due(const ew_power_profile *p, int mode, uint32_t since_sync_ms)
 {
-    const uint32_t period = ew_power_sync_period_ms(mode);
+    const uint32_t period = ew_power_sync_period_ms(p, mode);
 
-    return period != 0u && (uint64_t)since_sync_ms + EW_POWER_SYNC_SLACK_MS >= period;
+    return period != 0u && (uint64_t)since_sync_ms + p->sync_slack_ms >= period;
 }
 
-int ew_power_deep_due(int battery_pct, int on_usb, uint32_t standby_ms)
+int ew_power_deep_due(const ew_power_profile *p, int battery_pct, int on_usb, uint32_t standby_ms)
 {
     if (on_usb) {
         return 0;
     }
-    return (battery_pct >= 0 && battery_pct < (int)EW_POWER_DEEP_BATT_PCT) || standby_ms >= EW_POWER_DEEP_IDLE_MS;
+    return (battery_pct >= 0 && battery_pct < (int)p->deep_batt_pct) || standby_ms >= p->deep_idle_ms;
 }
 
-int ew_power_ota_allowed(int battery_pct, int on_usb)
+int ew_power_ota_allowed(const ew_power_profile *p, int battery_pct, int on_usb)
 {
-    return on_usb || battery_pct > (int)EW_OTA_MIN_BATT_PCT;     /* unknown (-1) is not above anything */
+    return on_usb || battery_pct > (int)p->ota_min_batt_pct;     /* unknown (-1) is not above anything */
 }
 
 ew_power_decision ew_power_next(const ew_power_input *in)
 {
+    const ew_power_profile *p = in->profile;
     ew_power_decision d = {EW_POWER_STAY, 0u};
     uint32_t period, timer;
     int deep;
@@ -70,7 +66,7 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         return d;                                        /* rule 1 */
     }
     if (!in->in_standby) {
-        if (in->idle_ms >= standby_ms(in->standby_min)) {
+        if (in->idle_ms >= standby_ms(p, in->standby_min)) {
             d.action = EW_POWER_ENTER_STANDBY;           /* rule 2: the idle timeout only; a press of the power key is an input of the system layer (ew_system_power_click), not a policy input */
         }
         return d;
@@ -78,7 +74,7 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     if (!in->lock_ready) {
         return d;                                        /* rule 3a: the lock screen is not drawn yet; asleep, it would stay half drawn */
     }
-    deep = ew_power_deep_due(in->battery_pct, in->on_usb, in->standby_ms);
+    deep = ew_power_deep_due(p, in->battery_pct, in->on_usb, in->standby_ms);
     if (in->clock_paused && !deep) {
         d.action = EW_POWER_RESUME_CLOCK;                /* the reason for the pause is gone (a charger came): the clock ticks again */
         return d;
@@ -90,15 +86,15 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         return d;                                        /* the minute, the redraw after a sync window or input is still being handled: the panel is driven from there */
     }
     if (in->since_wake_ms != EW_POWER_NEVER_SLEPT && (in->wake != EW_WAKE_TIMER || in->idle_ms < in->since_wake_ms)) {
-        /* woken by the user (a touch, a boot from deep sleep, or an input after the timer wake): the lock screen waits for the slider. Sleep when the last input is EW_POWER_TOUCH_IDLE_MS old
-         * (a tap, a short drag, a touch that lets go is not an unlock); a boot from deep sleep is also kept awake for EW_POWER_BOOT_LOCK_MS (the lock screen must be seen before it can be used).
+        /* woken by the user (a touch, a boot from deep sleep, or an input after the timer wake): the lock screen waits for the slider. Sleep when the last input is the profile's touch_idle_ms old
+         * (a tap, a short drag, a touch that lets go is not an unlock); a boot from deep sleep is also kept awake for the profile's boot_lock_ms (the lock screen must be seen before it can be used).
          * This comes before the deep sleep: a person who just touched the screen is never put into deep sleep under the finger. */
-        const uint32_t need = in->wake == EW_WAKE_BOOT ? EW_POWER_BOOT_LOCK_MS : EW_POWER_TOUCH_IDLE_MS;
-        if (in->idle_ms < EW_POWER_TOUCH_IDLE_MS || in->since_wake_ms < need) {
+        const uint32_t need = in->wake == EW_WAKE_BOOT ? p->boot_lock_ms : p->touch_idle_ms;
+        if (in->idle_ms < p->touch_idle_ms || in->since_wake_ms < need) {
             return d;                                    /* the user is still there: the Hub marker does not count */
         }
     } else if (!deep && in->since_wake_ms != EW_POWER_NEVER_SLEPT && in->sync_window) {
-        if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !in->hub_settled) {
+        if (in->since_wake_ms < p->sync_cap_ms && !in->hub_settled) {
             return d;                                    /* sync window: wait for the Hub to say nothing more is queued (at most the cap) */
         }
         if (!in->lock_redrawn) {
@@ -110,16 +106,16 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         d.action = in->clock_paused ? EW_POWER_DEEP_SLEEP : EW_POWER_PAUSE_CLOCK;   /* the screen says the clock is paused first (the next look finds the system busy, then the sleep) */
         return d;
     }
-    if (ew_power_sync_period_ms(in->sync_mode) == 0u) {
+    if (ew_power_sync_period_ms(p, in->sync_mode) == 0u) {
         d.action = EW_POWER_MODEM_SLEEP;                 /* LIVE: the link stays, the CPU sleeps by itself, the ui task's own timer draws the minute */
         return d;
     }
     /* else: a minute wake with no sync window: the system layer has drawn the minute (screen_busy was 0), sleep again */
     d.action = EW_POWER_LIGHT_SLEEP;
-    period = ew_power_sync_period_ms(in->sync_mode);
+    period = ew_power_sync_period_ms(p, in->sync_mode);
     timer = in->ms_to_minute != EW_POWER_NO_CLOCK ? in->ms_to_minute : period;
     {                                                    /* the last sleep ends exactly at the long idle deep sleep time (at least 1 ms) */
-        const uint32_t left = in->standby_ms >= EW_POWER_DEEP_IDLE_MS ? 1u : EW_POWER_DEEP_IDLE_MS - in->standby_ms;
+        const uint32_t left = in->standby_ms >= p->deep_idle_ms ? 1u : p->deep_idle_ms - in->standby_ms;
         if (left < timer) {
             timer = left;
         }
@@ -128,12 +124,12 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     return d;
 }
 
-int ew_power_low_battery(uint32_t vbat_mv, int current_known, int current_ma)
+int ew_power_low_battery(const ew_power_profile *p, uint32_t vbat_mv, int current_known, int current_ma)
 {
-    if (vbat_mv < EW_BATT_VALID_MIN_MV || vbat_mv >= EW_BATT_SHUTDOWN_MV) {
+    if (vbat_mv < p->batt_valid_min_mv || vbat_mv >= p->batt_shutdown_mv) {
         return 0;
     }
-    if (current_known && current_ma > EW_BATT_CHARGING_MA) {
+    if (current_known && current_ma > p->batt_charging_ma) {
         return 0;                                        /* 在充電 */
     }
     return 1;
@@ -150,12 +146,12 @@ int ew_power_tier(int in_standby, int wake_user, int ota_active, int sync_window
     return sync_window ? EW_TIER_T1 : EW_TIER_T0;
 }
 
-int ew_power_cpu_mhz(int tier, int idle_mhz)
+int ew_power_cpu_mhz(const ew_power_profile *p, int tier, int idle_mhz)
 {
     if (tier == EW_TIER_T0) {
-        return (idle_mhz == 80 || idle_mhz == 160 || idle_mhz == 240) ? idle_mhz : EW_CPU_MHZ_IDLE_DEFAULT;
+        return (idle_mhz == 80 || idle_mhz == 160 || idle_mhz == 240) ? idle_mhz : p->cpu_mhz_idle_default;
     }
-    return EW_CPU_MHZ_FULL;
+    return p->cpu_mhz_full;
 }
 
 int ew_boot_locked(int boot, int saved_lock)

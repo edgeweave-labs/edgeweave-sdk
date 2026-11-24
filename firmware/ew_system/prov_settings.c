@@ -1,4 +1,4 @@
-/* 設定（SPEC-METALIO §11-5、§11-9）：本機專用能力 sys.settings 與它背後的存放。
+/* 設定：本機專用能力 sys.settings 與它背後的存放。
  *
  * 兩種設定，同一套宣告式接口：
  *   系統設定（整台機器的事，下面 k_sys 一張表）：音量鍵、殘影清除、待機時間、同步頻率、通知。每項只有幾個選項，值存選項的編號。
@@ -292,7 +292,7 @@ static void apply_sys(ew_system *s)
 {
     ew_keymap km;
 
-    ew_keymap_from_settings(&km, s->sysset[EW_SYSSET_VOL] == 1);
+    ew_keymap_from_settings(&s->p.shell->keys, &km, s->sysset[EW_SYSSET_VOL] == 1);
     ew_lock(s);                                  /* 關機畫面（電源 task）也讀這張對照表：ew_system_keymap_get */
     ew_keyroute_set_map(&s->kr, &km);
     ew_unlock(s);
@@ -347,7 +347,7 @@ int ew_system_setting(const ew_system *s, int which)
 const char *ew_system_device_title(const ew_system *s)
 {
     const char *n = s->node->cfg.name;
-    return n != NULL && n[0] != '\0' ? n : "PDA";
+    return n != NULL && n[0] != '\0' ? n : s->p.shell->title_default;
 }
 
 unsigned ew_system_standby_min(const ew_system *s)

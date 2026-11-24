@@ -14,7 +14,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     ew_system *s;
     ew_keymap km;
 
-    if (plat == NULL || n == NULL || plat->now_ms == NULL || plat->alloc == NULL) {
+    if (plat == NULL || n == NULL || plat->now_ms == NULL || plat->alloc == NULL || plat->shell == NULL) {
         return NULL;
     }
     s = (ew_system *)plat->alloc(plat->ctx, NULL, sizeof(*s));
@@ -32,8 +32,8 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
         ew_system_free(s);
         return NULL;
     }
-    ew_keymap_default(&km);
-    ew_keyroute_init(&s->kr, &km);
+    ew_keymap_default(&plat->shell->keys, &km);
+    ew_keyroute_init(&s->kr, &plat->shell->keys, &km);
     s->boot_ms = s->p.now_ms(s->p.ctx);
     if (s->p.status != NULL) {             /* Wi-Fi 的起始狀態：之後 ew_system_wifi_changed 才能判斷有沒有翻轉 */
         ew_status st;
@@ -110,7 +110,7 @@ void ew_push_event(ew_system *s, const ew_ev *e)
 /* What a locked device accepts. There is one rule and it is here, next to the lock state:
  *   - the slider (touch): judged by handle_event, because a drag has to be followed from its first point to its last (ew_swipe.c);
  *   - the power key: a short press is an event of its own (ew_system_power_click, EW_EV_POWER_CLICK), queued in order with every other input and judged by handle_event; a long press is the shutdown (the power loop);
- *   - the rescue combo (volume down held at boot) is not an input of the lock rule: rescue.c reads it at the door, before this rule;
+ *   - the rescue combo (the shell's rescue key held at boot) is not an input of the lock rule: rescue.c reads it at the door, before this rule;
  *   - everything else is dropped before it is queued: the bottom keys, the side key, the volume keys. No event, no redraw, no change of what the app that comes back will see.
  * The lock is "requested" from the moment the power loop asks for it, so a key pressed while the lock screen is still being drawn is dropped too. */
 static int locked(ew_system *s)
@@ -136,7 +136,7 @@ void ew_system_post_key(ew_system *s, int pkey, int code)
     e.pkey = (int8_t)pkey;
     e.code = (uint8_t)code;
     e.t = s->p.now_ms(s->p.ctx);
-    if (pkey == EW_PKEY_LEFT && code == EW_KEY_CLICK) {
+    if (pkey == s->p.shell->keys.home_pkey && code == EW_KEY_CLICK) {
         /* HOME 永遠回得來：不等 ui task 空下來，現在就叫正在跑的那一輪停（app 看不到這顆鍵） */
         ew_lock(s);
         ++s->home_posted;
@@ -495,7 +495,7 @@ static void deliver_softkey(ew_system *s, int pkey, int code)
     ncbor_w_init(&w, buf, sizeof(buf));
     ncbor_w_map(&w, 2);
     ncbor_w_text(&w, "key");
-    ncbor_w_int(&w, ew_softkeys_number(pkey));
+    ncbor_w_int(&w, ew_softkeys_number(s, pkey));
     ncbor_w_text(&w, "code");
     ncbor_w_text(&w, k_btn_name[code]);
     ew_apphost_deliver_data(s, cap, "press", buf, w.len);
@@ -663,7 +663,7 @@ static void handle_event(ew_system *s, const ew_ev *e)
         break;
     case EW_EV_TOUCH:
         if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
-            if (ew_swipe_feed(&s->swipe, e->kind, e->x, e->y)) {
+            if (ew_swipe_feed(&s->p.shell->lock.slider, &s->swipe, e->kind, e->x, e->y)) {
                 ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端）；這一下接觸的其餘部分不送給 app：還沒放開就吃到放開 */
                 s->swallow = e->kind == 3;   /* 滑動中解鎖：吃到 up（滑動沒有 tap）；在 up 才判斷出來的接觸已經結束 */
             }
