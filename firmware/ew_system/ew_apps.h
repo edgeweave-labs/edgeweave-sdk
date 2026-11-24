@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    const char *path;            /* app 目錄裡的相對路徑，例如 "main.lua"、"sysui.lua" */
+    const char *path;            /* app 目錄裡的相對路徑，例如 "main.lua"、"ui/keys.lua" */
     const uint8_t *data;
     size_t len;
 } ew_app_file;
