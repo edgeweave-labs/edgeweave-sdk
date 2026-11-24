@@ -139,7 +139,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE, EW_EV_LOCK_CLOCK };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -333,7 +333,7 @@ struct ew_system {
     /* 網路（prov_net.c） */
     ew_httpq_item httpq[EW_HTTPQ];
     unsigned nhttpq;
-    int64_t last_sync;                   /* 最後一次同步結束的 Unix 秒；0＝沒有 */
+    int64_t last_sync;                   /* 最後一次同步（連上 Hub 的時刻：同步窗口結束、鎖定開始、即時模式的每分鐘）的 Unix 秒；0＝沒有。唯一的主人是 ew_net_mark_synced */
     volatile int net_cancel;             /* HOME 按下：進行中的請求盡快放棄 */
 
     /* 權限（perm.c）與第一次使用的詢問 */
@@ -363,6 +363,7 @@ struct ew_system {
     int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */
     int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
     unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
+    int lock_clock_paused;               /* the lock screen shows --:-- instead of the time (before a deep sleep); cleared when the lock begins or ends; under ew_lock */
     volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
@@ -565,6 +566,9 @@ int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long 
 void ew_lock_build(ew_items *c);                  /* the clock block of the lock screen, as items */
 int ew_lock_wants_ambient(const ew_system *s);    /* the scene being shown is part of the lock: the refresh hint is ambient */
 void ew_lock_tick(ew_system *s);                  /* a new minute while locked: redraw the clock block (no app runs) and log one line */
+void ew_lock_clock_redraw(ew_system *s);          /* the pause of the clock changed: redraw the clock block (no app runs) */
+/* prov_net.c */
+void ew_net_mark_synced(ew_system *s);            /* the link to the Hub was confirmed now: last_sync = now (net.status) */
 #define EW_LOCK_APP_ID "standby"                  /* the app that is the lock screen */
 
 #endif

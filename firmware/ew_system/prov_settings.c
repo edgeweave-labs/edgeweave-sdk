@@ -1,7 +1,7 @@
 /* 設定（SPEC-METALIO §11-5、§11-9）：本機專用能力 sys.settings 與它背後的存放。
  *
  * 兩種設定，同一套宣告式接口：
- *   系統設定（整台機器的事，下面 k_sys 一張表）：音量鍵、殘影清除、待機時間、通知。每項只有幾個選項，值存選項的編號。
+ *   系統設定（整台機器的事，下面 k_sys 一張表）：音量鍵、殘影清除、待機時間、同步頻率、通知。每項只有幾個選項，值存選項的編號。
  *     側上鍵不是設定項：它固定是個人助理（keyroute.c）；kv 裡舊版存的 side 讀到時直接忽略（下一次存檔就不再寫它）。
  *     手動整頁刷新不是設定項而是動作：clear_afterimage（設定頁的「清除殘影」按鈕），做一次 FULL；自動清殘影（殘影債的門檻）照舊由「殘影清除」選項決定。
  *   App 設定（App 在 app.toml 宣告，嵌進 ew_app_def.decls；畫面由設定 app 統一畫）：值存在每個 App 自己一筆（kv 的 "ewapp"／<app id>，
@@ -38,6 +38,7 @@ static const sys_item k_sys[EW_SYSSET_COUNT] = {
     {"vol", "音量鍵", 2, 0, {"翻頁", "調音量"}},
     {"afterimage", "殘影清除", 3, 1, {"少", "平衡", "多"}},
     {"standby", "待機時間", 3, 1, {"1 分鐘", "3 分鐘", "10 分鐘"}},
+    {"sync", "同步", EW_SYNC_MODES, EW_SYNC_DEFAULT, {"即時", "每 15 分鐘", "每小時"}},   /* 選項編號＝EW_SYNC_*（power_policy.h）；週期的數字只在 ew_power_sync_period_ms */
     {"notify", "要我決定的", 2, 0, {"震動", "不震"}},
 };
 static const unsigned k_ghost_scale_pct[3] = {200u, 100u, 50u};   /* 殘影清除 少／平衡／多：殘影債門檻（板子宣告的 ghost_low、ghost_hard）的比例；少＝門檻放寬一倍、少洗，多＝減半、多洗 */
@@ -352,6 +353,11 @@ const char *ew_system_device_title(const ew_system *s)
 unsigned ew_system_standby_min(const ew_system *s)
 {
     return k_standby_min[s->sysset[EW_SYSSET_STANDBY] % 3u];
+}
+
+int ew_system_sync_mode(const ew_system *s)
+{
+    return (int)(s->sysset[EW_SYSSET_SYNC] % EW_SYNC_MODES);
 }
 
 unsigned ew_system_ghost_scale_pct(const ew_system *s)

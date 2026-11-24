@@ -6,16 +6,19 @@
  *   3. In standby (the lock screen):
  *      - USB attached: STAY (light sleep drops the built-in USB-Serial/JTAG, so on USB sleeping saves nothing and the maintainer needs the serial port; the minute tick runs anyway: the ui task wakes at the minute).
  *      - The lock screen is not drawn yet (lock_ready = 0): STAY (rule 3a). The system layer still has a tick, a redraw or input to handle (screen_busy): STAY.
- *      - In standby for deep_sleep_min minutes (default 30; SPEC 4.2 "idle for M more minutes"): DEEP_SLEEP (waking is a reboot). Before the next rule: it sleeps when it is time, it does not wait for a reconnect.
- *      - After a wake from light sleep:
+ *      - After a wake from light sleep, woken by the user (touch; wake = EW_WAKE_USER, or an input after the timer wake) or a boot from deep sleep (EW_WAKE_BOOT): stays until the last input is EW_POWER_TOUCH_IDLE_MS (4 s) old
+ *        (the Hub marker does not count: the user is still sliding); a boot from deep sleep stays at least EW_POWER_BOOT_LOCK_MS. A touch that is not a slider drag lets the device sleep again 4 s after it and does not bring up Wi-Fi.
+ *      - Deep sleep happens only when it pays off (ew_power_deep_due): the battery is below EW_POWER_DEEP_BATT_PCT percent, or the lock has lasted EW_POWER_DEEP_IDLE_MS (8 h). Otherwise the device stays in the minute-clock loop
+ *        for as long as it likes. The clock cannot tick in deep sleep, so before it the lock screen must say so: PAUSE_CLOCK once (the time becomes --:--, a partial refresh), and only when that is drawn, DEEP_SLEEP (waking is a reboot).
+ *        If the deep sleep condition goes away while the clock is paused (a charger is plugged in), RESUME_CLOCK once.
+ *      - Then, by the sync mode (the system setting under 省電; EW_SYNC_*):
+ *          LIVE: MODEM_SLEEP (the Wi-Fi link is kept up in modem sleep, the CPU sleeps by itself, the minute tick is the ui task's own timer; no explicit light sleep, no windows).
+ *          15 minutes, hourly: the minute-clock loop of light sleep:
  *          a. a wake of the minute timer that opened no sync window (tier T0): sleep again as soon as the system layer has drawn the minute (screen_busy = 0). Nothing waits for the radio, because it is off.
- *          b. a sync window (sync_window = 1: the wake that comes sync period after the last one; tier T1): stays until the Hub says nothing more is queued (hub_settled) or EW_POWER_SYNC_CAP_MS (old Hubs never say it),
+ *          b. a sync window (sync_window = 1: the wake that comes sync period after the last one, ew_power_sync_due; tier T1): stays until the Hub says nothing more is queued (hub_settled) or EW_POWER_SYNC_CAP_MS (old Hubs never say it),
  *             except while an OTA download runs (rule 1). Then END_SYNC once (the lock screen is redrawn from what the window brought; lock_redrawn = 1 afterwards), and sleep when that is drawn.
- *          c. woken by the user (touch; wake = EW_WAKE_USER, or an input after the timer wake): stays until the last input is EW_POWER_TOUCH_IDLE_MS (4 s) old (the Hub marker does not count: the user is still sliding);
- *             a drag of the slider is long enough, a touch that is not a slider drag lets the device sleep again 4 s after it and does not bring up Wi-Fi (the power loop: Wi-Fi follows the lock).
- *          d. a boot after a deep sleep (EW_WAKE_BOOT): stays at least EW_POWER_BOOT_LOCK_MS, then as c.
- *      - The sleep timer: the next minute boundary (ms_to_minute, when the clock is trusted; every wake then draws the minute; every EW_POWER_SYNC_PERIOD_MS one of them is a sync window), otherwise the sync period.
- *        The last sleep is cut to end exactly at the deep sleep time.
+ *      - The sleep timer: the next minute boundary (ms_to_minute, when the clock is trusted; every wake then draws the minute; the wake that comes sync period after the last window is also a sync window), otherwise the sync period.
+ *        The last sleep is cut to end exactly at the long idle deep sleep time.
  *   4. USB 接著永遠不深睡（規則 3 的第一句；SPEC §4.2「插 USB 時不深睡」）。原廠沒有深睡（待機 30 分鐘直接關機，[CZ] power_policy_priv.h:28-33），偏差見 SOURCE.md 41。
  * 低電量關機（ew_power_low_battery）照原廠 battery_uv_shutdown.cc:21-24,86-104。 */
 #ifndef EW_POWER_POLICY_H
@@ -29,7 +32,8 @@ extern "C" {
 
 #define EW_POWER_STANDBY_MIN_DEFAULT 3u     /* 待機分鐘的預設（系統設定之後可選 1／3／10） */
 #define EW_POWER_STANDBY_MIN_MAX 120u       /* 超過就夾住（輸入來自設定值，不信任） */
-#define EW_POWER_SYNC_PERIOD_MS 600000u     /* T1: a sync window every 10 minutes (PWR-3 makes it a setting). It is a multiple of the minute, so with a trusted clock every tenth tick is also a sync window. */
+#define EW_POWER_SYNC_15MIN_MS 900000u      /* T1: the period of the sync mode "every 15 minutes" (the default). It is a multiple of the minute, so with a trusted clock every fifteenth tick is also a sync window. */
+#define EW_POWER_SYNC_HOURLY_MS 3600000u    /* T1: the period of the sync mode "every hour" (also the longest a light sleep can last, board::light_sleep clamps to one hour) */
 #define EW_POWER_SYNC_SLACK_MS 30000u       /* a minute wake counts as the sync wake when the last window began this much less than the period ago (jitter of the wake) */
 #define EW_POWER_TICK_MARGIN_MS 30u         /* the minute timer ends this long after the boundary: the clock has certainly carried over to the new minute */
 #define EW_POWER_NO_CLOCK 0xFFFFFFFFu       /* ms_to_minute when the clock is not trusted: no minute tick, sleep by the sync period */
@@ -37,9 +41,9 @@ extern "C" {
 #define EW_POWER_TOUCH_IDLE_MS 4000u        /* 使用者叫醒（碰螢幕）之後，最後一次輸入起算閒置這麼久才再睡：一次拖動解鎖用不到這麼久，輕點、短拖、碰一下就放的，4 秒後回去睡（舊版 15 秒） */
 #define EW_POWER_BOOT_LOCK_MS 15000u        /* 深睡醒來的開機（落在鎖定畫面）：至少醒著這麼久（開機、畫待機頁要幾秒，使用者要看得到滑桿） */
 #define EW_POWER_NEVER_SLEPT 0xFFFFFFFFu    /* since_wake_ms 的「從沒睡過」 */
-#define EW_POWER_DEEP_MIN_DEFAULT 30u       /* 待機之後再閒置這麼久 → 深睡（SPEC §4.2 的 M，預設 30） */
-#define EW_POWER_DEEP_MIN_MAX 1440u         /* 超過就夾住（輸入來自設定值，不信任）：一天 */
-#define EW_POWER_DEEP_NEVER 0xFFFFFFFFu     /* deep_sleep_min 的「不深睡」（除錯或之後的設定用；light sleep 照舊） */
+#define EW_POWER_DEEP_BATT_PCT 15u          /* deep sleep pays off below this battery percent (not charging): the minute clock would drain what is left */
+#define EW_POWER_DEEP_IDLE_MS 28800000u     /* ... or when the lock has lasted this long (8 hours: a night on the desk): nobody is reading the clock */
+#define EW_OTA_MIN_BATT_PCT 30u             /* a pushed OTA is accepted only above this battery percent, or on USB (ew_power_ota_allowed) */
 
 /* 低電量關機（照原廠 battery_uv_shutdown.cc，括號是原廠常數名）：電壓在 [VALID_MIN, SHUTDOWN) 且沒有在充電。 */
 #define EW_BATT_SHUTDOWN_MV 3200u           /* kShutdownThresholdMv：低於它就關機 */
@@ -47,6 +51,10 @@ extern "C" {
 #define EW_BATT_CHARGING_MA 5               /* kChargingCurrentMa：電流「大於」它才算在充電 */
 #define EW_BATT_NOTICE_MS 2000u             /* kWarningHoldMs：低電量畫面停多久再進關機流程 */
 #define EW_BATT_CHECK_MS 1000u              /* 原廠每秒檢查一次（esp_timer 的 1 秒評估計時器） */
+
+/* The sync mode: the option index of the system setting `sync` (prov_settings.c, 設定 › 省電; the only place that names the options). */
+enum { EW_SYNC_LIVE = 0, EW_SYNC_15MIN = 1, EW_SYNC_HOURLY = 2, EW_SYNC_MODES = 3 };
+#define EW_SYNC_DEFAULT EW_SYNC_15MIN
 
 typedef struct {
     uint32_t idle_ms;          /* 距離最後一次輸入（觸控、任何一顆鍵）多久 */
@@ -62,15 +70,22 @@ typedef struct {
     int screen_busy;           /* the system layer still has something to draw or handle for a wake (ew_system_busy): the minute tick, the redraw after a sync window, queued input */
     int sync_window;           /* this wake of the minute timer opened a sync window (the radio is on): ew_power_sync_due said so when it woke */
     int lock_redrawn;          /* this sync window's redraw of the lock screen was already asked for (END_SYNC returned once) */
+    int sync_mode;             /* EW_SYNC_* (the system setting; an unknown value counts as the default) */
+    int battery_pct;           /* battery percent; -1 when the gauge cannot be read */
+    int clock_paused;          /* the lock screen shows --:-- instead of the time (the system layer owns it: ew_system_lock_clock_paused) */
     uint32_t ms_to_minute;     /* ms until the next minute boundary plus EW_POWER_TICK_MARGIN_MS (ew_power_ms_to_minute); EW_POWER_NO_CLOCK when the clock is not trusted */
     uint32_t standby_ms;       /* 進待機到現在多久（含睡著的時間）；還沒待機給 0 */
-    uint32_t deep_sleep_min;   /* 待機之後多久深睡（分鐘）；0＝預設 30；EW_POWER_DEEP_NEVER＝不深睡 */
 } ew_power_input;
 
 enum { EW_WAKE_TIMER = 0, EW_WAKE_USER = 1, EW_WAKE_BOOT = 2 };
 
-/* END_SYNC: the sync window is over; ask the system layer to redraw the lock screen (ew_system_lock_redraw), then sleep when it is drawn. Returned once per window (lock_redrawn). */
-typedef enum { EW_POWER_STAY = 0, EW_POWER_ENTER_STANDBY = 1, EW_POWER_LIGHT_SLEEP = 2, EW_POWER_DEEP_SLEEP = 3, EW_POWER_END_SYNC = 4 } ew_power_action;
+/* END_SYNC: the sync window is over; ask the system layer to redraw the lock screen (ew_system_lock_redraw), then sleep when it is drawn. Returned once per window (lock_redrawn).
+ * PAUSE_CLOCK / RESUME_CLOCK: ask the system layer to show --:-- instead of the time (a partial refresh) before a deep sleep, or to take it back when the deep sleep is no longer due; returned once (clock_paused follows at once).
+ * MODEM_SLEEP: the sync mode is LIVE: keep the Wi-Fi link up (modem sleep) and let the CPU sleep by itself; no explicit light sleep. */
+typedef enum {
+    EW_POWER_STAY = 0, EW_POWER_ENTER_STANDBY = 1, EW_POWER_LIGHT_SLEEP = 2, EW_POWER_DEEP_SLEEP = 3, EW_POWER_END_SYNC = 4,
+    EW_POWER_PAUSE_CLOCK = 5, EW_POWER_RESUME_CLOCK = 6, EW_POWER_MODEM_SLEEP = 7
+} ew_power_action;
 
 typedef struct {
     ew_power_action action;
@@ -81,8 +96,15 @@ ew_power_decision ew_power_next(const ew_power_input *in);
 
 /* Milliseconds until the next minute boundary (epoch_ms is the wall clock in UTC; the boundary is the same in every zone with whole-minute offsets) plus EW_POWER_TICK_MARGIN_MS. Never 0. */
 uint32_t ew_power_ms_to_minute(int64_t epoch_ms);
-/* Is the wake that is happening now the sync window: the last window began at least EW_POWER_SYNC_PERIOD_MS - EW_POWER_SYNC_SLACK_MS ago. */
-int ew_power_sync_due(uint32_t since_sync_ms);
+/* The sync period of a mode in milliseconds; 0 for EW_SYNC_LIVE (the link is kept, there are no windows). An unknown mode counts as EW_SYNC_DEFAULT. The one place that knows the numbers: the power loop, the lock screen and the
+ * net.http window all ask here, and nobody keeps a copy. */
+uint32_t ew_power_sync_period_ms(int mode);
+/* Is the wake that is happening now the sync window: the last window began at least the mode's period minus EW_POWER_SYNC_SLACK_MS ago. Never for EW_SYNC_LIVE. */
+int ew_power_sync_due(int mode, uint32_t since_sync_ms);
+/* Does a deep sleep pay off now: not on USB, and the battery is below EW_POWER_DEEP_BATT_PCT percent (an unreadable battery does not count), or the lock has lasted EW_POWER_DEEP_IDLE_MS. */
+int ew_power_deep_due(int battery_pct, int on_usb, uint32_t standby_ms);
+/* May a pushed OTA be accepted now: on USB, or the battery is above EW_OTA_MIN_BATT_PCT percent (an unreadable battery on battery power is refused). */
+int ew_power_ota_allowed(int battery_pct, int on_usb);
 
 /* Which tier the awake time is counted in (the four awake_ms fields of the power record; docs/design/metalio-power.md): T0 the minute tick, T1 sync, T2 the user, T3 maintenance (OTA).
  * An OTA download -> T3; not in standby (the user is using it) -> T2; woken by the user in standby -> T2; woken by the timer in standby -> T1 when it is the sync window, else T0. */

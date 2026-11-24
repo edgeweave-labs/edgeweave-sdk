@@ -106,6 +106,14 @@ static const char *w_name(const ew_system *s, const ew_widget *w)
     return w->name[0] != '\0' ? w->name : w->app;
 }
 
+/* A widget whose snapshot only the system's pass refreshes (app.toml [widget] pass) says how the device is while it is in use (battery, Wi-Fi, the Hub); it is made when the home opens and cannot be
+ * made while the device is locked, so the lock screen does not show it (the lock screen shows the time of the last sync instead, lockscreen.c). */
+static int w_live(const ew_system *s, const ew_widget *w)
+{
+    const ew_app_def *d = ew_app_find(s, w->app);
+    return d != NULL && d->widget_pass != 0;
+}
+
 /* ---- 驗證：場景的每個元素都落在 cw×ch 的格子裡 */
 
 typedef struct {
@@ -788,7 +796,7 @@ static size_t do_list(ew_system *s)
         if (!(e->has || e->declared)) {
             continue;
         }
-        ncbor_w_map(&w, 8);
+        ncbor_w_map(&w, 9);
         ncbor_w_text(&w, "app");
         ncbor_w_text(&w, e->app);
         ncbor_w_text(&w, "name");
@@ -805,6 +813,8 @@ static size_t do_list(ew_system *s)
         ncbor_w_bool(&w, e->has);
         ncbor_w_text(&w, "shown");
         ncbor_w_bool(&w, e->shown);
+        ncbor_w_text(&w, "live");
+        ncbor_w_bool(&w, w_live(s, e));
     }
     ew_unlock(s);
     ncbor_w_text(&w, "has_layout");

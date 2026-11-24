@@ -236,6 +236,9 @@ typedef struct {
     /* sys.firmware.rescue 的第二步（可為 NULL＝這台沒有 factory 救援映像，rescue 會被拒絕）：把開機分區指到 factory，不重開機
      * （重開機由 node_core 在回覆送出之後呼叫 restart）。回 0＝已指到 factory；其他＝沒切成（沒有 factory 分區、本來就在 factory、寫入失敗）。 */
     int (*ota_boot_factory)(void *ctx);
+    /* ota_gate（可為 NULL＝隨時接受）：sys.firmware.begin 收下之前問一次，0＝可以；非 0＝平台現在不要（例如電量太低），理由（一句話）寫進 why（容量 cap）。
+     * node_core 回 `ota_deferred: <why>` 並什麼都不開始；Hub 把它當「晚點再來」而不是失敗。要不要、為什麼不要是平台的事，node_core 不認識電池。 */
+    int (*ota_gate)(void *ctx, char *why, size_t cap);
     /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 會回 no_backlight）：
      * level 已由 node_core 檢查過（spec.min_level 到 100）；backlight_set 回 0 成功並且之後 backlight_get 要回同一個值
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */

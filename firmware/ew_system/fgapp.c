@@ -216,6 +216,9 @@ static void lock_set(ew_system *s, int on)
     changed = s->standby != on;
     s->standby = on;
     s->lock_req = 0;
+    if (changed) {
+        s->lock_clock_paused = 0;                  /* the clock of a new lock, or of the screen that comes back, is never paused */
+    }
     ew_unlock(s);
     if (changed) {
         s->ambient_once = !on;                     /* the updates of the unlock itself are ambient too (ew_fg_standby clears it when the app that comes back has had its first turn) */
@@ -233,6 +236,9 @@ void ew_fg_standby(ew_system *s, int on)
         if (s->standby || ew_app_find(s, EW_LOCK_APP_ID) == NULL) {
             lock_set(s, s->standby);
             return;
+        }
+        if (s->hub) {
+            ew_net_mark_synced(s);                 /* the device was online until now: the lock screen shows this moment as its last sync (before the lock screen is drawn) */
         }
         s->standby_prev_kind = s->fg_kind;
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */

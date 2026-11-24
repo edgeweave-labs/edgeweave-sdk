@@ -237,7 +237,10 @@ int ew_system_poll_touch(ew_system *s, int *kind, int *x, int *y);
  * ew_system_lock_state: EW_LOCK_OFF, EW_LOCK_PENDING (requested, the lock screen is not drawn yet: do not sleep), EW_LOCK_ON (the lock screen is on the screen); *since_ms (may be NULL) = when this lock began
  * (meaningful for PENDING and ON; the now_ms time line of the platform). A boot that lands locked has it too (ew_boot_locked).
  * ew_system_timer_wake: the power loop woke the CPU at a minute boundary (or for a sync window): the ui task runs its step, and the step draws the minute of the lock screen (lockscreen.c; no Lua, no radio).
- * ew_system_lock_redraw: a sync window ended: the lock screen app is started again so its widgets and battery are drawn from the new data (invisible when nothing changed).
+ * ew_system_lock_redraw: a sync window ended: the lock screen app is started again so its widgets and battery are drawn from the new data (invisible when nothing changed). A window that reached the Hub counts as a sync:
+ * the time on the lock screen (last_sync of net.status) moves to now.
+ * ew_system_lock_pause_clock: the lock screen shows --:-- instead of the time (paused = 1; a partial refresh, no app runs) or the time again (0). The power loop asks for it before a deep sleep, when the clock cannot tick.
+ * ew_system_lock_clock_paused: whether it is paused now (the lock ending clears it: the system layer owns the state, the power loop only asks).
  * ew_system_busy: something the wakes asked for is not finished (the tick is not drawn, the redraw is not drawn) or input is queued: the power loop must not sleep yet.
  * ew_system_lock_ticks: the minute ticks of the lock screen since boot (the T0 count of the power record). */
 enum { EW_LOCK_OFF = 0, EW_LOCK_PENDING = 1, EW_LOCK_ON = 2 };
@@ -245,6 +248,8 @@ void ew_system_request_lock(ew_system *s);
 void ew_system_power_click(ew_system *s);
 void ew_system_power_wake(ew_system *s);
 int ew_system_lock_state(ew_system *s, uint32_t *since_ms);
+void ew_system_lock_pause_clock(ew_system *s, int paused);
+int ew_system_lock_clock_paused(ew_system *s);
 void ew_system_timer_wake(ew_system *s);
 void ew_system_lock_redraw(ew_system *s);
 int ew_system_busy(ew_system *s);
@@ -267,7 +272,7 @@ void ew_system_step(ew_system *s);
 int ew_system_wait_ms(ew_system *s);
 
 /* ---- 同步與保持清醒（net.status、sys.app） */
-/* 一個同步窗口結束了（電源迴圈在 T1 結束時呼叫；net.http 的排隊請求送完時系統層自己也呼叫）：記下最後同步時間、向前景 app 發 net.status 的 synced。requests、failed 是這個窗口送了幾個請求、幾個失敗。任何 task 都可以呼叫。 */
+/* 一個同步窗口結束了（net.http 的排隊請求送完時系統層自己呼叫；電源迴圈的 T1 窗口結束走 ew_system_lock_redraw）：記下最後同步時間、向前景 app 發 net.status 的 synced。requests、failed 是這個窗口送了幾個請求、幾個失敗。任何 task 都可以呼叫。 */
 void ew_system_sync_done(ew_system *s, int requests, int failed);
 /* 前景 app 要求保持清醒（sys.app.keep_awake，還沒到期）：電源迴圈餵給 ew_power_input.keep_awake。任何 task 都可以呼叫。 */
 int ew_system_keep_awake(ew_system *s);
@@ -276,11 +281,13 @@ void ew_system_app_removed(ew_system *s, const char *app_id);
 
 /* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
-enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
+enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
 /* 某項系統設定目前選的選項編號（任何 task 都可以呼叫：一個位元組）。 */
 int ew_system_setting(const ew_system *s, int which);
 /* 待機分鐘（1、3、10）：電源政策（power_policy）的 standby_min。 */
 unsigned ew_system_standby_min(const ew_system *s);
+/* 同步頻率（即時／每 15 分鐘／每小時）：EW_SYNC_*（power_policy.h），電源政策（power_policy）的 sync_mode；週期的數字只在政策裡（ew_power_sync_period_ms）。 */
+int ew_system_sync_mode(const ew_system *s);
 /* 殘影債門檻的比例（殘影清除 少／平衡／多＝200／100／50％）：開機與改設定時已經交給 node_core（node_set_ghost_scale），這裡只給測試與顯示用。 */
 unsigned ew_system_ghost_scale_pct(const ew_system *s);
 
@@ -320,6 +327,8 @@ typedef struct {
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
     unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
+    int64_t last_sync;            /* net.status 的 last_sync（最後一次同步的 Unix 秒；0＝沒有） */
+    int lock_clock_paused;        /* 鎖定畫面的時鐘暫停了（顯示 --:--） */
     unsigned lat_inputs;          /* 造成面板刷新的互動次數（log 的 lat 行；延遲的分佈走 ew_system_latency_take） */
     unsigned lat_partial, lat_full;   /* 其中局部與整頁的次數 */
     unsigned lat_full_in_use;     /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */

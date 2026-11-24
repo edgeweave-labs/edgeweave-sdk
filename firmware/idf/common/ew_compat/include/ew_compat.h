@@ -16,3 +16,6 @@ void ew_compat_init();
 void ew_compat_attach(node_platform *plat);
 // OTA 寫入進行中嗎（Molt 的 PushUpdate::active）。電源政策用它：寫 flash 的時候不進待機、不睡。
 bool ew_compat_ota_active();
+// 推來的 OTA 要不要現在收：板子登記一個閘門（0＝收；非 0＝現在不要，理由寫進 why），ew_compat_attach 把它接到 node 的 ota_gate；node_core 回 `ota_deferred: <理由>`，Hub 晚點再推。
+// 規則（電量、USB）是板子的電源政策，不在這裡；沒登記＝隨時收。在 node_init 之前登記。
+void ew_compat_set_ota_gate(int (*gate)(void *ctx, char *why, size_t cap));

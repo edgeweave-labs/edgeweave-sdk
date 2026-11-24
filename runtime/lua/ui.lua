@@ -639,7 +639,7 @@ function U:draw_cell(cell, o)
   return #self.els - before
 end
 
--- 讀出所有放在首頁上、有快照的小工具（含畫面）。回傳 entries（給 pack_cells）。
+-- 讀出所有放在首頁上、有快照的小工具（含畫面）。回傳 entries（給 pack_cells）；entry.live＝快照說的是使用中的裝置狀態（鎖定畫面不顯示）。
 function U.load_widgets(widget)
   local out = {}
   local r = widget:list()
@@ -648,7 +648,7 @@ function U.load_widgets(widget)
     if w.shown and w.has then
       local g = widget:get(w.app)
       if g.ok and g.scene then
-        out[#out + 1] = { app = w.app, name = w.name, size = g.size, h = g.h, at = g.at, remote = g.remote,
+        out[#out + 1] = { app = w.app, name = w.name, size = g.size, h = g.h, at = g.at, remote = g.remote, live = w.live == true,
                           scene = g.scene, nelems = #(g.scene.elements or {}) }
       end
     end

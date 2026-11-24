@@ -238,11 +238,45 @@ void ew_system_lock_redraw(ew_system *s)
 {
     ew_ev e;
 
+    if (s->hub) {
+        ew_net_mark_synced(s);               /* the window reached the Hub: that is the sync the lock screen shows the time of */
+    }
     ++s->wake_req;
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_LOCK_REDRAW;
     e.t = s->p.now_ms(s->p.ctx);
     ew_push_event(s, &e);
+}
+
+/* The clock of the lock screen shows --:-- (paused) or the time. The state is set here, at once, so the power loop's next look already sees it; the drawing is an event of the ui task (ew_lock_clock_redraw). */
+void ew_system_lock_pause_clock(ew_system *s, int paused)
+{
+    ew_ev e;
+    int change;
+
+    ew_lock(s);
+    change = s->standby && (s->lock_clock_paused != 0) != (paused != 0);
+    if (change) {
+        s->lock_clock_paused = paused != 0;
+    }
+    ew_unlock(s);
+    if (!change) {
+        return;
+    }
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_LOCK_CLOCK;
+    e.t = s->p.now_ms(s->p.ctx);
+    ew_push_event(s, &e);
+}
+
+int ew_system_lock_clock_paused(ew_system *s)
+{
+    int on;
+
+    ew_lock(s);
+    on = s->lock_clock_paused;
+    ew_unlock(s);
+    return on;
 }
 
 int ew_system_busy(ew_system *s)
@@ -615,6 +649,11 @@ static void handle_event(ew_system *s, const ew_ev *e)
     case EW_EV_LOCK_REDRAW:
         ew_fg_standby_refresh(s);
         break;
+    case EW_EV_LOCK_CLOCK:
+        if (s->standby) {
+            ew_lock_clock_redraw(s);
+        }
+        break;
     case EW_EV_KEY:
         ew_keyroute_set_soft(&s->kr, ew_softkeys_mask(s));
         n = ew_keyroute_key(&s->kr, e->pkey, e->code, acts, 4);
@@ -876,6 +915,8 @@ void ew_system_info_get(const ew_system *s, ew_system_info *out)
     out->hub = s->hub;
     out->standby = s->standby;
     out->widget_passes = s->passes;
+    out->last_sync = s->last_sync;
+    out->lock_clock_paused = s->lock_clock_paused;
     out->lat_inputs = s->lat.painted;
     out->lat_partial = s->lat.partial;
     out->lat_full = s->lat.full;
