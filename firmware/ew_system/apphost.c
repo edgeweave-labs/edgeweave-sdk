@@ -45,7 +45,7 @@ void ew_free(ew_system *s, void *p)
 
 void ew_logf(ew_system *s, const char *fmt, ...)
 {
-    char line[200];
+    char line[280];   /* the lat line of an interaction is about 200 characters with 10-digit times */
     va_list ap;
 
     if (s->p.log == NULL) {

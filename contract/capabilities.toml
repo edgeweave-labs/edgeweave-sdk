@@ -133,7 +133,11 @@
 #   全部是新名字與選用欄位：舊節點、舊 Hub 照舊（沒帶 app 的請求維持以節點為單位），所以 contract_version 不變。
 #   方向：舊節點照舊，因為 app 不會轉送給它；新韌體送 app 給還沒更新的舊 Hub 會被嚴格檢查拒絕，所以 Hub 先於裝置更新。
 
-contract_version = 0
+# 互動延遲的原因計數（2026-11-25，Metalio「操作不跟手」第一批）：
+#   - woke 的 power（PowerRecord）加選用的 lat_why（list<LatWhyEntry>?）：自上一次成功回報以來，每種互動（LatKind）造成的刷新各屬於哪一類（LatWhy：partial 局部、debt 小更新碰到債太高的格子而整頁、
+#     piggyback 搭大更新清殘影、page 頁面自己需要整頁）的次數；LatEntry 的直方圖照舊。新增列舉 LatWhy 與型別 LatWhyEntry。
+#   - 這是裝置送出的選用欄位：依 docs/capability-contract.md 的演進規則，contract_version 0 → 1，舊 Hub（有這條規則的）因為看到節點宣告的版本較新而容忍它、略過這個欄位。
+contract_version = 1
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
@@ -181,6 +185,9 @@ ScreenWhy   = ["touch", "button", "idle", "off", "boot", "app"]
 # 階段（時間點都是裝置的毫秒）：draw＝輸入 → app 的畫面畫進 framebuffer；queue＝畫完 → 面板開始刷新；epd＝面板刷新開始 → 結束。
 LatKind     = ["tap", "key", "swipe", "unlock"]
 LatPhase    = ["draw", "queue", "epd"]
+# 互動造成的刷新為什麼是這一種（PowerRecord.lat_why）：partial＝局部；整頁的三種：debt＝小更新碰到的格子債太高（使用中多出來的一次閃）、piggyback＝清殘影搭大更新（使用者本來就在看內容換掉）、
+# page＝頁面自己要整頁（app 要求、沒有舊畫面、整頁都換了、不支援局部）。
+LatWhy      = ["partial", "debt", "piggyback", "page"]
 ResetReason = ["power_on", "external", "software", "panic", "int_wdt", "task_wdt", "other_wdt", "deep_sleep", "brownout",
                "sdio", "usb", "jtag", "efuse", "pwr_glitch", "cpu_lockup", "unknown"]
 
@@ -528,12 +535,18 @@ syncs     = "int"          # 自開機起累計的同步次數（T1）
 wakes     = "int?"         # 自開機起累計、從 light sleep 醒來的次數（計時器、電源鍵、觸控）；舊韌體不帶
 wifi_ms   = "int?"         # 自開機起累計、Wi-Fi 無線電開著的毫秒；舊韌體不帶
 lat       = "list<LatEntry>?"   # 互動延遲：自上一次成功回報以來的直方圖（不是累計值，Hub 把各筆合起來）；沒有互動就省略；舊韌體不帶
+lat_why   = "list<LatWhyEntry>?"   # 互動造成的刷新各屬於哪一類（LatWhy）的次數，同樣是自上一次成功回報以來的量；沒有互動就省略；舊韌體不帶（contract_version 1）
 
 [types.LatEntry]
 kind  = "LatKind"
 phase = "LatPhase"
 hist  = "list<int>"        # 每桶的次數，桶界在 [latency] bounds_ms（共 len(bounds_ms)+1 桶）；同一個 kind 的三個 phase 次數一樣
 max   = "int"              # 這段期間最長的一次（毫秒）
+
+[types.LatWhyEntry]
+kind  = "LatKind"
+why   = "LatWhy"
+count = "int"              # 這段期間這一種互動、這一類刷新的次數；次數為 0 的不送
 
 [types.SwipeEvent]
 dir = "text"             # left／right／up／down：手指移動的方向（往左滑＝left）

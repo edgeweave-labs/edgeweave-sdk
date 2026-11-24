@@ -26,6 +26,12 @@ unsigned ew_latency_bucket(uint32_t ms);
 void ew_latency_add(ew_latency *l, int kind, int phase, uint32_t ms);
 /* 一次互動的三個時間點（平台毫秒，uint32 會繞回，所以用差）：in、drawn、epd_start、epd_end；某個階段的差是負的（時間點亂序）就記 0。 */
 void ew_latency_add_interaction(ew_latency *l, int kind, uint32_t t_in, uint32_t t_drawn, uint32_t t_start, uint32_t t_end);
+/* The class (contract LatWhy) of a refresh, for the counters of PowerRecord.lat_why: partial; or, of a full one, why it had to be full. why is NODE_WHY_*. The one place that knows which reasons are "the page needed it" (the user was
+ * waiting for the content to change anyway: asked by the app, no old picture, the whole page changed, no partial refresh on this panel), which one is "it rode along with a big update" (piggyback), and that the rest (debt)
+ * is a flash that happened in the middle of use. */
+int ew_latency_why_class(int partial, int why);
+/* Count one refresh of an interaction kind in a class (WEAVE_LATKIND_*, WEAVE_LATWHY_*; out of range is ignored). */
+void ew_latency_add_why(ew_latency *l, int kind, int why_class);
 /* 把 fresh 併進 sent，清掉 fresh，回傳 sent（要送的那一份）。 */
 void ew_latency_take(ew_latency *l, node_lat_record *out);
 /* 確認 take 的那一份已經送出：清掉 sent。 */

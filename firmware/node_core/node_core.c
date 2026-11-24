@@ -834,6 +834,43 @@ static unsigned lat_entries(const node_lat_record *r)
     return n;
 }
 
+/* PowerRecord.lat_why (list of contract LatWhyEntry): one entry for every kind of interaction and class of refresh that happened. */
+static unsigned lat_why_entries(const node_lat_record *r)
+{
+    unsigned k, y, n = 0u;
+
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (y = 0; y < WEAVE_LATWHY__COUNT; ++y) {
+            n += r->why[k][y] > 0u ? 1u : 0u;
+        }
+    }
+    return n;
+}
+
+static void put_lat_why(ncbor_w *w, const node_lat_record *r, unsigned nentries)
+{
+    static const char *const kinds[] = WEAVE_LATKIND_NAMES;
+    static const char *const whys[] = WEAVE_LATWHY_NAMES;
+    unsigned k, y;
+
+    ncbor_w_text(w, "lat_why");
+    ncbor_w_array(w, nentries);
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (y = 0; y < WEAVE_LATWHY__COUNT; ++y) {
+            if (r->why[k][y] == 0u) {
+                continue;
+            }
+            ncbor_w_map(w, 3);
+            ncbor_w_text(w, "kind");
+            ncbor_w_text(w, kinds[k]);
+            ncbor_w_text(w, "why");
+            ncbor_w_text(w, whys[y]);
+            ncbor_w_text(w, "count");
+            ncbor_w_uint(w, r->why[k][y]);
+        }
+    }
+}
+
 static void put_lat(ncbor_w *w, const node_lat_record *r, unsigned nentries)
 {
     static const char *const kinds[] = WEAVE_LATKIND_NAMES;
@@ -872,7 +909,7 @@ static int publish_woke(node *n, int reason)
     uint32_t boot = 0u;
     node_power_record pw;
     int have_power;
-    unsigned i, nlat = 0u;
+    unsigned i, nlat = 0u, nwhy = 0u;
 
     memset(&pw, 0, sizeof(pw));
     if (n->plat.boot_info != NULL) {
@@ -901,7 +938,8 @@ static int publish_woke(node *n, int reason)
     if (have_power) {
         ncbor_w_text(&w, "power");
         nlat = lat_entries(&pw.lat);
-        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0));
+        nwhy = lat_why_entries(&pw.lat);
+        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -929,6 +967,9 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.wifi_ms);
         if (nlat > 0u) {
             put_lat(&w, &pw.lat, nlat);
+        }
+        if (nwhy > 0u) {
+            put_lat_why(&w, &pw.lat, nwhy);
         }
     }
     if (publish_data(n, "node.sleep", "woke", n->out, w.len) != 0) {

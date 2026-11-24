@@ -181,12 +181,14 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         L.ew_power_ota_allowed.argtypes = [PP, ctypes.c_int, ctypes.c_int]
         L.ew_power_cpu_mhz.restype = ctypes.c_int
         L.ew_power_cpu_mhz.argtypes = [PP, ctypes.c_int, ctypes.c_int]
+        L.ew_power_persist_due.restype = ctypes.c_int
+        L.ew_power_persist_due.argtypes = [PP, ctypes.c_int, ctypes.c_uint32]
         L.ew_power_low_battery.restype = ctypes.c_int
         L.ew_power_low_battery.argtypes = [PP, ctypes.c_uint32, ctypes.c_int, ctypes.c_int]
         cls.P = PowerProfile(standby_min_default=1, standby_min_max=5, sync_period_ms=(ctypes.c_uint32 * 3)(0, 300000, 1200000), sync_slack_ms=1000,
                              tick_margin_ms=7, sync_cap_ms=5000, touch_idle_ms=1000, boot_lock_ms=2000, deep_batt_pct=40, deep_idle_ms=7200000,
                              ota_min_batt_pct=60, batt_shutdown_mv=3500, batt_valid_min_mv=3000, batt_charging_ma=10, batt_notice_ms=111, batt_check_ms=222,
-                             cpu_mhz_full=160, cpu_mhz_idle_default=80)
+                             cpu_mhz_full=160, cpu_mhz_idle_default=80, persist_idle_ms=2500)
 
     def decide(self, **kw):
         base = dict(profile=ctypes.addressof(self.P), idle_ms=0, since_wake_ms=0xFFFFFFFF, standby_min=0, on_usb=0, ota_active=0, keep_awake=0, in_standby=0, wake=0,
@@ -194,6 +196,15 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         base.update(kw)
         d = self.L.ew_power_next(ctypes.byref(self.PowerInput(**base)))
         return d.action, d.timer_ms
+
+    def test_the_picture_is_written_to_flash_when_something_is_pending_and_the_user_paused_as_long_as_this_profile_says(self):
+        p = ctypes.byref(self.P)
+        due = lambda pending, idle: self.L.ew_power_persist_due(p, pending, idle)
+        self.assertEqual([due(1, 2499), due(1, 2500), due(1, 60000)], [0, 1, 1])       # 2500 ms is this profile's number, not a constant of the policy
+        self.assertEqual([due(0, 2500), due(0, 60000)], [0, 0])                       # nothing pending: never
+        zero = PowerProfile.from_buffer_copy(self.P)
+        zero.persist_idle_ms = 0
+        self.assertEqual(self.L.ew_power_persist_due(ctypes.byref(zero), 1, 0), 1)     # a profile that does not wait
 
     STAY, ENTER_STANDBY, LIGHT_SLEEP, DEEP_SLEEP, END_SYNC, PAUSE_CLOCK, RESUME_CLOCK, MODEM_SLEEP = range(8)
     MIN = 60000

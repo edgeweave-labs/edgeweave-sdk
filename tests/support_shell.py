@@ -31,7 +31,8 @@ class PowerProfile(ctypes.Structure):
                 ("touch_idle_ms", ctypes.c_uint32), ("boot_lock_ms", ctypes.c_uint32), ("deep_batt_pct", ctypes.c_uint32),
                 ("deep_idle_ms", ctypes.c_uint32), ("ota_min_batt_pct", ctypes.c_uint32), ("batt_shutdown_mv", ctypes.c_uint32),
                 ("batt_valid_min_mv", ctypes.c_uint32), ("batt_charging_ma", ctypes.c_int), ("batt_notice_ms", ctypes.c_uint32),
-                ("batt_check_ms", ctypes.c_uint32), ("cpu_mhz_full", ctypes.c_int), ("cpu_mhz_idle_default", ctypes.c_int)]
+                ("batt_check_ms", ctypes.c_uint32), ("cpu_mhz_full", ctypes.c_int), ("cpu_mhz_idle_default", ctypes.c_int),
+                ("persist_idle_ms", ctypes.c_uint32)]
 
 
 class Shell(ctypes.Structure):

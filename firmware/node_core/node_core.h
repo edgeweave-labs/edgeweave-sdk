@@ -131,6 +131,7 @@ typedef struct {
 
 typedef struct {
     node_lat_stat stat[WEAVE_LATKIND__COUNT][WEAVE_LATPHASE__COUNT];
+    uint32_t why[WEAVE_LATKIND__COUNT][WEAVE_LATWHY__COUNT];   /* how many refreshes of each kind of interaction were of each class (contract LatWhy: partial, debt, piggyback, page) */
 } node_lat_record;
 
 /* 電源紀錄（node.sleep.woke 的 power 欄位，契約 PowerRecord）：自開機起累計的值，Hub 用同一次開機裡相鄰兩筆相減。
