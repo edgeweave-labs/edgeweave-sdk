@@ -59,6 +59,7 @@ void ew_system_free(ew_system *s)
     ew_free(s, s->outbuf);
     ew_free(s, s->msgbuf);
     ew_free(s, s->lastshow);
+    ew_free(s, s->res.tmp);
     ew_free(s, s->stash);
     ew_widgets_free(s);
     ew_appcat_free(s);
@@ -68,6 +69,7 @@ void ew_system_free(ew_system *s)
 int ew_system_start(ew_system *s)
 {
     const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
+    ew_res_start(s);                       /* 24 小時電源帳：讀回上次存的 */
     ew_install_recover(s);                 /* 上次安裝、退回中斷留下的 .new、.swap：先收拾，掃描才看得到一致的樣子 */
     ew_appcat_scan(s);                     /* 內建的、SD 卡的、內建儲存的 app：同一支解析器、同一張目錄 */
     if (ew_app_find(s, home) == NULL) {
@@ -849,6 +851,7 @@ void ew_system_step(ew_system *s)
     ew_net_run(s);                          /* 同步窗口：排著的網路請求在這裡送 */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
+    ew_res_step(s, now);                    /* 電源取樣（至多每 5 分鐘）與背景量測（有人要資料、而且沒鎖定時，一輪一項） */
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
         (s->sample_req || (uint32_t)(now - s->last_sample) >= EW_SAMPLE_MS)) {
         s->sample_req = 0;
@@ -886,6 +889,7 @@ int ew_system_wait_ms(ew_system *s)
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
+    w = min_wait(w, ew_res_wait_ms(s));
     w = min_wait(w, ew_app_minute_wait_ms(s));
     if (s->nhttpq > 0 || s->inst.state == INST_QUEUED || s->apps_dirty) {
         w = 0;

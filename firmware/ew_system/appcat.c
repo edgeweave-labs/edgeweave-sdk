@@ -654,6 +654,7 @@ void ew_appcat_rescan(ew_system *s)
     if (go_home) {
         ew_fg_go_home(s, NULL);
     }
+    ew_res_dirty(s);                              /* 量好的大小作廢（resources.c）；量到一半的從頭來 */
     ew_logf(s, "apps: %u known after a rescan", nnew);
 }
 

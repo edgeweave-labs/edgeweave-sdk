@@ -18,7 +18,13 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
 
     if (strcmp(method, "get") == 0) {
         const ew_app_def *d = s->fg_def;
-        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u);
+        rt_stats st;
+        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u) + (d != NULL && s->rt != NULL ? 3u : 0u);
+
+        memset(&st, 0, sizeof(st));
+        if (s->rt != NULL) {
+            rt_stats_get(s->rt, &st);
+        }
 
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
         ncbor_w_map(&w, fields + 1u);
@@ -43,6 +49,14 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         if (d != NULL && d->refresh_max_s > 0) {
             ncbor_w_text(&w, "refresh_max_seconds");
             ncbor_w_uint(&w, d->refresh_max_s);
+        }
+        if (d != NULL && s->rt != NULL) {                    /* this app's own Lua memory (the foreground app is the one that asks) */
+            ncbor_w_text(&w, "lua_kb");
+            ncbor_w_uint(&w, (st.mem_used + 1023u) / 1024u);
+            ncbor_w_text(&w, "lua_peak_kb");
+            ncbor_w_uint(&w, (st.mem_peak + 1023u) / 1024u);
+            ncbor_w_text(&w, "lua_limit_kb");
+            ncbor_w_uint(&w, ew_fg_heap_limit(s, d) / 1024u);
         }
         ncbor_w_text(&w, "ok");
         ncbor_w_bool(&w, 1);

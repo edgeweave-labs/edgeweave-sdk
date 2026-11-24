@@ -121,6 +121,12 @@
 #   - 契約條目多選用的 local（只有裝置系統層提供的種類）。
 #   全部是新名字與選用欄位：沒宣告 sys.install 的節點照舊，所以 contract_version 不變。
 
+# 系統資源的唯讀 API（2026-11-25，SYS-RES；給資源管理器用，docs/reference/app-api.md「Resources」）：
+#   - sys.status.get 多選用的 heap_min_kb（開機以來內部 RAM 最低剩餘）、psram_free_kb、reboots_24h（最近 24 小時開機次數，和 sys.settings.info 同一個來源）；新增方法 storage（SD 卡與內建儲存的已用／總量）
+#     與 power（24 小時電量曲線、每小時耗電、睡著比例、醒著時間分 T0–T3、喚醒與刷新次數、Wi-Fi 開著的時間）；新增型別 StorageUse、。
+#   - sys.apps.list 的 AppEntry 多選用的 store、bytes、prev_bytes、data_bytes、lua_peak_kb（每個 app 佔的空間與 Lua 記憶體最高用量）；sys.app.get 多選用的 lua_kb、lua_peak_kb、lua_limit_kb（前景 app 自己的 Lua 記憶體）。
+#   - node.sleep 的 woke.power（PowerRecord）多選用的 wakes（醒來次數）與 wifi_ms（Wi-Fi 開著的毫秒），都是自開機起的累計值；sys.status.power 讀的和 woke 送的是同一份紀錄。
+#   全部是新方法、新型別與選用欄位：舊 app 照跑，所以 contract_version 不變。權限和 sys.status 一樣：只讀、不詢問。舊 Hub 的嚴格驗證會拒絕帶 wakes、wifi_ms 的 woke（和當初加 power、lat 一樣）：先更新 Hub 再更新韌體。
 # 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
 #   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
 #   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位；只走呼叫端→Hub，Hub 不轉送給目標節點（docs/reference/rpc-request.md）。
@@ -519,14 +525,14 @@ awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分
 asleep_ms = "int"          # 自開機起累計、睡著（light sleep）的毫秒
 ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（T0）
 syncs     = "int"          # 自開機起累計的同步次數（T1）
+wakes     = "int?"         # 自開機起累計、從 light sleep 醒來的次數（計時器、電源鍵、觸控）；舊韌體不帶
+wifi_ms   = "int?"         # 自開機起累計、Wi-Fi 無線電開著的毫秒；舊韌體不帶
 lat       = "list<LatEntry>?"   # 互動延遲：自上一次成功回報以來的直方圖（不是累計值，Hub 把各筆合起來）；沒有互動就省略；舊韌體不帶
 
 [types.LatEntry]
 kind  = "LatKind"
 phase = "LatPhase"
 hist  = "list<int>"        # 每桶的次數，桶界在 [latency] bounds_ms（共 len(bounds_ms)+1 桶）；同一個 kind 的三個 phase 次數一樣
-wakes     = "int?"         # 自開機起累計、從 light sleep 醒來的次數（計時器、電源鍵、觸控）；舊韌體不帶
-wifi_ms   = "int?"         # 自開機起累計、Wi-Fi 無線電開著的毫秒；舊韌體不帶
 max   = "int"              # 這段期間最長的一次（毫秒）
 
 [types.SwipeEvent]
@@ -835,9 +841,9 @@ summary = "裝置上的 app 清單與前景切換。list 列出可以開的 app�
 permission = "control"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.apps".methods.list]
-  summary = "可以開的 app，依顯示順序。id 開頭是 ~ 的是系統保留（~remote＝Hub 上的 app 送到這塊螢幕的最後一張畫面）。"
-  args   = {}
-  result = { apps = "list<AppEntry>" }
+  summary = "可以開的 app，依顯示順序。id 開頭是 ~ 的是系統保留（~remote＝Hub 上的 app 送到這塊螢幕的最後一張畫面）。usage＝true 才帶每個 app 的用量欄位（store、bytes、prev_bytes、data_bytes、lua_peak_kb）與 ready：用量是系統層在背景量好的快取，這一次呼叫不掃儲存；ready＝false 表示還在量（過一兩秒再問）。不給 usage 的呼叫和以前一樣。"
+  args   = { usage = "bool?" }
+  result = { apps = "list<AppEntry>", ready = "bool?" }
 
   [capability."sys.apps".methods.launch]
   summary = "把某個 app 換成前景（舊的前景先停掉）。這一輪事件處理完才會換；找不到或需要的能力不夠回 ok=false 與原因。"
@@ -855,6 +861,11 @@ name    = "text"   # 顯示名稱（繁體中文）
 mark    = "text"   # 圖示上的一個字
 tag     = "text"   # 角標：空字串＝內建或內建儲存裡的 app；SD＝SD 卡上的 app；遠端
 current = "bool"   # 目前的前景
+store   = "text?"  # 裝在哪裡：builtin（韌體映像）、sd、internal（內建儲存）；沒有這個欄位＝舊韌體或遠端項目
+bytes   = "int?"   # 程式檔佔的位元組（內建的 app 是映像裡的原始檔大小；SD 與內建儲存是 apps/<id>/ 底下全部檔案）；還沒量到就省略（系統層在背景量，過一下再問）
+prev_bytes = "int?" # 上一版（<id>.prev）佔的位元組；沒有上一版就省略
+data_bytes = "int?" # weave.store 的資料佔的位元組（存在內建儲存）；還沒量到就省略
+lua_peak_kb = "int?" # 開機以來這個 app 的 Lua 記憶體最高用量（KB，含正在前景的這一次）；開機以來沒跑過就省略
 icon    = "bytes?" # 48×48、1 bit 的圖示（288 位元組，每列 6 位元組、最高位元在左、1＝黑，就是 mask 元素的 bits）；沒有＝app 沒有宣告圖示，由畫的人畫預設圖示（圓角方塊加名稱第一個字）
 
 [capability."sys.status"]
@@ -862,9 +873,28 @@ summary = "這台裝置自己的事實（關於本機用）：名稱、版本、
 permission = "read"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.status".methods.get]
-  summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。"
+  summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。heap_min_kb 是開機以來內部 RAM 最低的剩餘、psram_free_kb 是 PSRAM 剩餘（KB），讀不到就省略；reboots_24h 是最近 24 小時開機次數（時鐘還沒校準就省略；和 sys.settings.info 的是同一個數）。"
   args   = {}
-  result = { name = "text", version = "text", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int" }
+  result = { name = "text", version = "text", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int", heap_min_kb = "int?", psram_free_kb = "int?", reboots_24h = "int?" }
+
+  [capability."sys.status".methods.storage]
+  summary = "SD 卡與內建儲存各自的已用與總量。沒有這個儲存或卡不在，present＝false、沒有數字。數字是系統層在背景量好的快取（不在這一次呼叫裡掃卡）：第一次問時 ready＝false、sd／internal 還沒有數字，過一兩秒再問；SD 插拔、安裝或移除 app 之後會重量，其餘最多 10 分鐘更新一次。"
+  args   = {}
+  result = { ready = "bool", sd = "StorageUse", internal = "StorageUse" }
+
+  [capability."sys.status".methods.power]
+  summary = """電源用量，最近 24 小時、每小時一點。資料是裝置自己記的（電源紀錄 woke.power 的每小時差），離線也看得到；重開機或掉電之後前面的小時還在（每小時存一次，沒存的那一小時以內的會掉）。\
+battery：現在的電量百分比（和 get 的同一個值，讀不到＝-1）；vbus：有外部供電。curve：24 個點，每小時最後一次讀到的電量百分比，最舊的在前、最後一個是現在這一小時，沒有資料＝-1；hours：24 小時內有紀錄的小時數。\
+drain_x10：每小時耗電（百分點×10，15＝1.5%／小時），取「相鄰兩小時都沒插電」的電量差平均，不夠就省略；remain_h：預估還能用幾小時（現在電量 ÷ 每小時耗電，無條件捨去），插著電或算不出來就省略；\
+asleep_pct：睡著的時間佔有紀錄時間的百分比。awake_s：醒著的秒數 [T0 鎖定時鐘, T1 同步, T2 使用中, T3 更新與維護]；asleep_s、wakes（從睡眠醒來）、refreshes（面板刷新，局部與整頁都算）、wifi_s（Wi-Fi 開著）都是 24 小時內的合計。"""
+  args   = {}
+  result = { battery = "int", vbus = "bool?", drain_x10 = "int?", remain_h = "int?", asleep_pct = "int?", hours = "int", curve = "list<int>", awake_s = "list<int>", asleep_s = "int", wakes = "int", refreshes = "int", wifi_s = "int" }
+
+[types.StorageUse]
+present  = "bool"
+total_kb = "int?"          # 總量（KB）
+used_kb  = "int?"          # 已用（KB）
+
 
 # ---------------------------------------------------------------- App 自訂軟鍵（裝置本機的系統層）
 
@@ -1102,9 +1132,9 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   type = "AppLife"
 
   [capability."sys.app".methods.get]
-  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）。"
+  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）；lua_kb、lua_peak_kb、lua_limit_kb（這個 app 現在的 Lua 記憶體用量、這一次執行的最高用量與上限，KB）。"
   args   = {}
-  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?" }
+  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?", lua_kb = "int?", lua_peak_kb = "int?", lua_limit_kb = "int?" }
 
   [capability."sys.app".methods.keep_awake]
   summary = "請系統先不要進待機：seconds 秒內（1–600，超過 600 當 600）螢幕與系統保持清醒；seconds＝0 取消。每次呼叫重新計時（不累加），app 離開前景就自動取消；USB 插著本來就不待機。回覆的 seconds 是實際答應的秒數。只拿來做「正在做事」的時候（例如倒數、同步中），不要永遠開著。"
