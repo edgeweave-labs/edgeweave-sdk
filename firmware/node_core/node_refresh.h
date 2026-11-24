@@ -17,6 +17,9 @@
  *   4. 板子不支援局部（ghost_hard＝0）：整頁。
  *   5. refresh="partial"：局部，不看債也不看面積（實驗用）。
  *   6. 改變的外框面積超過 partial_area_pct（預設 50）％的整頁：整頁。
+ *   6a. refresh="ambient" (a screen nobody is operating: the lock screen and the updates that enter and leave it; the system layer adds it, an app does not choose it):
+ *      only the debt counts, nothing rides along. The highest debt among the touched tiles >= ghost_hard: full (why = debt); otherwise: partial.
+ *      This is the one place where the hint becomes a mode; rule 7 below does not apply to it, and no code decides this from an app's name.
  *   7. 大更新（改變的外框 ≥ big_pct％的整頁，預設 40）而且全螢幕最大的債 ≥ ghost_low：整頁（why＝piggyback，板子宣告 clean_fast 就用快速整頁）。
  *      清殘影搭這一次使用者本來就在看的內容更換（切面板、翻頁、開 app、進鎖定畫面）一起做，不另外閃一次。
  *   8. 小更新，但它碰到的格子裡最大的債 ≥ ghost_hard：整頁（why＝debt，同樣可用快速整頁）。這是唯一在小更新上整頁的情況：
@@ -36,8 +39,8 @@ typedef struct {
     int x, y, w, h;                   /* w 或 h 為 0＝空的 */
 } node_rect;
 
-/* show 的 refresh 參數（契約 RefreshMode 同順序：auto、full、partial） */
-enum { NODE_REFRESH_AUTO = 0, NODE_REFRESH_FULL = 1, NODE_REFRESH_PARTIAL = 2 };
+/* show 的 refresh 參數（契約 RefreshMode 同順序：auto、full、partial、ambient） */
+enum { NODE_REFRESH_AUTO = 0, NODE_REFRESH_FULL = 1, NODE_REFRESH_PARTIAL = 2, NODE_REFRESH_AMBIENT = 3 };
 /* 這一輪面板怎麼處理（也是 node_result.present_mode）：NONE＝沒有東西要畫；SKIP＝畫面沒變，沒刷新 */
 enum { NODE_PRESENT_NONE = 0, NODE_PRESENT_SKIP = 1, NODE_PRESENT_FULL = 2, NODE_PRESENT_PARTIAL = 3 };
 /* 為什麼（log 與測試看的；順序不要改，Python 端依數字對名字）：piggyback＝清殘影搭大更新、debt＝小更新碰到的格子債太高 */

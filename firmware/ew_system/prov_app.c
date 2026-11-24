@@ -163,8 +163,11 @@ static int clock_minute(ew_system *s, node_clock *c, int64_t *minute)
 
 static int wants_minute(const ew_system *s)
 {
-    if (s->fg_kind != EW_FG_APP || s->standby || s->pass_active) {
+    if (s->fg_kind != EW_FG_APP || s->pass_active) {
         return 0;
+    }
+    if (s->standby) {
+        return s->lock_ui;                           /* the lock screen: the system draws its clock (lockscreen.c), no app is told */
     }
     return s->chrome_mode != EW_CHROME_FULLSCREEN || ew_apphost_subscribed_data(s, "sys.clock", "minute");
 }
@@ -191,6 +194,10 @@ void ew_app_minute_tick(ew_system *s)
         return;
     }
     s->last_minute = minute;
+    if (s->standby) {
+        ew_lock_tick(s);
+        return;
+    }
     cap = find_kind(s, "sys.clock");
     if (cap != NULL && ew_apphost_subscribed_data(s, "sys.clock", "minute")) {
         uint8_t buf[200];

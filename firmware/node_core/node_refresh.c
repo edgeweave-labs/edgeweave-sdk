@@ -85,6 +85,12 @@ node_refresh_plan node_refresh_decide(const node_refresh_in *in)
     if (100L * area > (long)area_pct * screen) {
         return make_plan(in, NODE_PRESENT_FULL, &whole, NODE_WHY_OVER_HALF, 0);
     }
+    if (in->req == NODE_REFRESH_AMBIENT) {                                  /* nobody is operating the screen: nothing rides along, only a tile whose debt is at the hard limit forces a full refresh */
+        if (in->ghost_touched >= in->ghost_hard) {
+            return make_plan(in, NODE_PRESENT_FULL, &whole, NODE_WHY_DEBT, 1);
+        }
+        return make_plan(in, NODE_PRESENT_PARTIAL, &in->changed, NODE_WHY_PARTIAL, 0);
+    }
     if (100L * area >= (long)big_pct * screen && in->ghost_max >= low) {   /* 大更新：清殘影搭這一次內容更換 */
         return make_plan(in, NODE_PRESENT_FULL, &whole, NODE_WHY_PIGGYBACK, 1);
     }

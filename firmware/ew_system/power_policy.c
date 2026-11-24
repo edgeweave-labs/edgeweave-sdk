@@ -31,51 +31,77 @@ uint32_t ew_power_elapsed_ms(uint32_t now, uint32_t then)
     return (int32_t)d > 0 ? d : 0u;
 }
 
+uint32_t ew_power_ms_to_minute(int64_t epoch_ms)
+{
+    int64_t r = epoch_ms % 60000;
+
+    if (r < 0) {
+        r += 60000;
+    }
+    return (uint32_t)(r == 0 ? 0 : 60000 - r) + EW_POWER_TICK_MARGIN_MS;
+}
+
+int ew_power_sync_due(uint32_t since_sync_ms)
+{
+    return (uint64_t)since_sync_ms + EW_POWER_SYNC_SLACK_MS >= EW_POWER_SYNC_PERIOD_MS;
+}
+
 ew_power_decision ew_power_next(const ew_power_input *in)
 {
     ew_power_decision d = {EW_POWER_STAY, 0u};
-    uint32_t deep;
+    uint32_t deep, timer;
 
     if (in->ota_active || in->keep_awake) {
-        return d;                                        /* 規則 1 */
+        return d;                                        /* rule 1 */
     }
     if (!in->in_standby) {
         if (in->power_click || in->idle_ms >= standby_ms(in->standby_min)) {
-            d.action = EW_POWER_ENTER_STANDBY;           /* 規則 2 */
+            d.action = EW_POWER_ENTER_STANDBY;           /* rule 2 */
         }
         return d;
     }
     if (!in->lock_ready) {
-        return d;                                        /* 規則 3a：鎖定畫面還沒畫好（請求中）：不睡，睡著會把畫面卡在一半 */
+        return d;                                        /* rule 3a: the lock screen is not drawn yet; asleep, it would stay half drawn */
     }
     if (in->on_usb) {
-        return d;                                        /* 規則 3、4：USB 接著不睡、不深睡 */
+        return d;                                        /* rules 3 and 4: on USB neither light sleep nor deep sleep */
+    }
+    if (in->screen_busy) {
+        return d;                                        /* the minute, the redraw after a sync window or input is still being handled: the panel is driven from there */
     }
     deep = deep_ms(in->deep_sleep_min);
     if (deep != 0u && in->standby_ms >= deep) {
-        d.action = EW_POWER_DEEP_SLEEP;                  /* 規則 3：到點就深睡 */
+        d.action = EW_POWER_DEEP_SLEEP;                  /* it is time: no waiting for a reconnect */
         return d;
     }
-    if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* 睡過（或從深睡開機）：還在醒來之後的窗口裡嗎 */
+    if (in->since_wake_ms != EW_POWER_NEVER_SLEPT) {      /* slept before (or booted from deep sleep): is the window after the wake still open */
         if (in->wake != EW_WAKE_TIMER || in->idle_ms < in->since_wake_ms) {
-            /* 使用者叫醒的（碰螢幕、深睡開機；或計時器醒來之後有人碰了）：鎖定畫面等他拖滑桿。最後一次輸入之後閒置 EW_POWER_TOUCH_IDLE_MS 才睡
-             * （輕點、短拖、碰一下就放：不是解鎖，很快回去睡）；深睡醒來的開機另外保證醒著 EW_POWER_BOOT_LOCK_MS（畫面要先畫出來使用者才看得到滑桿）。 */
+            /* woken by the user (a touch, a boot from deep sleep, or an input after the timer wake): the lock screen waits for the slider. Sleep when the last input is EW_POWER_TOUCH_IDLE_MS old
+             * (a tap, a short drag, a touch that lets go is not an unlock); a boot from deep sleep is also kept awake for EW_POWER_BOOT_LOCK_MS (the lock screen must be seen before it can be used). */
             const uint32_t need = in->wake == EW_WAKE_BOOT ? EW_POWER_BOOT_LOCK_MS : EW_POWER_TOUCH_IDLE_MS;
             if (in->idle_ms < EW_POWER_TOUCH_IDLE_MS || in->since_wake_ms < need) {
-                return d;                                /* 使用者還在：不睡，Hub 的標記不算 */
+                return d;                                /* the user is still there: the Hub marker does not count */
             }
-        } else if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !(in->hub_settled && in->since_wake_ms >= EW_POWER_REDRAW_MS)) {
-            return d;                                    /* 同步窗口：等 Hub 說沒有更多了（最多到上限） */
+        } else if (in->sync_window) {
+            if (in->since_wake_ms < EW_POWER_SYNC_CAP_MS && !in->hub_settled) {
+                return d;                                /* sync window: wait for the Hub to say nothing more is queued (at most the cap) */
+            }
+            if (!in->lock_redrawn) {
+                d.action = EW_POWER_END_SYNC;            /* the window is over: draw what it brought, then sleep */
+                return d;
+            }
         }
+        /* else: a minute wake with no sync window: the system layer has drawn the minute (screen_busy was 0), sleep again */
     }
     d.action = EW_POWER_LIGHT_SLEEP;
-    d.timer_s = EW_POWER_SLEEP_TIMER_S;
-    if (deep != 0u) {                                    /* 最後一次睡眠截短到深睡的時間點（進位，至少 1 秒） */
-        const uint32_t left_s = (deep - in->standby_ms + 999u) / 1000u;
-        if (left_s < d.timer_s) {
-            d.timer_s = left_s < 1u ? 1u : left_s;
+    timer = in->ms_to_minute != EW_POWER_NO_CLOCK ? in->ms_to_minute : EW_POWER_SYNC_PERIOD_MS;
+    if (deep != 0u) {                                    /* the last sleep ends exactly at the deep sleep time (at least 1 ms) */
+        const uint32_t left = deep - in->standby_ms;
+        if (left < timer) {
+            timer = left < 1u ? 1u : left;
         }
     }
+    d.timer_ms = timer;
     return d;
 }
 
@@ -90,7 +116,7 @@ int ew_power_low_battery(uint32_t vbat_mv, int current_known, int current_ma)
     return 1;
 }
 
-int ew_power_tier(int in_standby, int wake_user, int ota_active)
+int ew_power_tier(int in_standby, int wake_user, int ota_active, int sync_window)
 {
     if (ota_active) {
         return EW_TIER_T3;
@@ -98,7 +124,7 @@ int ew_power_tier(int in_standby, int wake_user, int ota_active)
     if (!in_standby || wake_user) {
         return EW_TIER_T2;
     }
-    return EW_TIER_T1;
+    return sync_window ? EW_TIER_T1 : EW_TIER_T0;
 }
 
 int ew_power_cpu_mhz(int tier, int idle_mhz)

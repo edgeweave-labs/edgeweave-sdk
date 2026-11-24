@@ -102,10 +102,28 @@ void ew_push_event(ew_system *s, const ew_ev *e)
     }
 }
 
+/* What a locked device accepts. There is one rule and it is here, next to the lock state:
+ *   - the slider (touch): judged by handle_event, because a drag has to be followed from its first point to its last (ew_swipe.c);
+ *   - the power key: it never comes through here; the power loop turns a short press into ew_system_standby(s, 0) and a long press into the shutdown;
+ *   - everything else is dropped before it is queued: the bottom keys, the side key, the volume keys. No event, no redraw, no change of what the app that comes back will see.
+ * The lock is "requested" from the moment the power loop asks for it, so a key pressed while the lock screen is still being drawn is dropped too. */
+static int locked(ew_system *s)
+{
+    int on;
+
+    ew_lock(s);
+    on = s->standby || s->lock_req;
+    ew_unlock(s);
+    return on;
+}
+
 void ew_system_post_key(ew_system *s, int pkey, int code)
 {
     ew_ev e;
 
+    if (locked(s)) {
+        return;
+    }
     memset(&e, 0, sizeof(e));
     e.type = EW_EV_KEY;
     e.pkey = (int8_t)pkey;
@@ -181,14 +199,39 @@ int ew_system_lock_state(ew_system *s, uint32_t *since_ms)
     return st;
 }
 
+/* The power loop woke the CPU for a clock tick or a sync window ended: the ui task runs its step (the minute tick of the lock screen is part of it). No event: the step finds the work itself. */
 void ew_system_timer_wake(ew_system *s)
+{
+    ++s->wake_req;
+    if (s->p.wake != NULL) {
+        s->p.wake(s->p.ctx);
+    }
+}
+
+void ew_system_lock_redraw(ew_system *s)
 {
     ew_ev e;
 
+    ++s->wake_req;
     memset(&e, 0, sizeof(e));
-    e.type = EW_EV_TIMER;
+    e.type = EW_EV_LOCK_REDRAW;
     e.t = s->p.now_ms(s->p.ctx);
     ew_push_event(s, &e);
+}
+
+int ew_system_busy(ew_system *s)
+{
+    int queued;
+
+    ew_lock(s);
+    queued = s->in_head != s->in_tail;
+    ew_unlock(s);
+    return queued || s->wake_req != s->wake_done;
+}
+
+unsigned ew_system_lock_ticks(const ew_system *s)
+{
+    return s->lock_ticks;
 }
 
 void ew_system_keymap_get(ew_system *s, ew_keymap *out)
@@ -516,32 +559,10 @@ static void handle_event(ew_system *s, const ew_ev *e)
     case EW_EV_STANDBY:
         ew_fg_standby(s, e->code);
         break;
-    case EW_EV_TIMER:
+    case EW_EV_LOCK_REDRAW:
         ew_fg_standby_refresh(s);
         break;
     case EW_EV_KEY:
-        if (e->pkey >= 0 && e->pkey < EW_PKEY_COUNT) {
-            uint8_t *sw = &s->swallow_key[e->pkey];
-            if (s->standby) {                /* 待機中按任何一顆鍵：回到原來那一頁，這一下按鍵不送給 app */
-                if (e->pkey == EW_PKEY_LEFT && e->code == EW_KEY_CLICK) {
-                    ++s->home_taken;          /* 左鍵點一下在投遞時就記了一次 HOME：這一次用來離開待機 */
-                }
-                ew_fg_standby(s, 0);
-                *sw = (e->code == EW_KEY_CLICK) ? 0 : 1;
-                break;
-            }
-            if (*sw != 0) {                   /* 離開待機的那一下按鍵：吃掉直到這顆鍵的 click */
-                if (e->code == EW_KEY_DOWN && *sw == 2) {
-                    *sw = 0;                  /* 已經放開、沒有 click（長按）：這是新的一下 */
-                } else {
-                    *sw = (e->code == EW_KEY_UP) ? 2 : (e->code == EW_KEY_CLICK ? 0 : *sw);
-                    if (e->pkey == EW_PKEY_LEFT && e->code == EW_KEY_CLICK) {
-                        ++s->home_taken;
-                    }
-                    break;
-                }
-            }
-        }
         if (e->pkey == EW_PKEY_VOL_DOWN && !s->rescue_done) {      /* 救援組合鍵：開機後 5 秒內按下音量－，要連續按住 5 秒 */
             if (e->code == EW_KEY_DOWN && (uint32_t)(e->t - s->boot_ms) <= EW_RESCUE_WINDOW_MS) {
                 s->vold_t = e->t != 0 ? e->t : 1u;
@@ -736,6 +757,7 @@ void ew_system_launch(ew_system *s, const char *id)
 void ew_system_step(ew_system *s)
 {
     uint32_t now = s->p.now_ms(s->p.ctx);
+    const uint32_t woken = s->wake_req;      /* the wakes this step answers (one that comes in during the step is for the next) */
     ew_ev e;
     int guard;
 
@@ -761,6 +783,7 @@ void ew_system_step(ew_system *s)
             handle_event(s, &e);
         }
     }
+    s->wake_done = woken;
 }
 
 static int min_wait(int a, int b)

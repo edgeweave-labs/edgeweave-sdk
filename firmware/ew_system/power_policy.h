@@ -3,16 +3,19 @@
  * 規則（SPEC-METALIO §4.2、計畫 T4）：
  *   1. OTA 進行中、或前景 app 要求保持清醒：一律 STAY（不進待機、不睡）。
  *   2. 還沒待機：閒置滿 standby_min 分鐘（預設 3），或電源鍵短按 → ENTER_STANDBY（畫面保留最後一頁，T8 起顯示待機頁）。
- *   3. 已在待機：USB 接著 → STAY（light sleep 會讓內建 USB-Serial/JTAG 斷線，插著 USB 省電沒有意義，主控者也要序列埠）；
- *      待機滿 deep_sleep_min 分鐘（預設 30；SPEC §4.2「再閒置 M 分鐘」）→ DEEP_SLEEP（醒來＝重開機）。先於下一條：到點就睡，不再等重連的保護時間；
- *      剛從 light sleep 醒來：計時器醒來（同步窗口，docs/design/metalio-power.md 的 T1）→ 沒有固定的「保護時間」，改成「Hub 說沒有更多了就睡」：
- *      收到 Hub 的 node.sleep.settled 標記（hub_settled）而且已經醒著 EW_POWER_REDRAW_MS（讓待機頁重畫時鐘）→ LIGHT_SLEEP；
- *      舊 Hub 從不送標記，所以醒著超過 EW_POWER_SYNC_CAP_MS 一律睡（OTA 下載中例外：規則 1）。
- *      使用者叫醒的（碰螢幕；wake＝EW_WAKE_USER，或計時器醒來之後有過輸入）→ 醒來已滿而且最後一次輸入之後閒置也滿 EW_POWER_TOUCH_IDLE_MS（4 秒）才睡（標記不算數：使用者還在滑）；
- *      拖滑桿的接觸夠長，不需要更多時間，沒解鎖的碰觸 4 秒後回去睡，而且不為它開 Wi-Fi（電源迴圈：Wi-Fi 跟著鎖定狀態，解鎖才開）。
- *      深睡醒來的開機（EW_WAKE_BOOT）：至少醒著 EW_POWER_BOOT_LOCK_MS，之後同上。
- *      鎖定畫面還沒畫好（lock_ready＝0）：不睡（規則 3a）。
- *      計時器每 10 分鐘醒一次，最後一次被截短成剛好到深睡的時間點（睡醒就是 30 分鐘整，不會多睡到下一個 10 分鐘）。
+ *   3. In standby (the lock screen):
+ *      - USB attached: STAY (light sleep drops the built-in USB-Serial/JTAG, so on USB sleeping saves nothing and the maintainer needs the serial port; the minute tick runs anyway: the ui task wakes at the minute).
+ *      - The lock screen is not drawn yet (lock_ready = 0): STAY (rule 3a). The system layer still has a tick, a redraw or input to handle (screen_busy): STAY.
+ *      - In standby for deep_sleep_min minutes (default 30; SPEC 4.2 "idle for M more minutes"): DEEP_SLEEP (waking is a reboot). Before the next rule: it sleeps when it is time, it does not wait for a reconnect.
+ *      - After a wake from light sleep:
+ *          a. a wake of the minute timer that opened no sync window (tier T0): sleep again as soon as the system layer has drawn the minute (screen_busy = 0). Nothing waits for the radio, because it is off.
+ *          b. a sync window (sync_window = 1: the wake that comes sync period after the last one; tier T1): stays until the Hub says nothing more is queued (hub_settled) or EW_POWER_SYNC_CAP_MS (old Hubs never say it),
+ *             except while an OTA download runs (rule 1). Then END_SYNC once (the lock screen is redrawn from what the window brought; lock_redrawn = 1 afterwards), and sleep when that is drawn.
+ *          c. woken by the user (touch; wake = EW_WAKE_USER, or an input after the timer wake): stays until the last input is EW_POWER_TOUCH_IDLE_MS (4 s) old (the Hub marker does not count: the user is still sliding);
+ *             a drag of the slider is long enough, a touch that is not a slider drag lets the device sleep again 4 s after it and does not bring up Wi-Fi (the power loop: Wi-Fi follows the lock).
+ *          d. a boot after a deep sleep (EW_WAKE_BOOT): stays at least EW_POWER_BOOT_LOCK_MS, then as c.
+ *      - The sleep timer: the next minute boundary (ms_to_minute, when the clock is trusted; every wake then draws the minute; every EW_POWER_SYNC_PERIOD_MS one of them is a sync window), otherwise the sync period.
+ *        The last sleep is cut to end exactly at the deep sleep time.
  *   4. USB 接著永遠不深睡（規則 3 的第一句；SPEC §4.2「插 USB 時不深睡」）。原廠沒有深睡（待機 30 分鐘直接關機，[CZ] power_policy_priv.h:28-33），偏差見 SOURCE.md 41。
  * 低電量關機（ew_power_low_battery）照原廠 battery_uv_shutdown.cc:21-24,86-104。 */
 #ifndef EW_POWER_POLICY_H
@@ -26,9 +29,11 @@ extern "C" {
 
 #define EW_POWER_STANDBY_MIN_DEFAULT 3u     /* 待機分鐘的預設（系統設定之後可選 1／3／10） */
 #define EW_POWER_STANDBY_MIN_MAX 120u       /* 超過就夾住（輸入來自設定值，不信任） */
-#define EW_POWER_SLEEP_TIMER_S 600u         /* light sleep 的計時器：每 10 分鐘醒一次（待機頁時鐘每 10 分鐘更新一次） */
+#define EW_POWER_SYNC_PERIOD_MS 600000u     /* T1: a sync window every 10 minutes (PWR-3 makes it a setting). It is a multiple of the minute, so with a trusted clock every tenth tick is also a sync window. */
+#define EW_POWER_SYNC_SLACK_MS 30000u       /* a minute wake counts as the sync wake when the last window began this much less than the period ago (jitter of the wake) */
+#define EW_POWER_TICK_MARGIN_MS 30u         /* the minute timer ends this long after the boundary: the clock has certainly carried over to the new minute */
+#define EW_POWER_NO_CLOCK 0xFFFFFFFFu       /* ms_to_minute when the clock is not trusted: no minute tick, sleep by the sync period */
 #define EW_POWER_SYNC_CAP_MS 20000u         /* 同步窗口（計時器醒來）的硬上限：Wi-Fi 重連（約 3–5 秒）＋連 Hub、宣告、收完排隊的東西；Hub 沒送 settled（舊 Hub、連不上）就用它收尾 */
-#define EW_POWER_REDRAW_MS 4000u            /* 計時器醒來後至少醒著這麼久才能因為 settled 睡：待機頁要在這段時間重畫時鐘（排版＋電子紙刷新；睡前板子層會等面板鎖，刷新不會被切斷） */
 #define EW_POWER_TOUCH_IDLE_MS 4000u        /* 使用者叫醒（碰螢幕）之後，最後一次輸入起算閒置這麼久才再睡：一次拖動解鎖用不到這麼久，輕點、短拖、碰一下就放的，4 秒後回去睡（舊版 15 秒） */
 #define EW_POWER_BOOT_LOCK_MS 15000u        /* 深睡醒來的開機（落在鎖定畫面）：至少醒著這麼久（開機、畫待機頁要幾秒，使用者要看得到滑桿） */
 #define EW_POWER_NEVER_SLEPT 0xFFFFFFFFu    /* since_wake_ms 的「從沒睡過」 */
@@ -55,28 +60,38 @@ typedef struct {
     int lock_ready;            /* 鎖定畫面（待機頁）已經在畫面上；請求了還沒畫好＝0（只在 in_standby 時有意義） */
     int hub_settled;           /* 這次醒來之後，Hub 已經送了 node.sleep.settled（沒有更多東西要送）；舊 Hub 永遠是 0 */
     int power_click;           /* 這一輪收到電源鍵短按（只在還沒待機時有意義；待機中的短按由呼叫端當成「叫醒」處理） */
+    int screen_busy;           /* the system layer still has something to draw or handle for a wake (ew_system_busy): the minute tick, the redraw after a sync window, queued input */
+    int sync_window;           /* this wake of the minute timer opened a sync window (the radio is on): ew_power_sync_due said so when it woke */
+    int lock_redrawn;          /* this sync window's redraw of the lock screen was already asked for (END_SYNC returned once) */
+    uint32_t ms_to_minute;     /* ms until the next minute boundary plus EW_POWER_TICK_MARGIN_MS (ew_power_ms_to_minute); EW_POWER_NO_CLOCK when the clock is not trusted */
     uint32_t standby_ms;       /* 進待機到現在多久（含睡著的時間）；還沒待機給 0 */
     uint32_t deep_sleep_min;   /* 待機之後多久深睡（分鐘）；0＝預設 30；EW_POWER_DEEP_NEVER＝不深睡 */
 } ew_power_input;
 
 enum { EW_WAKE_TIMER = 0, EW_WAKE_USER = 1, EW_WAKE_BOOT = 2 };
 
-typedef enum { EW_POWER_STAY = 0, EW_POWER_ENTER_STANDBY = 1, EW_POWER_LIGHT_SLEEP = 2, EW_POWER_DEEP_SLEEP = 3 } ew_power_action;
+/* END_SYNC: the sync window is over; ask the system layer to redraw the lock screen (ew_system_lock_redraw), then sleep when it is drawn. Returned once per window (lock_redrawn). */
+typedef enum { EW_POWER_STAY = 0, EW_POWER_ENTER_STANDBY = 1, EW_POWER_LIGHT_SLEEP = 2, EW_POWER_DEEP_SLEEP = 3, EW_POWER_END_SYNC = 4 } ew_power_action;
 
 typedef struct {
     ew_power_action action;
-    uint32_t timer_s;          /* LIGHT_SLEEP 時的喚醒計時器（秒），其他為 0 */
+    uint32_t timer_ms;         /* the wake timer of LIGHT_SLEEP in milliseconds, 0 for the other actions */
 } ew_power_decision;
 
 ew_power_decision ew_power_next(const ew_power_input *in);
 
-/* 醒著的時間算在哪一層（電源紀錄的 awake_ms 四個欄位；docs/design/metalio-power.md）：T0 時鐘每分鐘（第 2 階段才有）、T1 同步、T2 使用者、T3 維護（OTA）。
- * OTA 下載中 → T3；不在待機（使用者在用）→ T2；待機中使用者叫醒的 → T2；待機中計時器叫醒的 → T1。 */
+/* Milliseconds until the next minute boundary (epoch_ms is the wall clock in UTC; the boundary is the same in every zone with whole-minute offsets) plus EW_POWER_TICK_MARGIN_MS. Never 0. */
+uint32_t ew_power_ms_to_minute(int64_t epoch_ms);
+/* Is the wake that is happening now the sync window: the last window began at least EW_POWER_SYNC_PERIOD_MS - EW_POWER_SYNC_SLACK_MS ago. */
+int ew_power_sync_due(uint32_t since_sync_ms);
+
+/* Which tier the awake time is counted in (the four awake_ms fields of the power record; docs/design/metalio-power.md): T0 the minute tick, T1 sync, T2 the user, T3 maintenance (OTA).
+ * An OTA download -> T3; not in standby (the user is using it) -> T2; woken by the user in standby -> T2; woken by the timer in standby -> T1 when it is the sync window, else T0. */
 #define EW_TIER_T0 0
 #define EW_TIER_T1 1
 #define EW_TIER_T2 2
 #define EW_TIER_T3 3
-int ew_power_tier(int in_standby, int wake_user, int ota_active);
+int ew_power_tier(int in_standby, int wake_user, int ota_active, int sync_window);
 
 /* 各層的 CPU 頻率（MHz），和原廠 power_policy.cc ApplyLocked 同一套：滿頻（Full／NetActive／StandbyUi）＝原廠 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ＝240；
  * 只有「關 Wi-Fi 的空閒」（原廠 AppIdle）用設定值 idle_mhz（80／160／240，其他值當預設 240，原廠 NormalizeIdleMhz；原廠預設 240）。
