@@ -4,11 +4,14 @@
 
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define SLOTS 5u
 #define SECTOR 0x1000u
 #define MAGIC 0x45574642u /* "EWFB" */
-#define CHUNK 256u        /* 驗 CRC 時分塊讀：槽可以大到 192KB，不能整個讀進 RAM */
+#define CHUNK 256u        /* the CRC is checked in chunks: a slot can be as big as 192 KB, it does not go through RAM in one piece */
 
 typedef struct {
     uint32_t magic;
@@ -16,6 +19,15 @@ typedef struct {
     uint32_t len;
     uint32_t crc;
 } slot_head;
+
+/* What is known about the partition after the first scan; every put keeps it up to date, so a put never has to read the partition. */
+static struct {
+    int known;              /* 0: the next call scans */
+    int newest;             /* slot of the newest valid picture, -1 = none */
+    slot_head head;         /* its header */
+    uint32_t next_free;     /* the slot the next put writes */
+} K;
+static fbstore_put_info LAST;
 
 static const esp_partition_t *part(void)
 {
@@ -26,10 +38,19 @@ static const esp_partition_t *part(void)
     return p;
 }
 
-/* 一個槽的大小：分區 ÷ 5，捨去到磁區（4KB）的倍數 */
+/* Size of a slot: the partition / 5, rounded down to a sector (4 KB) */
 static uint32_t slot_bytes(const esp_partition_t *p) { return (p->size / SLOTS) & ~(SECTOR - 1u); }
 
-/* 槽 i 的資料 CRC 對不對（分塊讀，不佔大塊 RAM） */
+unsigned fbstore_sectors_for(size_t len)
+{
+    return (unsigned)((len + sizeof(slot_head) + SECTOR - 1u) / SECTOR);
+}
+
+void fbstore_rescan(void) { K.known = 0; }
+
+void fbstore_last_put(fbstore_put_info *out) { *out = LAST; }
+
+/* Is the data CRC of slot i right (read in chunks, no big RAM block) */
 static int crc_ok(const esp_partition_t *p, uint32_t i, const slot_head *h)
 {
     uint8_t tmp[CHUNK];
@@ -47,15 +68,15 @@ static int crc_ok(const esp_partition_t *p, uint32_t i, const slot_head *h)
     return crc == h->crc;
 }
 
-/* 找序號最大而且資料完整的槽；回傳槽號或 -1，並回傳它的序號與標頭。next_free＝下一個要寫的槽。 */
-static int newest(const esp_partition_t *p, uint32_t *seq_out, slot_head *head_out, uint32_t *next_free)
+/* Find the valid slot with the highest sequence and fill K. */
+static void scan(const esp_partition_t *p)
 {
     slot_head heads[SLOTS];
     uint32_t cand = 0, i;
-    int best = -1;
-    uint32_t best_seq = 0;
 
-    *next_free = 0;
+    K.newest = -1;
+    K.next_free = 0;
+    memset(&K.head, 0, sizeof(K.head));
     for (i = 0; i < SLOTS; ++i) {
         slot_head *h = &heads[i];
 
@@ -64,7 +85,7 @@ static int newest(const esp_partition_t *p, uint32_t *seq_out, slot_head *head_o
             cand |= 1u << i;
         }
     }
-    while (cand != 0u) {   /* 由新到舊試：最新的那個資料壞了（寫到一半斷電）就退回前一個 */
+    while (cand != 0u) {   /* from the newest to the oldest: when the newest has bad data (power lost in the middle of a write) fall back to the one before */
         int pick = -1;
 
         for (i = 0; i < SLOTS; ++i) {
@@ -73,56 +94,93 @@ static int newest(const esp_partition_t *p, uint32_t *seq_out, slot_head *head_o
             }
         }
         if (crc_ok(p, (uint32_t)pick, &heads[pick])) {
-            best = pick;
-            best_seq = heads[pick].seq;
-            *head_out = heads[pick];
+            K.newest = pick;
+            K.head = heads[pick];
             break;
         }
         cand &= ~(1u << (uint32_t)pick);
     }
-    *seq_out = best_seq;
-    *next_free = best < 0 ? 0u : ((uint32_t)best + 1u) % SLOTS;
-    return best;
+    K.next_free = K.newest < 0 ? 0u : ((uint32_t)K.newest + 1u) % SLOTS;
+    K.known = 1;
 }
 
 int fbstore_get(void *buf, size_t cap)
 {
     const esp_partition_t *p = part();
-    slot_head h;
-    uint32_t seq, nx;
-    int slot;
+    int attempt;
 
     if (p == NULL) {
         return -1;
     }
-    slot = newest(p, &seq, &h, &nx);
-    if (slot < 0 || h.len > cap) {
-        return -1;
+    for (attempt = 0; attempt < 2; ++attempt) {
+        if (!K.known) {
+            scan(p);
+        }
+        if (K.newest < 0 || K.head.len > cap) {
+            return -1;
+        }
+        if (esp_partition_read(p, (uint32_t)K.newest * slot_bytes(p) + sizeof(slot_head), buf, K.head.len) != ESP_OK) {
+            return -1;
+        }
+        if (esp_rom_crc32_le(0, (const uint8_t *)buf, K.head.len) == K.head.crc) {
+            return (int)K.head.len;
+        }
+        K.known = 0;   /* what the scan trusted does not match any more (a bit rotted since): scan again, which falls back to the previous slot */
     }
-    if (esp_partition_read(p, (uint32_t)slot * slot_bytes(p) + sizeof(h), buf, h.len) != ESP_OK) {
-        return -1;
-    }
-    return (int)h.len;
+    return -1;
 }
 
 int fbstore_put(const void *buf, size_t len)
 {
     const esp_partition_t *p = part();
-    slot_head h, old;
-    uint32_t seq, slot;
+    const uint8_t *src = (const uint8_t *)buf;
+    slot_head h;
+    uint32_t base, sector, sectors, done = 0;
+    uint64_t t0;
 
     if (p == NULL || len > slot_bytes(p) - sizeof(h)) {
         return -1;
     }
-    (void)newest(p, &seq, &old, &slot);
-    h.magic = 0xffffffffu;               /* 標頭最後才寫：寫到一半斷電，這個槽不會被當成有效 */
-    h.seq = seq + 1u;
+    if (!K.known) {
+        scan(p);
+    }
+    h.magic = 0xffffffffu;               /* the header is written last: when the power fails in the middle, this slot is never taken for a valid one */
+    h.seq = K.head.seq + 1u;
     h.len = (uint32_t)len;
-    h.crc = esp_rom_crc32_le(0, (const uint8_t *)buf, len);
-    if (esp_partition_erase_range(p, slot * slot_bytes(p), slot_bytes(p)) != ESP_OK ||
-        esp_partition_write(p, slot * slot_bytes(p) + sizeof(h), buf, len) != ESP_OK) {
+    h.crc = esp_rom_crc32_le(0, src, len);
+    base = K.next_free * slot_bytes(p);
+    sectors = fbstore_sectors_for(len);
+    memset(&LAST, 0, sizeof(LAST));
+    for (sector = 0; sector < sectors; ++sector) {
+        /* sector 0 starts with the header, the data follows it; every later sector is data only */
+        const uint32_t room = sector == 0u ? SECTOR - (uint32_t)sizeof(h) : SECTOR;
+        const uint32_t n = len - done < room ? (uint32_t)(len - done) : room;
+        const uint32_t at = base + sector * SECTOR + (sector == 0u ? (uint32_t)sizeof(h) : 0u);
+
+        t0 = (uint64_t)esp_timer_get_time();
+        if (esp_partition_erase_range(p, base + sector * SECTOR, SECTOR) != ESP_OK) {
+            return -1;
+        }
+        LAST.erase_us += (uint32_t)((uint64_t)esp_timer_get_time() - t0);
+        if (n != 0u) {
+            t0 = (uint64_t)esp_timer_get_time();
+            if (esp_partition_write(p, at, src + done, n) != ESP_OK) {
+                return -1;
+            }
+            LAST.write_us += (uint32_t)((uint64_t)esp_timer_get_time() - t0);
+        }
+        done += n;
+        vTaskDelay(1);                   /* one sector at a time: the flash cache is stalled for one sector erase, not for the whole slot */
+    }
+    t0 = (uint64_t)esp_timer_get_time();
+    h.magic = MAGIC;
+    if (esp_partition_write(p, base, &h, sizeof(h)) != ESP_OK) {
         return -1;
     }
-    h.magic = MAGIC;
-    return esp_partition_write(p, slot * slot_bytes(p), &h, sizeof(h)) == ESP_OK ? 0 : -1;
+    LAST.write_us += (uint32_t)((uint64_t)esp_timer_get_time() - t0);
+    LAST.sectors = sectors;
+    K.newest = (int)K.next_free;         /* the new picture is the newest; a failed put above leaves this untouched: the previous picture is still the newest one */
+    K.head = h;
+    K.next_free = (K.next_free + 1u) % SLOTS;
+    return 0;
 }
