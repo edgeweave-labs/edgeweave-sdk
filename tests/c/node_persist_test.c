@@ -8,6 +8,7 @@
  *   boot_at_present         a reboot from the store as it was when the panel started its LAST refresh (the power failed in the refresh)
  *   show <hex>              node_local_call display.scene.show with these CBOR args
  *   flush                   node_persist_flush
+ *   full_draw x y w h       what a sleeping screen's hold does: black rectangle into the framebuffer, then present_full (a whole-page refresh at once)
  *   restore                 a local call that changes nothing (a snapshot of the screen): the first call after a boot restores the picture from the store
  *   pending                 node_persist_pending
  *   cycle                   node_run_cycle (the hub is unreachable: the round fails and the node sleeps)
@@ -23,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "node_core.h"
+#include "node_core.c"             /* the whole core in this translation unit: the driver reaches present_full, which is static */
 
 #include BOARD_HEADER
 
@@ -233,6 +234,19 @@ int main(void)
             int rc = node_persist_flush(&N);
 
             jbegin("flush"); printf(",\"rc\":%d,\"pending\":%d,\"lock_depth\":%d", rc, node_persist_pending(&N), lock_depth); jend();
+        } else if (strncmp(line, "full_draw ", 10) == 0) {
+            int x, y, w, h, i, j;
+
+            if (sscanf(line + 10, "%d %d %d %d", &x, &y, &w, &h) == 4) {
+                size_t olen = 0u;
+
+                (void)node_local_call(&N, "screen", "snapshot", NULL, 0u, out, sizeof(out), &olen);   /* the first call restores the picture */
+                for (j = y; j < y + h; ++j) {
+                    for (i = x; i < x + w; ++i) { N.fb[j * EDGEWEAVE_BOARD.scene.width + i] = 1u; }
+                }
+                present_full(&N);
+            }
+            jbegin("full_draw"); jend();
         } else if (strcmp(line, "restore") == 0) {
             size_t olen = 0u;
             int rc = node_local_call(&N, "screen", "snapshot", NULL, 0u, out, sizeof(out), &olen);

@@ -2572,7 +2572,8 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     n->result.ghost_max = ghost_max_now(n);
 }
 
-/* 整頁交給面板（螢幕亮著、連線開著時 app 的畫面立刻上屏：發光螢幕，沒有局部刷新的事）。 */
+/* A whole-page refresh at once (the screen is on and the connection is open: the picture of the app goes to the panel without waiting for the end of the round). It is a refresh like any other, so it
+ * does what present_cycle does around it: the debt of the page is paid, the marker is written before the panel moves, and the baseline becomes what the panel shows. */
 static void present_full(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -2584,7 +2585,10 @@ static void present_full(node *n)
     p.fast = 0;
     p.area_pct = 100u;
     p.ghost_max = 0u;
+    ghost_account(n, &p, NULL, &p.rect);
+    persist_mark(n);
     present_with(n, &p, 0);
+    persist_commit(n);
 }
 
 /* node_refresh_decide 的板子相關輸入：兩個呼叫端共用，欄位一個都不能漏（沒設的欄位是垃圾）。changed 要先填好：這一次碰到的格子的債用它查。 */

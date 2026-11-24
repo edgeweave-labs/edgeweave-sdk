@@ -268,6 +268,96 @@ class AfterAReboot(Base):
         self.assertEqual([p["partial"] for p in kinds(s, "present")], [0])
 
 
+class AWholePageRefreshAtOnceIsABaselineToo(Base):
+    """present_full is what the hold of a sleeping screen does: the picture goes to the panel without waiting for the end of the round. The baseline is "what the panel shows",
+    so it moves with every refresh, whichever code path made it."""
+
+    def test_a_partial_refresh_after_it_is_compared_with_the_new_picture(self):
+        n = self.node
+        n.ask("full_draw 5 5 40 30", "full_draw")                 # the panel now shows a black block (a full refresh); the store has never seen it
+        ev = n.show(rect(5, 5, 40, 34))                            # the same block, 4 rows taller
+        pr = kinds(ev, "present")
+        self.assertEqual([p["partial"] for p in pr], [1])
+        self.assertLessEqual(pr[0]["rect"][3], 8, "only the new rows are driven; against the old (blank) baseline it would be the whole block")
+
+    def test_it_pays_the_ghost_debt_of_the_page_and_marks_the_store_as_behind(self):
+        n = self.node
+        n.show(rect(5, 5, 40, 30))
+        n.show(rect(10, 10, 40, 30))                               # partial: some debt
+        self.assertGreater(n.ask("ghost", "ghost")[-1]["max"], 0)
+        n.flush()
+        ev = n.ask("full_draw 0 0 10 10", "full_draw")
+        self.assertEqual(n.ask("ghost", "ghost")[-1]["max"], 0, "a whole-page refresh washes the page")
+        self.assertEqual(len(puts(ev, "fbmark")), 1)
+        self.assertEqual(n.store()["mark"], 1)
+        self.assertTrue(n.store()["pending"])
+        self.assertEqual(n.flush()["rc"], 0)
+        c = n.ask("compare", "compare")[-1]
+        self.assertEqual((c["base_equals_store"], c["ledger_equals_store"]), (1, 1))
+
+
+class ADeepSleepIsAReboot(Base):
+    """A deep sleep loses the PSRAM, the baseline with it. The first round after the wake restores it from the store before anything is shown (fb_restore), so a board that wakes up,
+    refreshes once and sleeps again (E1002, epd154g) keeps its partial refreshes and its ledger, and writes the picture once per wake, as before."""
+
+    def test_wake_restores_the_baseline_from_flash_and_the_refresh_is_the_same_as_without_the_sleep(self):
+        n = self.node
+        n.show(rect(5, 5, 40, 30))
+        steady = kinds(n.show(rect(5, 5, 40, 34)), "present")[0]      # what an awake device does with the next small change
+        n.ask("cycle", "cycle")                                        # the round ends: deep sleep (the store is flushed first)
+        n.boot()                                                       # the wake: a new node, the RAM is gone
+        gets = n.store()["gets_fb"]
+        self.assertEqual(gets, 0)
+        ev = n.show(rect(5, 5, 40, 38))
+        woke = kinds(ev, "present")[0]
+        self.assertGreaterEqual(n.store()["gets_fb"], 1, "the baseline was read back from flash")
+        self.assertEqual((woke["partial"], woke["rect"][3] <= 8), (steady["partial"], True), "same mode as before the sleep, only the new rows")
+
+    def test_a_wake_that_refreshes_once_writes_the_picture_once(self):
+        n = self.node
+        n.show(rect(5, 5, 40, 30))
+        n.ask("cycle", "cycle")
+        s = n.store()
+        self.assertEqual((s["presents"], s["puts_fb"]), (1, 1))
+        n.boot()                                                       # (a third failed round in a row would draw the offline marker: two rounds are enough)
+        n.show(rect(5, 5, 40, 34))
+        n.ask("cycle", "cycle")
+        s = n.store()
+        self.assertEqual((s["presents"], s["puts_fb"]), (1, 1), "one refresh, one write per wake (as before); the ledger is stored with it")
+        n.boot()
+        n.ask("restore", "restore")
+        self.assertGreater(n.ask("ghost", "ghost")[-1]["max"], 0, "the ledger came back with the picture")
+
+
+class PowerLossBetweenTheRefreshAndTheFlush(Base):
+    def test_a_power_loss_or_panic_after_the_show_returned_is_found_at_the_next_boot(self):
+        n = self.node
+        n.show(rect(5, 5, 40, 30))
+        n.flush()                                                     # the store is the panel
+        n.show(rect(20, 20, 40, 30))                                  # the refresh finished, the flush has not run: a panic, a pulled battery ...
+        self.assertTrue(n.store()["pending"])
+        self.assertEqual(n.store()["mark"], 1)                        # the marker was on flash before the panel moved
+        n.boot()                                                      # ... the next boot
+        restore = n.ask("restore", "restore")
+        s = n.store()
+        self.assertEqual((s["panel_unsure"], s["stale"]), (1, 1), "the stored picture is not trusted")
+        self.assertEqual(n.ask("ghost", "ghost")[-1]["max"], 0xFFFF, "the debt is high")
+        ev = n.show(rect(21, 21, 40, 30))
+        self.assertEqual([p["partial"] for p in kinds(ev, "present")], [0], "the next refresh is a full one")
+        self.assertTrue(any("behind the panel" in e["line"] for e in kinds(restore, "log")))
+        self.assertEqual(n.ask("ghost", "ghost")[-1]["max"], 0)
+
+    def test_after_that_full_refresh_and_a_flush_the_next_boot_trusts_the_store_again(self):
+        n = self.node
+        n.show(rect(5, 5, 40, 30))
+        n.boot()                                                      # power loss: marker set, never flushed
+        n.show(rect(5, 5, 40, 34))                                    # full refresh
+        n.flush()
+        n.boot()
+        n.show(rect(5, 5, 40, 38))
+        self.assertEqual([p["partial"] for p in kinds(n.show(rect(5, 5, 40, 40)), "present")], [1])
+
+
 class TheTimingOfAPresentIsLogged(Base):
     def test_one_log_line_splits_the_cycle_into_diff_ghost_mark_and_pack(self):
         n = self.node

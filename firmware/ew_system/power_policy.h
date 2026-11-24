@@ -104,9 +104,16 @@ typedef struct {
 
 ew_power_decision ew_power_next(const ew_power_input *in);
 
-/* Is it time to write the picture of the panel to flash? pending = node_persist_pending(); idle_ms = time since the last input. Due when something is pending and the user has paused for p->persist_idle_ms.
- * Before a sleep, an OTA or software reboot and a shutdown the caller flushes without asking this (the RAM is about to be lost). A profile with persist_idle_ms = 0 flushes as soon as anything is pending. */
-int ew_power_persist_due(const ew_power_profile *p, int pending, uint32_t idle_ms);
+/* Is it time to write the picture of the panel to flash (node_persist_flush)? pending = node_persist_pending(); when = which moment asks; idle_ms = time since the last input; locked = the device is in standby (the lock screen).
+ * The write erases flash sectors, so it is rationed:
+ *   EW_PERSIST_IDLE:        the user has paused for p->persist_idle_ms, and the device is not locked. A locked device is not "idle" in this sense: the lock screen is redrawn every minute, and writing
+ *                           the picture for each of those would wear the flash for a picture nobody will miss (a power loss is covered by the marker: the next boot refreshes in full). What piled up while
+ *                           locked is written at the next idle moment after the user came back, or before a deep sleep.
+ *   EW_PERSIST_LIGHT_SLEEP: the device is about to light sleep: not when it is locked (the minute tick: see above); an unlocked light sleep does not happen today, but if it does the picture goes first.
+ *   EW_PERSIST_RAM_LOST:    the RAM is about to be lost (deep sleep, shutdown): always.
+ * OTA and rescue reboots flush inside node_run_cycle. A profile with persist_idle_ms = 0 flushes as soon as anything is pending (when not locked). */
+enum { EW_PERSIST_IDLE = 0, EW_PERSIST_LIGHT_SLEEP = 1, EW_PERSIST_RAM_LOST = 2 };
+int ew_power_persist_due(const ew_power_profile *p, int pending, int when, uint32_t idle_ms, int locked);
 
 /* Milliseconds until the next minute boundary (epoch_ms is the wall clock in UTC; the boundary is the same in every zone with whole-minute offsets) plus p->tick_margin_ms. Never 0. */
 uint32_t ew_power_ms_to_minute(const ew_power_profile *p, int64_t epoch_ms);

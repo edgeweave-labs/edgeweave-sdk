@@ -182,7 +182,7 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         L.ew_power_cpu_mhz.restype = ctypes.c_int
         L.ew_power_cpu_mhz.argtypes = [PP, ctypes.c_int, ctypes.c_int]
         L.ew_power_persist_due.restype = ctypes.c_int
-        L.ew_power_persist_due.argtypes = [PP, ctypes.c_int, ctypes.c_uint32]
+        L.ew_power_persist_due.argtypes = [PP, ctypes.c_int, ctypes.c_int, ctypes.c_uint32, ctypes.c_int]
         L.ew_power_low_battery.restype = ctypes.c_int
         L.ew_power_low_battery.argtypes = [PP, ctypes.c_uint32, ctypes.c_int, ctypes.c_int]
         cls.P = PowerProfile(standby_min_default=1, standby_min_max=5, sync_period_ms=(ctypes.c_uint32 * 3)(0, 300000, 1200000), sync_slack_ms=1000,
@@ -197,14 +197,33 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         d = self.L.ew_power_next(ctypes.byref(self.PowerInput(**base)))
         return d.action, d.timer_ms
 
-    def test_the_picture_is_written_to_flash_when_something_is_pending_and_the_user_paused_as_long_as_this_profile_says(self):
-        p = ctypes.byref(self.P)
-        due = lambda pending, idle: self.L.ew_power_persist_due(p, pending, idle)
-        self.assertEqual([due(1, 2499), due(1, 2500), due(1, 60000)], [0, 1, 1])       # 2500 ms is this profile's number, not a constant of the policy
-        self.assertEqual([due(0, 2500), due(0, 60000)], [0, 0])                       # nothing pending: never
+    IDLE, LIGHT, LOST = 0, 1, 2           # EW_PERSIST_*
+
+    def due(self, pending, when, idle, locked, profile=None):
+        return self.L.ew_power_persist_due(ctypes.byref(profile or self.P), pending, when, idle, locked)
+
+    def test_the_picture_is_written_when_the_user_paused_as_long_as_this_profile_says(self):
+        d = lambda idle: self.due(1, self.IDLE, idle, 0)
+        self.assertEqual([d(2499), d(2500), d(60000)], [0, 1, 1])                        # 2500 ms is this profile's number, not a constant of the policy
         zero = PowerProfile.from_buffer_copy(self.P)
         zero.persist_idle_ms = 0
-        self.assertEqual(self.L.ew_power_persist_due(ctypes.byref(zero), 1, 0), 1)     # a profile that does not wait
+        self.assertEqual(self.due(1, self.IDLE, 0, 0, zero), 1)                           # a profile that does not wait
+
+    def test_nothing_pending_means_nothing_to_write_at_any_moment(self):
+        for when in (self.IDLE, self.LIGHT, self.LOST):
+            for locked in (0, 1):
+                self.assertEqual(self.due(0, when, 10 ** 6, locked), 0, (when, locked))
+
+    def test_a_locked_device_does_not_write_on_the_minute_tick_nor_when_it_is_idle(self):
+        """The lock screen is redrawn every minute: 1440 flash writes a day for a picture nobody misses. The marker covers a power loss."""
+        self.assertEqual(self.due(1, self.LIGHT, 0, 1), 0)                                # the light sleep of a minute tick
+        self.assertEqual(self.due(1, self.IDLE, 10 ** 6, 1), 0)                           # however long the lock has been idle
+        self.assertEqual(self.due(1, self.IDLE, 10 ** 6, 0), 1)                           # unlocked and paused: written (what piled up while locked goes now)
+        self.assertEqual(self.due(1, self.LIGHT, 0, 0), 1)                                # an unlocked light sleep writes first
+
+    def test_before_the_ram_is_lost_the_picture_is_always_written_locked_or_not(self):
+        for locked in (0, 1):
+            self.assertEqual(self.due(1, self.LOST, 0, locked), 1)
 
     STAY, ENTER_STANDBY, LIGHT_SLEEP, DEEP_SLEEP, END_SYNC, PAUSE_CLOCK, RESUME_CLOCK, MODEM_SLEEP = range(8)
     MIN = 60000
