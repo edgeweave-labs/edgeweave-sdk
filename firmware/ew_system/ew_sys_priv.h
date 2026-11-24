@@ -10,6 +10,7 @@
 #include "ew_swipe.h"
 #include "ew_shell.h"
 #include "ew_system.h"
+#include "powerlog.h"
 #include "node_cbor.h"
 #include "node_sha256.h"
 #include "ew_scene.h"
@@ -240,6 +241,31 @@ typedef struct {
     unsigned full_in_use;                /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */
 } ew_lat;
 
+/* 系統資源的快取與紀錄（resources.c）：沒有任何一份是別處的第二份——電源紀錄的差在 powerlog.c，app 的目錄在 appcat.c，這裡只存「量出來的大小」與「開機以來的 Lua 記憶體最高用量」。 */
+typedef struct {
+    char id[EW_APP_ID_MAX];
+    uint8_t src;                         /* 量的時候這個 app 在哪個儲存（EW_SRC_*）：換了儲存就要重量 */
+    uint8_t sized;                       /* bytes、prev_bytes、data_bytes 量好了 */
+    uint32_t bytes, prev_bytes, data_bytes;
+    uint32_t peak_kb;                    /* 開機以來 Lua 記憶體最高用量（KB，進位）；0＝沒跑過 */
+} ew_res_app;
+
+typedef struct {
+    ew_plog plog;                        /* 24 小時的電源帳（powerlog.c） */
+    int64_t bucket;                      /* 上一次取樣是 epoch 的第幾個 5 分鐘 */
+    ew_res_app app[EW_MAX_APPS];
+    unsigned napps;
+    struct {
+        uint8_t known, present;
+        uint32_t total_kb, used_kb;
+    } store[EW_STORE_COUNT];
+    uint8_t scanning;                    /* 背景量測進行中（ui task 空檔一次量一項） */
+    uint8_t dirty;                       /* app 或儲存變了：下一次有人要資料就重量 */
+    unsigned phase, idx;                 /* 量到哪：phase 0 儲存、1 app */
+    uint32_t scanned_at;                 /* 上一次量完的時間（now_ms，0＝沒量過） */
+    uint8_t *tmp;                        /* 量 weave.store 大小用的暫存（EW_STORE_MAX，PSRAM；量完釋放） */
+} ew_res;
+
 struct ew_system {
     ew_sysplat p;
     node *node;
@@ -392,6 +418,8 @@ struct ew_system {
     volatile uint32_t vold_t;            /* when volume down went down inside the boot window (0 = not held); written by the input task, read by the ui task (rescue.c) */
     int rescue_done;
 
+    ew_res res;                          /* 系統資源（resources.c） */
+
     /* 觀察 */
     unsigned launches, failures, limit_hits, full_refreshes, rescues;
 };
@@ -510,6 +538,26 @@ void ew_appcat_free(ew_system *s);
 int ew_appcat_check(ew_system *s, const uint8_t *blob, size_t len, const char *id, char *why, size_t wc);   /* 清單讀得懂、id 對：0＝可以；不行 why 填原因 */
 int ew_app_file_path(const ew_app_def *d, const char *rel, char *out, size_t cap);   /* 外部 app 的檔案在儲存裡的路徑；不合法回 -1 */
 void ew_widgets_declare(ew_system *s);                                            /* 宣告了 [widget] 的 app 先佔一格（開機與每次重掃） */
+
+/* resources.c：給 App 唯讀的系統資源（sys.status 的 storage、power，sys.apps.list 的用量欄位，sys.app.get 的 Lua 記憶體）。量測在 ui task 的空檔一次一項做，快取起來；呼叫只讀快取。 */
+typedef struct {
+    int sized;                           /* bytes、data_bytes 量好了 */
+    uint32_t bytes, prev_bytes, data_bytes;
+    int has_prev;
+    uint32_t peak_kb;                    /* 0＝沒跑過 */
+} ew_res_usage;
+void ew_res_start(ew_system *s);                                    /* 開機：讀回 24 小時電源帳 */
+void ew_res_step(ew_system *s, uint32_t now);                       /* 每一輪：電源取樣（至多每 5 分鐘）、背景量測一項 */
+int ew_res_wait_ms(const ew_system *s);                             /* 背景量測還沒完（而且沒鎖定）就回 0，否則 -1 */
+void ew_res_dirty(ew_system *s);                                    /* app 或儲存的內容變了 */
+void ew_res_want(ew_system *s);                                     /* 有 app 在要資料：快取過期或髒了就開始重量 */
+int ew_res_ready(const ew_system *s);                               /* 沒有在量、而且量過一次 */
+void ew_res_app_stopped(ew_system *s, const ew_app_def *def, size_t peak_bytes);   /* 前景 app 停了：記它的 Lua 記憶體最高用量 */
+void ew_res_usage_get(ew_system *s, const ew_app_def *def, ew_res_usage *u);
+size_t ew_res_storage(ew_system *s);                                /* sys.status.storage 的結果寫進 outbuf */
+size_t ew_res_power(ew_system *s, int battery);                     /* sys.status.power 的結果寫進 outbuf */
+unsigned ew_settings_reboots_24h(ew_system *s, int *known);         /* prov_settings.c：最近 24 小時開機次數（sys.settings.info 與 sys.status.get 共用）；known＝0 是時鐘還沒校準 */
+uint32_t ew_fg_heap_limit(const ew_system *s, const ew_app_def *def);   /* fgapp.c：這個 app 的 Lua heap 上限 */
 
 /* install.c */
 int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);   /* sys.install 的方法（net task）；-1＝沒有這個方法 */

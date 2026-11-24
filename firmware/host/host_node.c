@@ -446,6 +446,8 @@ static int h_power_record(void *ctx, node_power_record *out)
     out->asleep_ms = 1200000u;
     out->ticks = 0u;
     out->syncs = 2u;
+    out->wakes = 7u;
+    out->wifi_ms = 64000u;
     if (h->power_record >= 2) {              /* 輕點：5 次，畫完很快、等刷新 40 至 130 毫秒；按鍵：1 次，畫完花了 3 秒多 */
         node_lat_stat *t = out->lat.stat[WEAVE_LATKIND_TAP];
         node_lat_stat *k = out->lat.stat[WEAVE_LATKIND_KEY];

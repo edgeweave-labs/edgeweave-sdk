@@ -91,6 +91,8 @@ typedef struct {
     unsigned boots;               /* 第幾次開機；不知道＝0 */
     const char *reset;            /* 這次開機的原因（ResetReason 名字）；不知道＝NULL */
     int heap_free_kb;             /* 內部 RAM 剩餘；不知道＝-1 */
+    int heap_min_kb;              /* 開機以來內部 RAM 最低的剩餘；不知道＝-1 */
+    int psram_free_kb;            /* PSRAM 剩餘；沒有 PSRAM 或不知道＝-1 */
 } ew_status;
 
 /* 現在用哪條網路出去（net.status 的 link）：優先順序 Wi-Fi → 4G → 借網路；都沒有＝NONE */
@@ -137,6 +139,7 @@ typedef struct {
     int (*write)(void *ctx, const char *path, size_t offset, const void *data, size_t len);        /* offset 0＝建立（有就清空）；其他＝接在檔尾（offset 要等於現在的大小）；0＝成功 */
     int (*rename)(void *ctx, const char *from, const char *to);             /* 目標不存在時才保證成功；0＝成功 */
     int (*remove)(void *ctx, const char *path);                             /* 一個檔案或一個空資料夾；0＝成功 */
+    int (*space)(void *ctx, uint32_t *total_kb, uint32_t *used_kb);         /* 這個儲存的總量與已用（KB）；0＝成功。可為 NULL（不知道）。由系統層在背景量，不在 app 的呼叫裡呼叫 */
 } ew_fs;
 
 typedef struct {
@@ -171,6 +174,9 @@ typedef struct {
     int (*haptic)(void *ctx, int ms);
     /* ---- 儲存（下標是 EW_STORE_*）：NULL＝這個儲存不存在（沒有 SD 插槽的板子）。app 從這裡載入、安裝到這裡。 */
     const ew_fs *fs[EW_STORE_COUNT];
+    /* ---- 電源紀錄（和 node_platform.power_record 同一份：woke.power 送的就是它）：填 mv、pct、vbus、awake_ms、asleep_ms、ticks、syncs、wakes、wifi_ms（自開機起的累計值），回 0；
+     * 不要碰 lat（互動延遲歸 ew_latency.c，取走有副作用，這裡只讀）。NULL＝這台沒有電源紀錄：sys.status.power 沒有 24 小時資料，只有現在的電量。系統層每 5 分鐘讀一次（powerlog.c）。 */
+    int (*power)(void *ctx, node_power_record *out);
 } ew_sysplat;
 
 

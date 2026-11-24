@@ -82,6 +82,14 @@ static void *rt_alloc(void *ctx, void *ptr, size_t n)
     return s->p.alloc(s->p.ctx, ptr, n);
 }
 
+/* 這個 app 的 Lua heap 上限：app.toml 的 heap_kb，沒有就用平台的預設，不超過系統的最大值（啟動與 sys.app.get 共用這一個算法） */
+uint32_t ew_fg_heap_limit(const ew_system *s, const ew_app_def *def)
+{
+    uint32_t heap = def->heap_limit != 0 ? def->heap_limit : (s->p.heap_limit != 0 ? (uint32_t)s->p.heap_limit : EW_SYS_DEFAULT_HEAP_LIMIT);
+
+    return heap > EW_SYS_MAX_HEAP_LIMIT ? EW_SYS_MAX_HEAP_LIMIT : heap;
+}
+
 /* ---- 停掉前景 */
 
 void ew_fg_stop(ew_system *s)
@@ -97,6 +105,7 @@ void ew_fg_stop(ew_system *s)
         rt_stats st;
         rt_stats_get(old, &st);
         s->limit_hits += st.limit_hits;
+        ew_res_app_stopped(s, s->fg_def, st.mem_peak);
         rt_free(old);
     }
     ew_apphost_reset_app(s);
@@ -309,10 +318,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     s->fg_def = def;
     ew_store_load(s, def);
     ew_app_minute_arm(s);
-    heap = def->heap_limit != 0 ? def->heap_limit : (s->p.heap_limit != 0 ? s->p.heap_limit : EW_SYS_DEFAULT_HEAP_LIMIT);
-    if (heap > EW_SYS_MAX_HEAP_LIMIT) {
-        heap = EW_SYS_MAX_HEAP_LIMIT;
-    }
+    heap = ew_fg_heap_limit(s, def);
     pl.ctx = s;
     pl.now = rt_now;
     pl.send = ew_apphost_send;

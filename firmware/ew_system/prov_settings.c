@@ -1031,26 +1031,36 @@ static size_t sys_clear_afterimage(ew_system *s)
     return ok_result(s);
 }
 
-static size_t sys_info(ew_system *s)
+/* 最近 24 小時開機幾次（開機次數環的唯一讀法：sys.settings.info 與 sys.status.get 都呼叫它）；known＝0：時鐘還沒校準、算不出來。 */
+unsigned ew_settings_reboots_24h(ew_system *s, int *known)
 {
     int64_t ring[BOOT_RING], epoch;
     unsigned n, i, c = 0;
-    ncbor_w w;
-    int64_t reboots = -1;
 
-    if (clock_epoch(s, &epoch) == 0) {
-        n = read_boots(s, ring);
-        for (i = 0; i < n; ++i) {
-            if (ring[i] >= epoch - DAY_S) {
-                ++c;
-            }
-        }
-        reboots = (int64_t)c;
+    *known = 0;
+    if (clock_epoch(s, &epoch) != 0) {
+        return 0;
     }
+    n = read_boots(s, ring);
+    for (i = 0; i < n; ++i) {
+        if (ring[i] >= epoch - DAY_S) {
+            ++c;
+        }
+    }
+    *known = 1;
+    return c;
+}
+
+static size_t sys_info(ew_system *s)
+{
+    ncbor_w w;
+    int known;
+    const unsigned c = ew_settings_reboots_24h(s, &known);
+
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     ncbor_w_map(&w, 1);
     ncbor_w_text(&w, "reboots_24h");
-    ncbor_w_int(&w, reboots);
+    ncbor_w_int(&w, known ? (int64_t)c : -1);
     return w.overflow ? 0 : w.len;
 }
 

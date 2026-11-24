@@ -148,6 +148,7 @@ void ew_store_flush(ew_system *s)
     if (s->p.kv_put(s->p.ctx, key, s->store, s->store_len) != 0) {
         ew_logf(s, "app %s: could not save its store", s->fg_def->id);
     }
+    s->res.dirty = 1;                                /* 它佔的空間變了（resources.c 下一次有人要資料時重量；不打斷量到一半的） */
 }
 
 void ew_store_drop(ew_system *s, const char *app_id)

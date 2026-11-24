@@ -4,9 +4,31 @@
 
 #include "ew_sys_priv.h"
 
-static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current, const uint8_t *icon, size_t icon_len)
+/* usage（有給＝呼叫端要用量，sys.apps.list 的 usage 參數）：store 一定有；bytes、data_bytes 量好了才有、prev_bytes 有上一版才有、lua_peak_kb 開機以來跑過才有（量測在 resources.c，這裡只讀快取）。 */
+static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current, const uint8_t *icon, size_t icon_len,
+                      const ew_app_def *usage_def, const ew_res_usage *u)
 {
-    ncbor_w_map(w, icon != NULL ? 6 : 5);
+    const unsigned extra = usage_def == NULL ? 0u : 1u + (u->sized ? 2u : 0u) + (u->sized && u->has_prev ? 1u : 0u) + (u->peak_kb > 0 ? 1u : 0u);
+
+    ncbor_w_map(w, (icon != NULL ? 6u : 5u) + extra);
+    if (usage_def != NULL) {
+        ncbor_w_text(w, "store");
+        ncbor_w_text(w, usage_def->src == EW_SRC_BUILTIN ? "builtin" : (usage_def->src == EW_SRC_SD ? "sd" : "internal"));
+        if (u->sized) {
+            ncbor_w_text(w, "bytes");
+            ncbor_w_uint(w, u->bytes);
+            ncbor_w_text(w, "data_bytes");
+            ncbor_w_uint(w, u->data_bytes);
+            if (u->has_prev) {
+                ncbor_w_text(w, "prev_bytes");
+                ncbor_w_uint(w, u->prev_bytes);
+            }
+        }
+        if (u->peak_kb > 0) {
+            ncbor_w_text(w, "lua_peak_kb");
+            ncbor_w_uint(w, u->peak_kb);
+        }
+    }
     ncbor_w_text(w, "id");
     ncbor_w_text(w, id);
     ncbor_w_text(w, "name");
@@ -36,13 +58,38 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
         ncbor_w w;
         unsigned i, count = 0;
         const int has_stash = s->stash_len > 0;
+        int usage = 0;
+        if (n > 0) {                        /* 選用的參數 usage（bool）：要不要每個 app 的用量；沒給或不認得的欄位照舊 */
+            ncbor_r r;
+            uint64_t pairs, k;
+            ncbor_r_init(&r, args, n);
+            if (ncbor_r_map(&r, &pairs) == 0) {
+                for (k = 0; k < pairs; ++k) {
+                    const char *key;
+                    size_t kl;
+                    if (ew_r_str(&r, &key, &kl) != 0) {
+                        break;
+                    }
+                    if (kl == 5 && memcmp(key, "usage", 5) == 0) {
+                        if (ncbor_r_bool(&r, &usage) != 0) {
+                            return ew_result_error(s, "bad_args: usage must be a boolean");
+                        }
+                    } else if (ncbor_r_skip(&r) != 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (usage) {
+            ew_res_want(s);                 /* 快取過期就在背景重量；這一次回現有的 */
+        }
         for (i = 0; i < ew_app_count(s); ++i) {
             if (!ew_app_at(s, i)->hidden) {
                 ++count;
             }
         }
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-        ncbor_w_map(&w, 1);
+        ncbor_w_map(&w, usage ? 2 : 1);
         ncbor_w_text(&w, "apps");
         ncbor_w_array(&w, count + (has_stash ? 1u : 0u));
         for (i = 0; i < ew_app_count(s); ++i) {
@@ -50,10 +97,20 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             if (d->hidden) {
                 continue;
             }
-            put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len);
+            if (usage) {
+                ew_res_usage u;
+                ew_res_usage_get(s, d, &u);
+                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, &u);
+            } else {
+                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, NULL, NULL);
+            }
         }
         if (has_stash) {                    /* Hub 上的 app 借這塊螢幕送來的最後一張畫面 */
-            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0);
+            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0, NULL, NULL);
+        }
+        if (usage) {                        /* 用量是不是都量好了（false＝過一下再問） */
+            ncbor_w_text(&w, "ready");
+            ncbor_w_bool(&w, ew_res_ready(s));
         }
         return finish(s, &w);
     }
@@ -121,22 +178,36 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     ew_status st;
     ncbor_w w;
     uint32_t up_s;
+    unsigned extra = 0;
+    int reboots_24h = -1;
 
     (void)args;
     (void)n;
-    if (strcmp(method, "get") != 0) {
+    const int is_get = strcmp(method, "get") == 0;
+    if (!is_get && strcmp(method, "storage") != 0 && strcmp(method, "power") != 0) {
         return ew_result_not_supported(s, "sys.status", method);
     }
     memset(&st, 0, sizeof(st));
     st.battery = -1;
     st.heap_free_kb = -1;
+    st.heap_min_kb = -1;
+    st.psram_free_kb = -1;
     if (s->p.status != NULL) {
         s->p.status(s->p.ctx, &st);
     }
     ew_chrome_note_battery(s, st.battery);                  /* 狀態列與 sys.status 讀同一個來源、同一個值 */
+    if (!is_get) {
+        return strcmp(method, "storage") == 0 ? ew_res_storage(s) : ew_res_power(s, st.battery);
+    }
+    {
+        int known;
+        const unsigned reboots = ew_settings_reboots_24h(s, &known);
+        extra = (st.heap_min_kb >= 0 ? 1u : 0u) + (st.psram_free_kb >= 0 ? 1u : 0u) + (known ? 1u : 0u);
+        reboots_24h = known ? (int)reboots : -1;
+    }
     up_s = (s->p.now_ms(s->p.ctx) - s->boot_ms) / 1000u;
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 7);
+    ncbor_w_map(&w, 7u + extra);
     ncbor_w_text(&w, "name");
     ncbor_w_text(&w, s->node->cfg.name != NULL ? s->node->cfg.name : "");
     ncbor_w_text(&w, "version");
@@ -151,5 +222,17 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     ncbor_w_int(&w, (int64_t)up_s);
     ncbor_w_text(&w, "heap_free_kb");
     ncbor_w_int(&w, st.heap_free_kb);
+    if (st.heap_min_kb >= 0) {
+        ncbor_w_text(&w, "heap_min_kb");
+        ncbor_w_int(&w, st.heap_min_kb);
+    }
+    if (st.psram_free_kb >= 0) {
+        ncbor_w_text(&w, "psram_free_kb");
+        ncbor_w_int(&w, st.psram_free_kb);
+    }
+    if (reboots_24h >= 0) {
+        ncbor_w_text(&w, "reboots_24h");
+        ncbor_w_int(&w, reboots_24h);
+    }
     return finish(s, &w);
 }

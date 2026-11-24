@@ -41,6 +41,8 @@
 "firmware/ew_system/perm.c" = "sdk"
 "firmware/ew_system/power_policy.c" = "sdk"
 "firmware/ew_system/power_policy.h" = "sdk"
+"firmware/ew_system/powerlog.c" = "sdk"          # the 24-hour power ledger: hourly differences of the power record (pure, no board number)
+"firmware/ew_system/powerlog.h" = "sdk"
 "firmware/ew_system/prov_app.c" = "sdk"
 "firmware/ew_system/prov_apps.c" = "sdk"
 "firmware/ew_system/prov_net.c" = "sdk"
@@ -50,6 +52,7 @@
 "firmware/ew_system/prov_widget.c" = "sdk"
 "firmware/ew_system/remote.c" = "sdk"           # device apps use the Hub's capabilities (hub.bind); the link state comes from node_core
 "firmware/ew_system/rescue.c" = "sdk"
+"firmware/ew_system/resources.c" = "sdk"          # read-only system resources for apps: sizes measured in the background, the Lua peak; sizes and numbers of a storage come from the platform (ew_fs.space)
 "firmware/ew_system/scene_compose.c" = "sdk"
 "firmware/ew_system/softkeys.c" = "sdk"
 "firmware/ew_system/store.c" = "sdk"
@@ -75,6 +78,7 @@
 
 [tests]
 "tests/test_ew_pivot.py" = "sdk"
+"tests/test_ew_powerlog.py" = "sdk"
 "tests/test_ew_shell.py" = "sdk"
 "tests/test_rpc_app_compat.py" = "sdk"       # the Hub and node_core only
 "tests/test_sdk_boundary.py" = "sdk"
@@ -107,4 +111,5 @@
 "tests/test_interaction_latency.py" = "pending"
 "tests/test_runtime_core.py" = "pending"
 "tests/test_softkeys.py" = "pending"
+"tests/test_sys_resources.py" = "pending"   # the SDK mechanism (resources.c, sys.status) driven through the Metalio host simulation tests/c/sys_host.c (its storage sizes are the PDA's)
 "tests/test_ui_kit.py" = "pending"
