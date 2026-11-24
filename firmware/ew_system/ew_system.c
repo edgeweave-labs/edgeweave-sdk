@@ -54,6 +54,7 @@ void ew_system_free(ew_system *s)
         return;
     }
     ew_fg_stop(s);
+    ew_remote_free(s);
     ew_free(s, s->argbuf);
     ew_free(s, s->outbuf);
     ew_free(s, s->msgbuf);
@@ -652,10 +653,10 @@ static void handle_event(ew_system *s, const ew_ev *e)
         break;
     }
     case EW_EV_HUB:
-        if (s->fg_kind == EW_FG_APP) {
-            ew_apphost_hub_changed(s, e->code);
-            ew_fg_after_turn(s);
-        }
+        ew_remote_hub_changed(s, e->code);       /* 斷了：向 Hub 借的能力 lost、排著的呼叫回 offline；回來：重新綁定、found */
+        break;
+    case EW_EV_REMOTE:
+        ew_remote_drain(s);                      /* 向 Hub 借的能力：做完的呼叫的回覆與到的數據點交給前景 app */
         break;
     case EW_EV_NET:
         ew_chrome_resample(s);                  /* 4G、借網路的狀態（和電量同一份快取） */

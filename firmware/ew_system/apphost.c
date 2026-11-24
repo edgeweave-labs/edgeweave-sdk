@@ -184,73 +184,131 @@ const ew_cap *ew_apphost_role_cap(const ew_system *s, int role)
     return NULL;
 }
 
-/* ---- 綁定 */
+/* ---- 綁定
+ * 規則只有 Hub 一個主人（hub/binding.py）：連得到 Hub 時，app 的 needs 交給 Hub（remote.c 的 ew_remote_bind），它依「本機的提供者優先」選好每個 need 的能力；
+ * 這裡只把答案接成 handle。連不到 Hub 時沒有答案可接：用本機能力表裡符合的（Hub 的規則下，本機的提供者本來就排第一，所以上一次綁定裡屬於本機的部分就是它們），
+ * 本機沒有的能力給一個離線的 handle（佔位），app 自己決定顯示什麼；Hub 回來後 ew_remote_hub_changed 重新綁定。 */
 
-static ew_cap *make_remote_cap(ew_system *s, unsigned slot, const ew_remote_cap *rc)
+void ew_apphost_add_local(ew_system *s, unsigned need, const ew_cap *c)
 {
-    ew_cap *c = &s->rcaps[slot];
+    if (s->nhandles >= EW_MAX_HANDLES) {
+        return;
+    }
+    s->handles[s->nhandles].cap = (ew_cap *)c;
+    s->handles[s->nhandles].online = 1;
+    s->handles[s->nhandles].remote = 0;
+    ++s->nhandles;
+    ++s->need_count[need];
+}
+
+ew_rcap *ew_apphost_add_remote(ew_system *s, unsigned need, const char *kind)
+{
+    ew_rcap *rc;
+    ew_cap *c;
+
+    if (s->nhandles >= EW_MAX_HANDLES || s->nrinfo >= EW_MAX_HANDLES) {
+        return NULL;
+    }
+    rc = &s->rinfo[s->nrinfo];
+    c = &s->rcaps[s->nrinfo];
+    memset(rc, 0, sizeof(*rc));
     memset(c, 0, sizeof(*c));
+    snprintf(rc->kind, sizeof(rc->kind), "%s", kind);
+    memcpy(rc->spec, k_empty_spec, sizeof(k_empty_spec));
+    rc->spec_len = sizeof(k_empty_spec);
     c->id = rc->id;
     c->kind = rc->kind;
     c->spec = rc->spec;
     c->spec_len = rc->spec_len;
-    c->def = find_kind(rc->kind);
+    c->def = find_kind(kind);
     c->provider = EW_PROV_REMOTE;
     c->role = EW_ROLE_NONE;
-    c->methods = NULL;
-    c->nmethods = 0;
-    c->rid = rc->rid;
-    return c;
+    c->rid = (int)s->nrinfo;
+    s->handles[s->nhandles].cap = c;
+    s->handles[s->nhandles].online = 0;
+    s->handles[s->nhandles].remote = 1;
+    ++s->nhandles;
+    ++s->nrinfo;
+    ++s->need_count[need];
+    return rc;
+}
+
+static int local_matches(ew_system *s, const ew_app_need *nd, const ew_cap **first)
+{
+    unsigned j;
+    int n = 0;
+
+    for (j = 0; j < s->nlcaps; ++j) {
+        const ew_cap *c = &s->lcaps[j];
+        if (strcmp(c->kind, nd->kind) == 0 && ew_where_match(c->spec, c->spec_len, nd->where, nd->where_len)) {
+            if (n == 0 && first != NULL) {
+                *first = c;
+            }
+            ++n;
+        }
+    }
+    return n;
+}
+
+/* 這個 need 要不要問 Hub：本機沒有，或要「所有符合的」（別的節點也可能有）。只有裝置系統層才有的種類（契約的 local）本機有就不用問。 */
+static int wants_hub(const ew_kind_def *d, const ew_app_need *nd, int nlocal)
+{
+    return nlocal == 0 || (nd->all && (d == NULL || !d->local));
 }
 
 int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap)
 {
-    unsigned i, j, nremote = 0;
+    unsigned i, j;
+    int ask = 0;
 
     s->nhandles = 0;
+    s->nrinfo = 0;
+    s->rbound = 0;
     if (def->nneeds > EW_MAX_NEEDS) {
         snprintf(why, why_cap, "需要的能力太多");
         return -1;
     }
     for (i = 0; i < def->nneeds; ++i) {
+        s->need_local[i] = (uint8_t)local_matches(s, &def->needs[i], NULL);
+        ask = ask || wants_hub(find_kind(def->needs[i].kind), &def->needs[i], s->need_local[i]);
+    }
+    if (ask && s->hub && s->p.sleep_ms != NULL) {
+        const int rc = ew_remote_bind(s, def, why, why_cap);
+        if (rc == 0) {
+            return 0;
+        }
+        if (rc > 0) {
+            return -1;                                      /* Hub 說池子裡沒有必要的能力：app 不啟動（why 已填） */
+        }
+        s->nhandles = 0;                                    /* 問不到 Hub：當作離線，下面用本機的 */
+        s->nrinfo = 0;
+    }
+    for (i = 0; i < def->nneeds; ++i) {
         const ew_app_need *nd = &def->needs[i];
-        unsigned found = 0;
+        const ew_kind_def *d = find_kind(nd->kind);
+
         s->need_first[i] = (uint8_t)s->nhandles;
         s->need_count[i] = 0;
         for (j = 0; j < s->nlcaps && s->nhandles < EW_MAX_HANDLES; ++j) {
-            ew_cap *c = &s->lcaps[j];
+            const ew_cap *c = &s->lcaps[j];
             if (strcmp(c->kind, nd->kind) != 0 || !ew_where_match(c->spec, c->spec_len, nd->where, nd->where_len)) {
                 continue;
             }
-            ++found;
-            if (!nd->all && found > 1) {
+            ew_apphost_add_local(s, i, c);
+            if (!nd->all) {
                 break;
             }
-            s->handles[s->nhandles].cap = c;
-            s->handles[s->nhandles].online = 1;
-            s->handles[s->nhandles].remote = 0;
-            ++s->nhandles;
-            ++s->need_count[i];
         }
-        if (found == 0 && s->p.remote != NULL && s->p.remote->bind != NULL) {      /* 本機沒有：向 Hub 借（骨架：這一波一律回 0） */
-            ew_remote_cap rcs[EW_MAX_HANDLES];
-            int n = s->p.remote->bind(s->p.remote->ctx, nd->kind, nd->where, nd->where_len, rcs, EW_MAX_HANDLES);
-            int k;
-            for (k = 0; k < n && s->nhandles < EW_MAX_HANDLES && nremote < EW_MAX_HANDLES; ++k) {
-                if (!nd->all && s->need_count[i] >= 1) {
-                    break;
+        if (s->need_count[i] == 0) {
+            if (d != NULL && d->local) {                    /* 只有這台的系統層能提供、而它沒有：這台裝置上就是沒有 */
+                if (!nd->optional) {
+                    snprintf(why, why_cap, "需要「%s」（%s），這台裝置上沒有", nd->name, nd->kind);
+                    return -1;
                 }
-                s->handles[s->nhandles].cap = make_remote_cap(s, nremote++, &rcs[k]);
-                s->handles[s->nhandles].online = s->hub ? 1 : 0;
-                s->handles[s->nhandles].remote = 1;
-                ++s->nhandles;
-                ++s->need_count[i];
-                ++found;
+            } else if (ew_apphost_add_remote(s, i, nd->kind) == NULL) {      /* 離線的佔位：app 看得到這個能力，呼叫回 offline，不是 nil */
+                snprintf(why, why_cap, "需要的能力太多");
+                return -1;
             }
-        }
-        if (found == 0 && !nd->optional) {
-            snprintf(why, why_cap, "需要「%s」（%s），這台裝置上沒有", nd->name, nd->kind);
-            return -1;
         }
     }
     return 0;
@@ -264,11 +322,13 @@ static void put_cap(ncbor_w *w, ew_system *s, unsigned hi)
     const ew_kind_def *d = c->def;
     unsigned m, a;
 
-    ncbor_w_map(w, 7);
+    ncbor_w_map(w, 8);
     ncbor_w_text(w, "handle");
     ncbor_w_uint(w, hi + 1u);
+    ncbor_w_text(w, "online");                    /* 向 Hub 借的能力在 Hub 沒連上時一開始就是離線：app 的 main 一跑就看得到，不是等後來的 lost */
+    ncbor_w_bool(w, s->handles[hi].online);
     ncbor_w_text(w, "node");
-    ncbor_w_text(w, s->node->cfg.name != NULL ? s->node->cfg.name : "");
+    ncbor_w_text(w, c->provider == EW_PROV_REMOTE ? s->rinfo[c->rid].node : (s->node->cfg.name != NULL ? s->node->cfg.name : ""));
     ncbor_w_text(w, "id");
     ncbor_w_text(w, c->id);
     ncbor_w_text(w, "kind");
@@ -412,6 +472,7 @@ void ew_apphost_drop_pending(ew_system *s)
 
 void ew_apphost_reset_app(ew_system *s)
 {
+    ew_remote_unbind(s);                    /* Hub 那邊的綁定與訂閱、在路上的遠端呼叫（要在 handle 與訂閱清掉之前） */
     ew_apphost_drop_pending(s);
     ew_net_drop(s);                         /* 排著的網路請求跟著 app 一起丟掉 */
     s->keep_on = 0;                         /* 保持清醒的要求只在 app 在前景時有效 */
@@ -527,8 +588,8 @@ int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n)
             if (strcmp(s->handles[handle - 1].cap->kind, "sense.battery") == 0) {
                 s->sample_req = 1;
             }
-            if (s->handles[handle - 1].remote && s->p.remote != NULL && s->p.remote->subscribe != NULL) {
-                (void)s->p.remote->subscribe(s->p.remote->ctx, s->handles[handle - 1].cap->rid, name);
+            if (s->handles[handle - 1].remote) {
+                ew_remote_subscribe(s, (unsigned)handle - 1u, name);        /* 別的節點或 Hub 的數據點：向 Hub 訂閱 */
             }
         }
     } else if (strcmp(op, "call") == 0) {
@@ -599,6 +660,11 @@ static void reply_error(ew_system *s, int64_t id, const char *error)
     ncbor_w_text(&w, "error");
     ncbor_w_text(&w, error);
     send_msg(s, w.len);
+}
+
+void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error)
+{
+    reply_error(s, id, error);
 }
 
 void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen)
@@ -732,29 +798,11 @@ static int do_call(ew_system *s, ew_pending *c)
             rlen = ew_prov_settings(s, c->method, c->args, c->args_len);
         }
         break;
-    default: {                              /* 遠端（向 Hub 借的） */
-        size_t alen = 0;
-        int rc;
-        if (s->p.remote == NULL || s->p.remote->call == NULL) {
-            reply_error(s, c->id, "offline: 沒有 Hub 來源");
-            return 0;
-        }
-        if (c->args_len == 0 || ew_cbor_text_fix(c->args, c->args_len, s->argbuf, EW_ARG_MAX, &alen) != 0) {
-            memset(s->argbuf, 0xa0, 1);
-            alen = 1;
-        }
-        rc = s->p.remote->call(s->p.remote->ctx, cap->rid, c->method, s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen);
-        if (rc == EW_REMOTE_OFFLINE) {
-            snprintf(err, sizeof(err), "offline: %s 現在不在能力池裡（主機沒有連上）", cap->kind);
+    default:                                /* 遠端（向 Hub 借的）：回覆晚一點才有（ew_remote_drain），和 net.http 一樣 */
+        if (ew_remote_call(s, c, cap, err, sizeof(err)) != 0) {
             reply_error(s, c->id, err);
-            return 0;
         }
-        if (rc != EW_REMOTE_OK) {
-            reply_error(s, c->id, "remote_failed");
-            return 0;
-        }
-        break;
-    }
+        return 0;
     }
     if (rlen == 0) {
         reply_error(s, c->id, "result_too_large");
@@ -819,26 +867,6 @@ void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, 
         if (s->fail[0] != '\0') {
             break;
         }
-    }
-}
-
-void ew_apphost_hub_changed(ew_system *s, int connected)
-{
-    unsigned i;
-
-    for (i = 0; i < s->nhandles && s->rt != NULL; ++i) {
-        ncbor_w w;
-        if (!s->handles[i].remote || s->handles[i].online == (connected != 0)) {
-            continue;
-        }
-        s->handles[i].online = connected != 0;
-        ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-        ncbor_w_map(&w, 2);
-        ncbor_w_text(&w, "op");
-        ncbor_w_text(&w, connected ? "found" : "lost");
-        ncbor_w_text(&w, "handle");
-        ncbor_w_uint(&w, i + 1u);
-        send_msg(s, w.len);
     }
 }
 

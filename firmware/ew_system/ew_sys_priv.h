@@ -53,6 +53,60 @@ enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 #define EW_SK_LABEL_CHARS 8
 #define EW_SK_LABEL_MAX 40
 
+/* ---- 向 Hub 借能力（remote.c） */
+#define EW_RCALLS 6                  /* 同時在路上的遠端呼叫（含綁定）：滿了回 busy */
+#define EW_ROPS 24                   /* 排著的訂閱／取消訂閱 */
+#define EW_RDATAQ 4                  /* 排著等 ui task 處理的遠端數據點（滿了丟新的：數據點是盡力而為） */
+#define EW_RDATA_MAX 8               /* 一個能力種類最多幾個數據點（契約目錄裡最多的是 touch 的 3 個）：遠端能力記每個數據點的 topic */
+#define EW_RSPEC_MAX 192             /* 遠端能力的 spec（CBOR）最多這麼大；放不下就當空的 */
+#define EW_RARGS_MAX 3600            /* 一個遠端呼叫的 args 上限（node_core 的送出緩衝是 4096，扣掉信封） */
+#define EW_BIND_WAIT_MS 2500         /* 啟動 app 時等 Hub 回綁定的最久時間（之後當作離線） */
+
+enum { RC_FREE = 0, RC_QUEUED, RC_SENT, RC_DONE };    /* ew_rcall.state */
+typedef struct {
+    uint8_t state;
+    uint8_t sync;                    /* 綁定：ui task 站在那裡等（不走事件） */
+    uint8_t orphan;                  /* 沒人要這個回覆了（app 停了、等逾時）：回來就丟掉 */
+    uint8_t is_release;
+    uint32_t token;
+    uint32_t gen;                    /* 發出時的前景代數（ew_system.fg_gen）：換過 app 的回覆不交給新的 app */
+    int64_t lua_id;                  /* app 的呼叫編號 */
+    uint64_t node;
+    int perm;                        /* 這個呼叫用到的權限類別（EW_PERM_*；-1＝沒有）：Hub 回 ask 時問這一類 */
+    char cap[28], method[40];
+    char app_id[EW_APP_ID_MAX], app_ver[24];
+    uint8_t *args;
+    size_t args_len;
+    int ok;
+    uint8_t *res;
+    size_t res_len;
+    char err[96];
+} ew_rcall;
+
+typedef struct {
+    uint8_t op;                      /* NODE_REMOTE_SUBSCRIBE／UNSUBSCRIBE */
+    uint8_t latest;
+    uint16_t topic;
+    uint64_t node;
+} ew_rop;
+
+typedef struct {
+    uint64_t node;
+    uint16_t topic;
+    uint8_t *data;                   /* ew_alloc 配的 */
+    size_t len;
+} ew_rdata;
+
+/* 向 Hub 借來的一個能力（Hub 綁定的結果，或 Hub 還沒回答時的佔位）；ew_cap 的 id、kind、spec 指到這裡，app 綁著的期間有效 */
+typedef struct {
+    char node[24], id[28], kind[32];
+    uint64_t node_id;
+    uint16_t topic[EW_RDATA_MAX];    /* 契約裡這個種類的第 i 個數據點在來源節點上的 topic；0＝不知道 */
+    uint8_t spec[EW_RSPEC_MAX];
+    size_t spec_len;
+    uint8_t bound;                   /* 1＝Hub 綁定過（可以呼叫）；0＝佔位（還沒問到 Hub） */
+} ew_rcap;
+
 typedef struct {
     const char *id;
     const char *kind;
@@ -85,7 +139,7 @@ typedef struct {
     size_t args_len;
 } ew_pending;
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE };
 typedef struct {
     uint8_t type;
     uint8_t code;                        /* 按鍵事件碼 */
@@ -233,7 +287,18 @@ struct ew_system {
     ew_handle handles[EW_MAX_HANDLES];
     unsigned nhandles;
     uint8_t need_first[EW_MAX_NEEDS], need_count[EW_MAX_NEEDS];   /* 每個 need 綁到的 handle 範圍（init 訊息分組用） */
-    ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效） */
+    ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效）；rid＝rinfo 的索引 */
+    ew_rcap rinfo[EW_MAX_HANDLES];
+    unsigned nrinfo;
+    uint8_t rbound;                                               /* Hub 那邊有這個 app 的綁定（結束時要 release） */
+    uint8_t need_local[EW_MAX_NEEDS];                             /* 每個 need 的本機提供者個數（離線時綁定的依據） */
+    uint32_t fg_gen;                                              /* 前景換過幾次 app（遠端回覆認這個，不交給新的 app） */
+    uint32_t rtoken;
+    ew_rcall rcalls[EW_RCALLS];                                   /* ew_lock 保護：ui task 排隊、net task 取走與回覆 */
+    ew_rop rops[EW_ROPS];
+    unsigned rop_head, rop_tail;
+    ew_rdata rdq[EW_RDATAQ];
+    unsigned rd_head, rd_tail;
     ew_sub subs[EW_MAX_SUBS];
     unsigned nsubs;
     ew_pending pend[EW_MAX_PENDING];
@@ -452,21 +517,33 @@ void ew_install_recover(ew_system *s);                                          
 
 /* apphost.c */
 void ew_apphost_build_caps(ew_system *s);
+void ew_apphost_add_local(ew_system *s, unsigned need, const ew_cap *c);         /* 把本機能力加進這個 need 的 handle（綁定中；一個 need 的 handle 要連續加） */
+ew_rcap *ew_apphost_add_remote(ew_system *s, unsigned need, const char *kind);   /* 加一個向 Hub 借的 handle，回它的 rinfo（呼叫的人填；NULL＝handle 滿了） */
 int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);
 size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *notice);
 int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n);        /* rt_platform.send：app → 系統 */
 void ew_apphost_reset_app(ew_system *s);                              /* 清掉綁定、訂閱、待處理的呼叫 */
 int ew_apphost_pump(ew_system *s);                                    /* 處理排著的呼叫，回覆一一送回 app */
 void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len);
-void ew_apphost_hub_changed(ew_system *s, int connected);
 void ew_apphost_announce_offline(ew_system *s);
 void ew_apphost_drop_pending(ew_system *s);                           /* 丟掉排著的呼叫（app 馬上要被停掉） */
 void ew_present_last(ew_system *s, const char *refresh);              /* 把前景 app 最後一張畫面（重新附加外框）再畫一次；refresh 是 show 的 refresh 參數（full…），NULL＝auto */
-void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen);         /* 晚一點才有結果的呼叫（net.http）：把 outbuf 的 result 回給 app */
+void ew_apphost_reply(ew_system *s, int64_t id, size_t rlen);         /* 晚一點才有結果的呼叫（net.http、遠端）：把 outbuf 的 result 回給 app */
+void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error);   /* 同上，失敗的回覆 */
+void ew_perm_ask(ew_system *s, int perm);                             /* perm.c：排好詢問頁（第一次用到這一類權限，答案寫回 kv 之後 app 重啟） */
 const ew_cap *ew_apphost_find_cap(const ew_system *s, const char *id);
 const ew_cap *ew_apphost_role_cap(const ew_system *s, int role);
 int ew_apphost_subscribed(const ew_system *s, const char *kind);
 int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name);   /* 前景 app 訂閱了這個能力種類的這個數據點 */
+
+/* remote.c：向 Hub 借能力 */
+int ew_remote_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);   /* 把 app 的 needs 交給 Hub：0＝handle 都建好了；1＝Hub 說綁不到（why）；-1＝問不到 Hub（沒連上、等逾時） */
+void ew_remote_unbind(ew_system *s);                                                  /* app 停了：收回 Hub 那邊的綁定與訂閱、丟掉在路上的呼叫 */
+int ew_remote_call(ew_system *s, const ew_pending *c, const ew_cap *cap, char *err, size_t err_cap);   /* 0＝排好了，回覆晚一點才有；-1＝馬上失敗（err） */
+void ew_remote_subscribe(ew_system *s, unsigned hi, const char *name);                /* 前景 app 訂閱了一個向 Hub 借來的能力的數據點 */
+void ew_remote_hub_changed(ew_system *s, int connected);                              /* ui task：Hub 連線翻轉：斷了＝全部離線；回來＝重新綁定、found */
+void ew_remote_free(ew_system *s);                                                    /* ew_system_free：還沒釋放的呼叫與數據點 */
+void ew_remote_drain(ew_system *s);                                                   /* ui task：做完的呼叫的回覆與到的數據點交給 app */
 
 /* fgapp.c */
 void ew_fg_launch(ew_system *s, const char *id, const char *notice);

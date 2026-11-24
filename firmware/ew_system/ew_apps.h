@@ -109,6 +109,7 @@ typedef struct {
     const ew_method_def *methods;
     unsigned nmethods;
     const char *permission;      /* 契約的 permission（read／control／capture／network） */
+    uint8_t local;               /* 契約的 local：只有裝置的系統層提供（或系統層能自己提供）的種類：本機有就不用問 Hub */
 } ew_kind_def;
 
 extern const ew_kind_def ew_catalog[];

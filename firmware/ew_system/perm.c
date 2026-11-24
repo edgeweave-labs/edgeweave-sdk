@@ -139,8 +139,17 @@ const char *ew_perm_gate(ew_system *s, int perm)
     if (ew_app_find(s, "ask") == NULL) {
         return "denied: this app has to be allowed first (settings > App)";
     }
-    snprintf(s->ask_app, sizeof(s->ask_app), "%s", s->fg_def->id);        /* 排好詢問頁：這一輪處理完才換 */
+    ew_perm_ask(s, perm);
+    return "ask: asking the owner first; the app restarts after the answer";
+}
+
+/* 排好詢問頁：這一輪處理完才換前景；答案寫回 kv（ew_perm_set）之後 app 重啟，下一次綁定與呼叫就照答案走（遠端能力：Hub 回 ask 時也走這裡）。 */
+void ew_perm_ask(ew_system *s, int perm)
+{
+    if (s->fg_def == NULL || perm < 0 || perm >= EW_PERM_COUNT || ew_app_find(s, "ask") == NULL) {
+        return;
+    }
+    snprintf(s->ask_app, sizeof(s->ask_app), "%s", s->fg_def->id);
     s->ask_perm = (uint8_t)perm;
     snprintf(s->pending_launch, sizeof(s->pending_launch), "ask");
-    return "ask: asking the owner first; the app restarts after the answer";
 }

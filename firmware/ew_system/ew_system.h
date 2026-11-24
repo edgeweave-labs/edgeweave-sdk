@@ -83,30 +83,6 @@ void ew_keyroute_set_soft(ew_keyroute *kr, unsigned mask);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
 int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max);
 
-/* ---------------------------------------------------------------- Hub 來源（骨架；M3 接上 Hub 綁定） */
-
-#define EW_REMOTE_OK 0
-#define EW_REMOTE_OFFLINE (-1)   /* 這個能力現在不在（Hub 斷線） */
-
-/* 從 Hub 借來的一個能力（bind 填；指標要活到 app 結束） */
-typedef struct {
-    int rid;                      /* 來源自己的識別，call／subscribe 帶回來 */
-    const char *node;
-    const char *id;
-    const char *kind;
-    const uint8_t *spec;          /* CBOR map */
-    size_t spec_len;
-} ew_remote_cap;
-
-typedef struct {
-    void *ctx;
-    /* 找符合 kind 與 where（CBOR map）的能力；回傳個數（沒有＝0）。這一波的實作一律回 0（SPEC §4.1-2 的 Hub 那一半是 M3）。 */
-    int (*bind)(void *ctx, const char *kind, const uint8_t *where, size_t where_len, ew_remote_cap *out, int max);
-    /* 呼叫：成功時 out 是回覆的 result map（和本機呼叫同形狀）。這一版是同步的；M3 改成非同步。 */
-    int (*call)(void *ctx, int rid, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
-    int (*subscribe)(void *ctx, int rid, const char *data);
-} ew_remote_source;
-
 /* ---------------------------------------------------------------- 平台 */
 
 typedef struct {
@@ -175,7 +151,7 @@ typedef struct {
     void (*lock)(void *ctx);                                 /* 保護投遞佇列與 runtime 指標的互斥鎖；可為 NULL（單執行緒的測試） */
     void (*unlock)(void *ctx);
     void (*wake)(void *ctx);                                 /* 投遞之後叫醒 ui task；可為 NULL */
-    const ew_remote_source *remote;                          /* NULL＝沒有 Hub 來源 */
+    void (*sleep_ms)(void *ctx, int ms);                     /* 讓出 CPU 一下（ui task 等 Hub 的綁定回覆時用；最多等 EW_BIND_WAIT_MS）；NULL＝不等：沒辦法問 Hub，向 Hub 借的能力一開始就是離線 */
     uint64_t instr_limit;                                    /* 每輪事件的指令數上限；0＝EW_SYS_DEFAULT_INSTR_LIMIT */
     size_t heap_limit;                                       /* 每個 app 的 Lua heap 上限；0＝EW_SYS_DEFAULT_HEAP_LIMIT */
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
@@ -221,7 +197,8 @@ void ew_system_post_key(ew_system *s, int pkey, int code);
 void ew_system_post_touch(ew_system *s, int kind, int x, int y);
 /* 目前的按鍵對照表（實體鍵 → 語意）：關機畫面印每顆鍵的用途就讀這一份，所以改了用途關機畫面跟著變。任何 task 都可以呼叫（經 plat.lock）。 */
 void ew_system_keymap_get(ew_system *s, ew_keymap *out);
-/* Hub 連線狀態變了（net task 呼叫）：向 Hub 借來的能力會收到 lost／found，呼叫回「離線」。 */
+/* Hub 連線可以用了或沒了（node_platform.hub_link；net task 呼叫）：向 Hub 借來的能力會收到 lost（呼叫回 offline）；回來時前景 app 重新綁定、收到 found。
+ * 「可以用」是 BorrowLink 連上、認證過、宣告被 Hub 接受之後，不是 TCP 連上而已。 */
 void ew_system_hub_changed(ew_system *s, int connected);
 /* Wi-Fi 狀態變了（Wi-Fi 事件的 task 呼叫；up＝已拿到 IP）。和 ew_system_hub_changed 一樣：旗標真的翻轉時，系統層（1）向前景 app 發 sys.status 的 changed 資料點
  * （{wifi, hub}，app 用 status:on("changed", fn) 訂閱），（2）把「小工具快照已過期」記下來，下一次回首頁的快照更新（pass）不受 20 秒間隔限制。沒有翻轉就什麼都不做。 */
@@ -234,6 +211,12 @@ void ew_system_link_changed(ew_system *s);
 void ew_system_on_publish(void *s, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len);
 int ew_system_scene_gate(void *s, int origin);
 void ew_system_scene_stash(void *s, const uint8_t *cbor, size_t len);
+
+/* ---- 向 Hub 借能力（裝置上的 app 用別的節點與 Hub 的能力；remote.c）：node_platform.remote_next／remote_done／remote_data 的 ctx 給 ew_system 指標。
+ * 規則都在 Hub（hub.bind 綁定、以 app 為單位的權限）；這裡只做：把 app 的呼叫與訂閱排好交給 node_core、把回覆與數據點在 ui task 交還 app、連不上 Hub 時回 offline。 */
+int ew_system_remote_next(void *s, node_remote_req *out);
+void ew_system_remote_done(void *s, uint32_t token, int ok, const uint8_t *result, size_t len, const char *error);
+void ew_system_remote_data(void *s, uint64_t source, uint16_t topic, const uint8_t *cbor, size_t len);
 
 /* ---- 前景是「遠端」（Hub 上的 app 借這塊螢幕）時，輸入照舊經 node_core 發給 Hub：node_platform.poll_key／poll_touch 從這裡取。
  * poll_key 回 1 並填 role（EW_ROLE_*，不含 HOME）與 code；沒有回 0。 */

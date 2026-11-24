@@ -91,7 +91,7 @@ def generate(apps, c=None):
     caps = sorted(c["capabilities"].items())
     for kind, k in caps:
         ident = kind.replace(".", "_")
-        o.append("    {%s, cd_%s, %d, cm_%s, %d, %s}," % (cstr(kind), ident, len(k["data"]), ident, len(k["methods"]), cstr(k.get("permission", "read"))))
+        o.append("    {%s, cd_%s, %d, cm_%s, %d, %s, %d}," % (cstr(kind), ident, len(k["data"]), ident, len(k["methods"]), cstr(k.get("permission", "read")), 1 if k.get("local") else 0))
     o.append("};")
     o.append("const unsigned ew_catalog_count = %d;" % len(caps))
     bf = bytes_field_names(c)
