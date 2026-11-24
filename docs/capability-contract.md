@@ -130,15 +130,18 @@ the platform's capabilities and for a plugin's alike).
 
 ## Versioning
 
-`contract_version` is one integer. A plugin declares `requires_contract` and is refused when it differs (see
-[Write a plugin](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/write-a-plugin.md)). The rule the file follows is *compatible additions never bump it*; the version changes only when
-something that worked before could stop working.
+`contract_version` is one integer that only goes up. A plugin declares `requires_contract` as the **lowest** version it works with (`>=`): the platform
+loads it when its own version is the same or higher and refuses it only when its own is lower (see
+[Write a plugin](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/guides/write-a-plugin.md)). The version rises when something that worked before could stop
+working, and when a device may start to send something an older Hub's strict checker would refuse (see the evolution rule below): a Hub that is older than
+a device then tolerates the new fields (`Manifest.contract_version` tells it), and plugins are not locked out by the rise.
 
 | Change | Bump? |
 | --- | --- |
 | A new capability kind, type or enum | No: nodes that do not declare it are unaffected |
 | A new method or data point on an existing kind | No: apps that do not use it are unaffected |
-| A new **optional** field (`T?`) on a structure, `spec`, `args` or `result`, or a new enum value that only new senders produce | No: an old node that omits it still passes; an old app that does not send it gets the old behaviour |
+| A new **optional** field (`T?`) on something an app or the Hub sends (`args`, a Hub method's `result`), or a new enum value that only new senders produce | No: an old app that does not send it gets the old behaviour |
+| A new **optional** field on something a **device** sends (the manifest, a `spec`, a data point such as `woke`) | Yes: bump, so that an older Hub tolerates the field (evolution rule) instead of refusing the device; a device that omits it still passes everywhere |
 | Making an optional field required, changing a type, renaming or removing anything, reordering, changing what an existing value means | Yes |
 
 Old firmware keeps working because of the first three rows: when a field is optional, *omitted* has to mean *the old behaviour*. Say so in
