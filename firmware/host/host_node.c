@@ -44,7 +44,8 @@ typedef struct {
     int wake;
     const char *reset;          /* --reset NAME：woke 帶的 reset（契約 ResetReason）；沒給就不帶 */
     uint32_t boot;              /* --boot N：woke 帶的 boot；0＝不帶 */
-    int power_record;           /* --power-record：woke 帶一筆固定的電源紀錄（測試契約的 PowerRecord） */
+    int power_record;           /* --power-record：woke 帶一筆固定的電源紀錄（測試契約的 PowerRecord）；2＝再帶一筆固定的互動延遲（lat） */
+    int power_sent;             /* woke 送出之後核心呼叫 power_record_sent 的次數（cycle 事件帶出來，測「送出才歸零」） */
     double temp, humidity, battery, battery_mv;
     int have_temp, have_humidity, have_battery, have_battery_mv;
     char line[256];
@@ -436,7 +437,7 @@ static int h_screen_poll(void *ctx, int *on, int *why)
 
 static int h_power_record(void *ctx, node_power_record *out)
 {
-    (void)ctx;
+    host_ctx *h = (host_ctx *)ctx;
     out->mv = 4012u;
     out->pct = 87;
     out->vbus = 0;
@@ -444,7 +445,24 @@ static int h_power_record(void *ctx, node_power_record *out)
     out->asleep_ms = 1200000u;
     out->ticks = 0u;
     out->syncs = 2u;
+    if (h->power_record >= 2) {              /* 輕點：5 次，畫完很快、等刷新 40 至 130 毫秒；按鍵：1 次，畫完花了 3 秒多 */
+        node_lat_stat *t = out->lat.stat[WEAVE_LATKIND_TAP];
+        node_lat_stat *k = out->lat.stat[WEAVE_LATKIND_KEY];
+        const uint32_t tap[3][WEAVE_LAT_BUCKETS] = {{4, 1, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 5, 0, 0}, {0, 0, 0, 0, 0, 5, 0}};
+        unsigned p, b;
+
+        for (p = 0; p < 3; ++p) {
+            for (b = 0; b < WEAVE_LAT_BUCKETS; ++b) { t[p].hist[b] = tap[p][b]; }
+        }
+        t[0].max = 60u; t[1].max = 790u; t[2].max = 1100u;
+        for (p = 0; p < 3; ++p) { k[p].hist[WEAVE_LAT_BUCKETS - 1] = 1u; k[p].max = 3600u; }
+    }
     return 0;
+}
+
+static void h_power_record_sent(void *ctx)
+{
+    ++((host_ctx *)ctx)->power_sent;
 }
 
 static void h_boot_info(void *ctx, const char **reset, uint32_t *boot)
@@ -981,11 +999,11 @@ static void h_sleep(void *ctx, uint32_t seconds)
     }
     printf("{\"event\":\"cycle\",\"connected\":%d,\"answered\":%d,\"sleep_seconds\":%u,\"missed\":%u,\"failures\":%u,"
            "\"offline\":%d,\"presented\":%d,\"wake\":\"%s\",\"boot_id\":\"%s\","
-           "\"present\":\"%s\",\"rect\":[%d,%d,%d,%d],\"ghost_max\":%u,\"settled\":%d}\n",
+           "\"present\":\"%s\",\"rect\":[%d,%d,%d,%d],\"ghost_max\":%u,\"settled\":%d,\"power_sent\":%d}\n",
            r->connected, r->answered, (unsigned)seconds, (unsigned)r->missed, (unsigned)r->failures, r->offline,
            r->presented, W[r->wake_reason & 3], r->boot_id,
            P[r->present_mode & 3], r->present_rect.x, r->present_rect.y, r->present_rect.w, r->present_rect.h, r->ghost_max,
-           node_hub_settled(&N));
+           node_hub_settled(&N), h->power_sent);
     fflush(stdout);
     for (;;) {
         int rc = read_line(h, l, sizeof(l), 1);
@@ -1115,7 +1133,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--wake-key") == 0) { G.wake_key = atoi(v); ++i; }
         else if (strcmp(a, "--reset") == 0) { G.reset = v; ++i; }
         else if (strcmp(a, "--boot") == 0) { G.boot = (uint32_t)atoi(v); ++i; }
-        else if (strcmp(a, "--power-record") == 0) { G.power_record = atoi(v) != 0; ++i; }
+        else if (strcmp(a, "--power-record") == 0) { G.power_record = atoi(v); ++i; }
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
@@ -1180,7 +1198,7 @@ int main(int argc, char **argv)
     plat.scene_gate = h_scene_gate; plat.scene_stash = h_scene_stash;
     if (G.sim_boot) { boot_sim(&G, G.wake == NODE_WAKE_FIRST_BOOT ? "first_boot" : G.wake == NODE_WAKE_TIMER ? "timer" : "other"); }
     if (G.sim_boot || G.reset != NULL || G.boot != 0u) { plat.boot_info = h_boot_info; }
-    if (G.power_record) { plat.power_record = h_power_record; }
+    if (G.power_record) { plat.power_record = h_power_record; plat.power_record_sent = h_power_record_sent; }
     if (molt_logring_init(&LOGRING, LOGBUF, sizeof(LOGBUF), (uint32_t)getpid() ^ (uint32_t)time(NULL)) != 0) {
         return 4;
     }

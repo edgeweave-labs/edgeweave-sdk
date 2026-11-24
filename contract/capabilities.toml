@@ -29,6 +29,10 @@
 # Metalio 電源架構第 1 階段（docs/design/metalio-power.md）：
 #   - node.sleep 加方法 settled（Hub 說「這次同步沒有更多東西要送」，節點可以提早睡）與 woke 的選用欄位 power（型別 PowerRecord：電量與各層醒著的時間）。
 #   - 都是新增的方法與選用欄位：舊節點的宣告沒有 settled（Hub 不送），舊 Hub 不送它（節點退回時間上限），所以 contract_version 不變。
+# 互動延遲遙測（2026-11-24，Metalio「操作不跟手」）：
+#   - woke 的 power（PowerRecord）加選用的 lat（list<LatEntry>?）：自上一次成功回報以來，每種互動（LatKind）每個階段（LatPhase）的延遲直方圖與最大值；節點端不算百分位，Hub 合併後才算。
+#   - 新增列舉 LatKind、LatPhase、型別 LatEntry 與 [latency] 表（直方圖的桶界，C 與 Python 都讀這一份）。其他欄位都是累計值，只有 lat 是「這一段」的量。
+#   - 選用欄位：舊韌體不帶，新 Hub 照舊通過，所以 contract_version 不變。舊 Hub 的嚴格驗證會拒絕帶 lat 的 woke（和當初加 power 一樣）：先更新 Hub 再更新韌體。
 # display.scene.spec 加選用的 emissive（螢幕自己會發光：LCD／OLED；電子紙是反射式）：
 #   - 選用欄位，沒寫就是「不發光」，舊板子與舊節點的宣告照舊通過，所以 contract_version 不變。
 #   - 它只是事實宣告，不規定配色；要不要換深色主題由 app 自己選（weave.layout.theme）。
@@ -126,6 +130,10 @@ network = "借網路"
 
 # ---------------------------------------------------------------- 列舉與色表
 
+[latency]                      # 互動延遲直方圖（PowerRecord.lat）的桶界；C（weave_contract.h）與 Python（contract_defs.py）都讀這一份，不抄數字
+# 第 i 桶放 [bounds_ms[i-1], bounds_ms[i]) 毫秒的樣本（第 0 桶從 0 起）；最後一桶（桶數＝界數＋1）是 bounds_ms 的最後一個值以上，沒有上界。
+bounds_ms = [50, 100, 200, 400, 800, 1600]
+
 [enums]
 ElementKind = ["text", "rect", "polyline", "mask", "image"]
 # 狀態列與 app 標題列（ui.chrome）：full＝狀態列＋標題列、bare＝只有狀態列、fullscreen＝都不畫（閱讀用；app 自己用整個螢幕）。
@@ -147,6 +155,11 @@ WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒�
 ScreenWhy   = ["touch", "button", "idle", "off", "boot", "app"]
 # 晶片這次開機的原因（ESP 的 reset reason；名字由 Molt 的 reset_reason::name() 決定，tests/test_firmware_layers.py 核對兩邊一致）。
 # power_on＝斷電後重新上電；deep_sleep＝從深睡醒來；panic／int_wdt／task_wdt／other_wdt＝當機或看門狗重啟；brownout＝電壓掉太低。
+# 互動延遲（PowerRecord.lat）：互動的種類，與一次互動要經過的三個階段。
+# 種類：tap＝輕點；key＝實體鍵（點擊或長按）；swipe＝滑動（move 與滑動後的放開）；unlock＝鎖定畫面的滑桿解鎖。
+# 階段（時間點都是裝置的毫秒）：draw＝輸入 → app 的畫面畫進 framebuffer；queue＝畫完 → 面板開始刷新；epd＝面板刷新開始 → 結束。
+LatKind     = ["tap", "key", "swipe", "unlock"]
+LatPhase    = ["draw", "queue", "epd"]
 ResetReason = ["power_on", "external", "software", "panic", "int_wdt", "task_wdt", "other_wdt", "deep_sleep", "brownout",
                "sdio", "usb", "jtag", "efuse", "pwr_glitch", "cpu_lockup", "unknown"]
 
@@ -488,6 +501,13 @@ awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分
 asleep_ms = "int"          # 自開機起累計、睡著（light sleep）的毫秒
 ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（T0）
 syncs     = "int"          # 自開機起累計的同步次數（T1）
+lat       = "list<LatEntry>?"   # 互動延遲：自上一次成功回報以來的直方圖（不是累計值，Hub 把各筆合起來）；沒有互動就省略；舊韌體不帶
+
+[types.LatEntry]
+kind  = "LatKind"
+phase = "LatPhase"
+hist  = "list<int>"        # 每桶的次數，桶界在 [latency] bounds_ms（共 len(bounds_ms)+1 桶）；同一個 kind 的三個 phase 次數一樣
+max   = "int"              # 這段期間最長的一次（毫秒）
 
 [types.SwipeEvent]
 dir = "text"             # left／right／up／down：手指移動的方向（往左滑＝left）

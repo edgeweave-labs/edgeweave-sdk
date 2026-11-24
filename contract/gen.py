@@ -52,6 +52,7 @@ def load_source(path=SRC):
         "version": raw["contract_version"],
         "topics": dict(raw["topics"]),
         "permissions": dict(raw["permissions"]),
+        "latency": {"bounds_ms": list(raw["latency"]["bounds_ms"])},
         "enums": {k: list(v) for k, v in raw["enums"].items()},
         "colors": dict(raw["colors"]),
         "types": {k: dict(v) for k, v in raw["types"].items()},
@@ -92,6 +93,9 @@ def find_problems(c):
             for part in ("args", "result"):
                 for f, t in md[part].items():
                     need(t, "%s.%s.%s.%s" % (kind, m, part, f))
+    b = c["latency"]["bounds_ms"]
+    if not b or any(x <= 0 for x in b) or any(x >= y for x, y in zip(b, b[1:])):
+        problems.append("latency.bounds_ms：要有至少一個界，而且嚴格遞增、都大於 0")
     vals = [v for k, v in c["topics"].items() if k != "data_first"]
     if len(set(vals)) != len(vals) or any(v >= c["topics"]["data_first"] for v in vals):
         problems.append("topics：保留 topic 重複，或不在 data_first 之前")
@@ -117,6 +121,10 @@ def emit_h(c):
          "#define WEAVE_CONTRACT_VERSION %d" % c["version"], ""]
     for name, v in c["topics"].items():
         L.append("#define WEAVE_TOPIC_%s 0x%04xu" % (_cname(name), v))
+    L.append("")
+    bounds = c["latency"]["bounds_ms"]
+    L.append("#define WEAVE_LAT_BOUNDS_MS { %s }" % ", ".join("%du" % b for b in bounds))
+    L.append("#define WEAVE_LAT_BUCKETS %d" % (len(bounds) + 1))
     L.append("")
     for ename, values in c["enums"].items():
         prefix = "WEAVE_" + {"ElementKind": "ELEM", "Tier": "TIER", "Refresh": "REFRESH",

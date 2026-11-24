@@ -22,6 +22,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
         return NULL;
     }
     memset(s, 0, sizeof(*s));
+    ew_latency_init(&s->latency);
     s->p = *plat;
     s->node = n;
     s->argbuf = (uint8_t *)ew_alloc(s, EW_ARG_MAX + 64u);
@@ -234,6 +235,20 @@ int ew_system_busy(ew_system *s)
 unsigned ew_system_lock_ticks(const ew_system *s)
 {
     return s->lock_ticks;
+}
+
+void ew_system_latency_take(ew_system *s, node_lat_record *out)
+{
+    ew_lock(s);
+    ew_latency_take(&s->latency, out);
+    ew_unlock(s);
+}
+
+void ew_system_latency_commit(ew_system *s)
+{
+    ew_lock(s);
+    ew_latency_commit(&s->latency);
+    ew_unlock(s);
 }
 
 void ew_system_keymap_get(ew_system *s, ew_keymap *out)
@@ -650,16 +665,29 @@ static void handle_event(ew_system *s, const ew_ev *e)
     }
 }
 
-/* 互動延遲：一次輸入（輕點、放開、按鍵點擊或長按、滑動）造成面板刷新，就寫一行 log：輸入的時間、畫完的時間、刷新開始與結束的時間（平台的毫秒），
- * 並累計次數；每 EW_LAT_SUMMARY_EVERY 次互動寫一行摘要（次數、局部與整頁、使用中的整頁、平均與最長的總延遲）。 */
-#define EW_LAT_SUMMARY_EVERY 20u
-
+/* 互動延遲：一次輸入（輕點、放開、按鍵點擊或長按、滑動、解鎖）造成面板刷新，就寫一行 log：輸入的時間、畫完的時間、刷新開始與結束的時間（平台的毫秒），
+ * 同一組時間點記進累計器（ew_latency.c；電源紀錄發 woke 時取走，Hub 的 `weave device health` 讀它）。log 只給接 USB 時看，不是遙測的來源。 */
 static int is_interaction(const ew_ev *e)
 {
     if (e->type == EW_EV_KEY) {
         return e->code == EW_KEY_CLICK || e->code == EW_KEY_LONG;
     }
+    if (e->type == EW_EV_STANDBY) {
+        return e->code == 0;             /* 電源鍵解鎖（電源迴圈請求）；進待機（code 1）不是使用者在等的互動 */
+    }
     return e->type == EW_EV_TOUCH;       /* 輕點、放開、滑動（move 判成滑動）都是；沒有造成刷新的不會被數 */
+}
+
+/* 這次互動屬於契約 LatKind 的哪一種：解鎖（鎖著的時候進來、做完不鎖了，或電源鍵解鎖）、按鍵、輕點、滑動（move 與滑動後的放開）。 */
+static int interaction_kind(const ew_ev *e, int was_locked, int now_locked)
+{
+    if (e->type == EW_EV_STANDBY || (was_locked && !now_locked)) {
+        return WEAVE_LATKIND_UNLOCK;
+    }
+    if (e->type == EW_EV_KEY) {
+        return WEAVE_LATKIND_KEY;
+    }
+    return e->kind == 1 ? WEAVE_LATKIND_TAP : WEAVE_LATKIND_SWIPE;
 }
 
 /* 這次整頁是頁面自己要的（app 要求、沒有舊畫面、整頁都換了、不支援局部），或是搭著大更新一起洗的（piggyback）：使用者本來就在看內容換掉。
@@ -669,20 +697,13 @@ static int page_needs_full(int why)
     return why == NODE_WHY_FORCED_FULL || why == NODE_WHY_NO_BASELINE || why == NODE_WHY_OVER_HALF || why == NODE_WHY_NO_PARTIAL || why == NODE_WHY_PIGGYBACK;
 }
 
-static void lat_summary(ew_system *s)
-{
-    const ew_lat *l = &s->lat;
-    ew_logf(s, "lat summary inputs=%u painted=%u partial=%u full=%u full_in_use=%u avg_ms=%lu max_ms=%u", l->inputs, l->painted, l->partial, l->full,
-            l->full_in_use, l->painted > 0 ? l->total_sum / l->painted : 0ul, l->total_max);
-    s->lat.last_summary = l->inputs;
-}
-
 static void handle_event_measured(ew_system *s, const ew_ev *e)
 {
+    static const char *const kind_names[] = WEAVE_LATKIND_NAMES;
     node_present_stat before, after;
-    const int measured = is_interaction(e) && !s->standby;
+    const int was_locked = s->standby;
 
-    if (!measured) {
+    if (!is_interaction(e)) {
         handle_event(s, e);
         return;
     }
@@ -690,11 +711,10 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
     handle_event(s, e);
     node_last_present(s->node, &after);
     if (after.seq == before.seq) {
-        return;                          /* 這個輸入沒有造成面板刷新（點在空白處、吃掉的觸控、move 還沒到門檻） */
+        return;                          /* 這個輸入沒有造成面板刷新（點在空白處、吃掉的觸控、鎖著時的拖曳、move 還沒到門檻） */
     }
     {
-        const uint32_t total = after.t_end - e->t;
-        const char *kind = e->type == EW_EV_KEY ? "key" : (e->kind == 1 ? "tap" : (e->kind == 4 ? "up" : "swipe"));
+        const int kind = interaction_kind(e, was_locked, s->standby);
         ++s->lat.inputs;
         ++s->lat.painted;
         if (after.partial) {
@@ -705,16 +725,12 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
                 ++s->lat.full_in_use;
             }
         }
-        s->lat.total_sum += total;
-        if (total > s->lat.total_max) {
-            s->lat.total_max = total;
-        }
-        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u", kind, (unsigned)e->t, (unsigned)after.t_draw,
-                (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)total, after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
+        ew_lock(s);
+        ew_latency_add_interaction(&s->latency, kind, e->t, after.t_draw, after.t_start, after.t_end);
+        ew_unlock(s);
+        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u", kind_names[kind], (unsigned)e->t, (unsigned)after.t_draw,
+                (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)(after.t_end - e->t), after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
                 node_refresh_why_name(after.why), after.area_pct, after.ghost);
-        if (s->lat.inputs - s->lat.last_summary >= EW_LAT_SUMMARY_EVERY) {
-            lat_summary(s);
-        }
     }
 }
 
@@ -824,8 +840,6 @@ void ew_system_info_get(const ew_system *s, ew_system_info *out)
     out->lat_partial = s->lat.partial;
     out->lat_full = s->lat.full;
     out->lat_full_in_use = s->lat.full_in_use;
-    out->lat_avg_ms = s->lat.painted > 0 ? (unsigned)(s->lat.total_sum / s->lat.painted) : 0u;
-    out->lat_max_ms = s->lat.total_max;
     {
         unsigned i, u = 0;
         for (i = 0; i < s->nnotices; ++i) {

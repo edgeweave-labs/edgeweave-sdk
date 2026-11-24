@@ -749,6 +749,60 @@ static int publish_data(node *n, const char *kind, const char *data, const uint8
     return find_point(n, kind, data, &ci, &di) != 0 ? 0 : publish_point(n, ci, di, p, len);
 }
 
+/* 電源紀錄的 lat（契約 LatEntry 的清單）：有互動（次數不為 0）的種類，每個階段一筆。 */
+static unsigned lat_count(const node_lat_stat *st)
+{
+    unsigned b, total = 0u;
+
+    for (b = 0; b < WEAVE_LAT_BUCKETS; ++b) {
+        total += st->hist[b];
+    }
+    return total;
+}
+
+static unsigned lat_entries(const node_lat_record *r)
+{
+    unsigned k, p, n = 0u;
+
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (p = 0; p < WEAVE_LATPHASE__COUNT; ++p) {
+            n += lat_count(&r->stat[k][p]) > 0u ? 1u : 0u;
+        }
+    }
+    return n;
+}
+
+static void put_lat(ncbor_w *w, const node_lat_record *r, unsigned nentries)
+{
+    static const char *const kinds[] = WEAVE_LATKIND_NAMES;
+    static const char *const phases[] = WEAVE_LATPHASE_NAMES;
+    unsigned k, p, b;
+
+    ncbor_w_text(w, "lat");
+    ncbor_w_array(w, nentries);
+    for (k = 0; k < WEAVE_LATKIND__COUNT; ++k) {
+        for (p = 0; p < WEAVE_LATPHASE__COUNT; ++p) {
+            const node_lat_stat *st = &r->stat[k][p];
+
+            if (lat_count(st) == 0u) {
+                continue;
+            }
+            ncbor_w_map(w, 4);
+            ncbor_w_text(w, "kind");
+            ncbor_w_text(w, kinds[k]);
+            ncbor_w_text(w, "phase");
+            ncbor_w_text(w, phases[p]);
+            ncbor_w_text(w, "hist");
+            ncbor_w_array(w, WEAVE_LAT_BUCKETS);
+            for (b = 0; b < WEAVE_LAT_BUCKETS; ++b) {
+                ncbor_w_uint(w, st->hist[b]);
+            }
+            ncbor_w_text(w, "max");
+            ncbor_w_uint(w, st->max);
+        }
+    }
+}
+
 static int publish_woke(node *n, int reason)
 {
     ncbor_w w;
@@ -756,7 +810,7 @@ static int publish_woke(node *n, int reason)
     uint32_t boot = 0u;
     node_power_record pw;
     int have_power;
-    unsigned i;
+    unsigned i, nlat = 0u;
 
     memset(&pw, 0, sizeof(pw));
     if (n->plat.boot_info != NULL) {
@@ -784,7 +838,8 @@ static int publish_woke(node *n, int reason)
     }
     if (have_power) {
         ncbor_w_text(&w, "power");
-        ncbor_w_map(&w, 5 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0));
+        nlat = lat_entries(&pw.lat);
+        ncbor_w_map(&w, 5 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -806,8 +861,17 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.ticks);
         ncbor_w_text(&w, "syncs");
         ncbor_w_uint(&w, pw.syncs);
+        if (nlat > 0u) {
+            put_lat(&w, &pw.lat, nlat);
+        }
     }
-    return publish_data(n, "node.sleep", "woke", n->out, w.len);
+    if (publish_data(n, "node.sleep", "woke", n->out, w.len) != 0) {
+        return -1;
+    }
+    if (have_power && n->plat.power_record_sent != NULL) {
+        n->plat.power_record_sent(n->plat.ctx);
+    }
+    return 0;
 }
 
 /* 第 key 顆 input.button（依板子宣告的順序從 0 起算）的 event 數據點發一則；沒有這一顆就什麼都不做。 */

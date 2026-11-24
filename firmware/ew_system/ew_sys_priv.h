@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ew_latency.h"
 #include "ew_pivot.h"
 #include "ew_swipe.h"
 #include "ew_system.h"
@@ -144,15 +145,12 @@ typedef struct {
     size_t args_len;
 } ew_httpq_item;
 
-/* 互動延遲的量測（輸入 → 畫完 → 刷新開始 → 刷新結束）：每次輸入造成一次面板刷新就寫一行 log，並累計次數 */
+/* 互動的次數（只給 ew_system_info 與測試看；延遲本身的分佈在 ew_latency.c 的累計器）：每次輸入造成一次面板刷新就累計一次 */
 typedef struct {
     unsigned inputs;                     /* 互動輸入的次數（輕點、放開、按鍵點擊／長按、滑動） */
     unsigned painted;                    /* 其中造成面板刷新的次數 */
     unsigned partial, full;              /* 刷新是局部還是整頁 */
     unsigned full_in_use;                /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */
-    unsigned long total_sum;             /* 輸入到刷新結束的毫秒總和 */
-    unsigned total_max;
-    unsigned last_summary;               /* 上一次寫摘要時的 inputs */
 } ew_lat;
 
 struct ew_system {
@@ -265,7 +263,8 @@ struct ew_system {
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知；開過一次就回到 0 */
-    ew_lat lat;                          /* 互動延遲的量測（ew_system.c） */
+    ew_lat lat;                          /* 互動的次數（ew_system.c） */
+    ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
     int full_req;                        /* 設定頁「清除殘影」：這一輪處理完整頁刷新一次 */

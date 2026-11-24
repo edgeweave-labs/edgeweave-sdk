@@ -241,6 +241,9 @@ void ew_system_timer_wake(ew_system *s);
 void ew_system_lock_redraw(ew_system *s);
 int ew_system_busy(ew_system *s);
 unsigned ew_system_lock_ticks(const ew_system *s);
+/* 互動延遲（電源紀錄的 lat，契約 PowerRecord.lat）：take 取走自上一次成功回報以來的直方圖（沒送成功的下一次會連同新量的一起帶）；commit 在 woke 送出之後呼叫，歸零。任何 task 都可以呼叫。 */
+void ew_system_latency_take(ew_system *s, node_lat_record *out);
+void ew_system_latency_commit(ew_system *s);
 
 /* ---- 小工具與通知（T8） */
 /* Hub 上的 app 經節點（ui.widget）發來的呼叫：node_platform.ext_call 的 ctx 給 ew_system 指標。kind 只認 ui.widget。 */
@@ -293,10 +296,9 @@ typedef struct {
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
     unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
-    unsigned lat_inputs;          /* 互動延遲的量測：造成面板刷新的互動次數（log 的 lat 行與 lat summary 行） */
+    unsigned lat_inputs;          /* 造成面板刷新的互動次數（log 的 lat 行；延遲的分佈走 ew_system_latency_take） */
     unsigned lat_partial, lat_full;   /* 其中局部與整頁的次數 */
     unsigned lat_full_in_use;     /* 整頁，但不是頁面自己需要的、也沒搭著大更新（forced_full／no_baseline／over_half／no_partial／piggyback 以外，也就是 why＝debt：小更新碰到債太高的格子）：使用中多出來的一次閃，越少越好 */
-    unsigned lat_avg_ms, lat_max_ms;   /* 輸入到刷新結束的毫秒（平均、最長） */
 } ew_system_info;
 void ew_system_info_get(const ew_system *s, ew_system_info *out);
 /* 目前前景 app 的 runtime 統計（沒有前景 app 時全 0）。 */

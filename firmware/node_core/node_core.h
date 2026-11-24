@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include <bl_driver.h>
+#include <weave_contract.h>
 #include <weave_scene.h>
 
 #include "node_refresh.h"
@@ -121,6 +122,17 @@ typedef struct {
     const char *source;
 } node_clock;
 
+/* 一個種類（契約 LatKind）一個階段（LatPhase）的延遲直方圖：hist[i] 是落在第 i 桶的次數（桶界在契約 [latency] bounds_ms，WEAVE_LAT_BOUNDS_MS），max 是最長的一次（毫秒）。
+ * 節點端只記直方圖與最大值，百分位由 Hub 合併各筆之後才算（直方圖可以相加，百分位不行）。 */
+typedef struct {
+    uint32_t hist[WEAVE_LAT_BUCKETS];
+    uint32_t max;
+} node_lat_stat;
+
+typedef struct {
+    node_lat_stat stat[WEAVE_LATKIND__COUNT][WEAVE_LATPHASE__COUNT];
+} node_lat_record;
+
 /* 電源紀錄（node.sleep.woke 的 power 欄位，契約 PowerRecord）：自開機起累計的值，Hub 用同一次開機裡相鄰兩筆相減。
  * awake_ms 分四層：[0]＝T0 時鐘每分鐘、[1]＝T1 同步、[2]＝T2 使用者、[3]＝T3 維護（OTA 等）。pct、vbus 為 -1＝讀不到。 */
 typedef struct {
@@ -131,6 +143,7 @@ typedef struct {
     uint32_t asleep_ms;
     uint32_t ticks;
     uint32_t syncs;
+    node_lat_record lat;              /* 互動延遲（契約 PowerRecord.lat）：不是累計值，是自上一次成功回報以來的量；全 0＝這段期間沒有互動，woke 不帶 lat */
 } node_power_record;
 
 /* ---- 平台函式表 */
@@ -158,6 +171,8 @@ typedef struct {
     void (*boot_info)(void *ctx, const char **reset, uint32_t *boot);
     /* 電源紀錄（可為 NULL＝不回報；woke 就不帶 power）：填 *out 並回 0，讀不到回非 0。每次發布 woke 時呼叫一次。 */
     int (*power_record)(void *ctx, node_power_record *out);
+    /* 上面那筆電源紀錄已經送出（woke 發布成功）之後呼叫一次（可為 NULL）：紀錄裡「這一段」的量（lat）在這之後才可以歸零；woke 沒送成就不呼叫，下一次的紀錄會連這一段一起帶。 */
+    void (*power_record_sent)(void *ctx);
     int (*poll_button)(void *ctx);                                                    /* 0 沒有；否則 1 down、2 up、3 click、4 long（可為 NULL） */
     /* 多顆按鍵（可為 NULL）：板子宣告了幾個 input.button 能力就有幾顆，key 是依宣告順序從 0 起算的第幾顆，
      * 事件發在那個能力自己的 topic 上。有事件回 1 並填 *key 與 *code（同 poll_button：1 down、2 up、3 click、4 long），否則回 0。
