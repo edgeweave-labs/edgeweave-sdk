@@ -34,16 +34,27 @@ int ew_softkeys_usable_h(const ew_system *s)
     return screen_h(s) - (ew_softkeys_active(s) ? EW_SK_STRIP_H : 0);
 }
 
-/* 這顆實體鍵（EW_PKEY_*）有沒有 App 設的標籤：回 2 或 3（軟鍵的編號）；沒有回 0 */
-int ew_softkeys_key_of(const ew_system *s, int pkey)
+/* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：有標籤、而且 app 訂閱了 press 的鍵；設了標籤卻沒人聽的鍵照舊是全域的上一頁／下一頁（鍵不會憑空消失） */
+unsigned ew_softkeys_mask(const ew_system *s)
 {
-    if (pkey == EW_PKEY_MIDDLE && s->sk_label[0][0] != '\0') {
-        return 2;
+    unsigned m = 0;
+
+    if (s->fg_kind != EW_FG_APP || !ew_softkeys_active(s) || !ew_apphost_subscribed_data(s, "sys.softkeys", "press")) {
+        return 0;
     }
-    if (pkey == EW_PKEY_RIGHT && s->sk_label[1][0] != '\0') {
-        return 3;
+    if (s->sk_label[0][0] != '\0') {
+        m |= 1u << EW_PKEY_MIDDLE;
     }
-    return 0;
+    if (s->sk_label[1][0] != '\0') {
+        m |= 1u << EW_PKEY_RIGHT;
+    }
+    return m;
+}
+
+/* 軟鍵的編號（契約的 press.key）：中鍵 2、右鍵 3 */
+int ew_softkeys_number(int pkey)
+{
+    return pkey == EW_PKEY_MIDDLE ? 2 : 3;
 }
 
 void ew_softkeys_clear(ew_system *s)

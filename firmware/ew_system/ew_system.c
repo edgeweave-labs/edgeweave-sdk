@@ -368,37 +368,30 @@ static void deliver_key(ew_system *s, int role, int code)
     }
 }
 
-/* App 自訂的軟鍵：這顆鍵有標籤、前景 app 也訂閱了 press，就把 click／long 當 press 送給它（down／up 吃掉）；回 1＝處理了，0＝照全域的上一頁／下一頁 */
-static int deliver_softkey(ew_system *s, int pkey, int code)
+/* App 自訂的軟鍵：keyroute 判定這顆鍵被 app 自訂了（EW_KACT_SOFTKEY），把 click／long 當 sys.softkeys 的 press 送給前景 app */
+static void deliver_softkey(ew_system *s, int pkey, int code)
 {
-    const int key = s->fg_kind == EW_FG_APP ? ew_softkeys_key_of(s, pkey) : 0;
     unsigned i;
     const ew_cap *cap = NULL;
+    uint8_t buf[48];
+    ncbor_w w;
 
-    if (key == 0 || !ew_apphost_subscribed_data(s, "sys.softkeys", "press")) {
-        return 0;
-    }
-    if (code != EW_KEY_CLICK && code != EW_KEY_LONG) {
-        return 1;
-    }
     for (i = 0; i < s->nlcaps; ++i) {
         if (strcmp(s->lcaps[i].kind, "sys.softkeys") == 0) {
             cap = &s->lcaps[i];
         }
     }
-    if (cap != NULL) {
-        uint8_t buf[48];
-        ncbor_w w;
-        ncbor_w_init(&w, buf, sizeof(buf));
-        ncbor_w_map(&w, 2);
-        ncbor_w_text(&w, "key");
-        ncbor_w_int(&w, key);
-        ncbor_w_text(&w, "code");
-        ncbor_w_text(&w, k_btn_name[code]);
-        ew_apphost_deliver_data(s, cap, "press", buf, w.len);
-        ew_fg_after_turn(s);
+    if (cap == NULL || s->fg_kind != EW_FG_APP) {
+        return;
     }
-    return 1;
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "key");
+    ncbor_w_int(&w, ew_softkeys_number(pkey));
+    ncbor_w_text(&w, "code");
+    ncbor_w_text(&w, k_btn_name[code]);
+    ew_apphost_deliver_data(s, cap, "press", buf, w.len);
+    ew_fg_after_turn(s);
 }
 
 static void apply(ew_system *s, const ew_kact *a)
@@ -414,9 +407,8 @@ static void apply(ew_system *s, const ew_kact *a)
         }
         break;
     case EW_KACT_NOTIFY:
-        if (ew_fg_resolve("notify", NULL) != NULL) {
-            ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：首頁的通知那一片 */
-        }
+        s->home_panel = 1;                                      /* 左鍵長按：首頁的通知那一片（首頁開起來時只用一次） */
+        ew_fg_go_home(s, NULL);
         break;
     case EW_KACT_ASSISTANT:
         if (ew_fg_find("assistant") != NULL) {
@@ -426,9 +418,10 @@ static void apply(ew_system *s, const ew_kact *a)
         }
         break;
     case EW_KACT_APP:
-        if (!deliver_softkey(s, a->pkey, a->code)) {            /* App 設了標籤的中鍵／右鍵：送 press，不是上一頁／下一頁 */
-            deliver_key(s, a->role, a->code);
-        }
+        deliver_key(s, a->role, a->code);
+        break;
+    case EW_KACT_SOFTKEY:
+        deliver_softkey(s, a->pkey, a->code);
         break;
     default:
         break;
@@ -566,6 +559,7 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 s->vold_t = 0;
             }
         }
+        ew_keyroute_set_soft(&s->kr, ew_softkeys_mask(s));
         n = ew_keyroute_key(&s->kr, e->pkey, e->code, acts, 4);
         for (i = 0; i < n; ++i) {
             apply(s, &acts[i]);

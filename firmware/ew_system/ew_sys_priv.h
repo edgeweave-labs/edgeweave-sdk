@@ -198,7 +198,7 @@ struct ew_system {
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
-    int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
+    int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知；開過一次就回到 0 */
     ew_lat lat;                          /* 互動延遲的量測（ew_system.c） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
@@ -248,7 +248,8 @@ size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, s
 size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, size_t n);
 int ew_softkeys_active(const ew_system *s);
 int ew_softkeys_usable_h(const ew_system *s);
-int ew_softkeys_key_of(const ew_system *s, int pkey);                 /* 這顆實體鍵有 App 設的標籤：回 2 或 3；沒有回 0 */
+unsigned ew_softkeys_mask(const ew_system *s);                        /* 被前景 app 自訂的實體鍵（有標籤而且訂閱了 press）：位元 1 << EW_PKEY_* */
+int ew_softkeys_number(int pkey);                                     /* 軟鍵的編號：中鍵 2、右鍵 3 */
 void ew_softkeys_clear(ew_system *s);
 size_t ew_softkeys_compose(ew_system *s, const uint8_t *src, size_t n, uint8_t *dst, size_t cap);   /* 把窄帶附加在 show 的場景後面；0＝不用加或加不了 */
 size_t ew_result_error(ew_system *s, const char *error);
@@ -290,7 +291,6 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
 /* fgapp.c */
 const ew_app_def *ew_fg_find(const char *id);
 void ew_fg_launch(ew_system *s, const char *id, const char *notice);
-const ew_app_def *ew_fg_resolve(const char *id, int *panel);   /* 找 app；舊的首頁入口 applist、notify 是首頁的別名（panel＝要停在哪一片：0 通知、2 App；其餘 -1） */
 void ew_fg_go_home(ew_system *s, const char *notice);
 void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */

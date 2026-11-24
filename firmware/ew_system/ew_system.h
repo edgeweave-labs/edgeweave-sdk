@@ -60,7 +60,8 @@ enum {
     EW_KACT_HOME,     /* 回首頁（系統攔截） */
     EW_KACT_NOTIFY,   /* 左鍵長按：通知中心 */
     EW_KACT_ASSISTANT,/* 側上鍵：打開個人助理 app（id 是 assistant）；沒裝就只記一行 log，不換前景、不刷畫面 */
-    EW_KACT_APP       /* 把 role 的 code 事件送給前景 app */
+    EW_KACT_APP,      /* 把 role 的 code 事件送給前景 app（全域的上一頁／下一頁、音量鍵） */
+    EW_KACT_SOFTKEY   /* app 自訂了這顆鍵（sys.softkeys）：click／long 當 press 送給前景 app，不是上一頁／下一頁 */
 };
 typedef struct {
     int act;
@@ -73,11 +74,14 @@ typedef struct {
 typedef struct {
     ew_keymap map;
     uint8_t held[EW_PKEY_COUNT];
+    unsigned soft;            /* 被前景 app 自訂的實體鍵（位元 1 << EW_PKEY_*）：由系統層在每次路由前設（ew_keyroute_set_soft） */
 } ew_keyroute;
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km);
 /* 換對照表（設定改了）：按著的鍵的狀態保留；左鍵還是永遠屬於系統。 */
 void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km);
+/* 哪些實體鍵現在被前景 app 自訂了（App 設了標籤、也訂閱了 press）：路由只有這一條，鍵不是全域功能就是 app 的軟鍵。 */
+void ew_keyroute_set_soft(ew_keyroute *kr, unsigned mask);
 /* 一個實體鍵事件 → 0 到 max 個動作（回傳個數）。 */
 int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max);
 
