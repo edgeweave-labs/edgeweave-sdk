@@ -95,6 +95,17 @@
 #     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
 #     app.toml 的 [settings.<鍵>] 宣告格式（choice／toggle／number／text）不是契約的一部分，規則在 hub/settingsdecl.py（weave-app skill 有說明）。
 #   - 2026-11-24：sys.settings 新增方法 clear_afterimage（手動整頁刷新，設定頁的「清除殘影」按鈕）；系統設定拿掉「side」（側上鍵固定是個人助理，不再是設定項）。新增方法，contract_version 不變。
+# App 端的 OS API 補齊（2026-11-24，API-1；docs/reference/app-api.md 是給 app 作者的完整說明）：
+#   - sys.apps.list 的 AppEntry 多選用的 icon（bytes?，app.toml 的 icon 轉成的 48×48、1 bit 點陣）：選用欄位，舊呼叫端照舊。
+#   - 新增 ui.chrome（狀態列與 app 標題列由系統畫、app 選 full／bare／fullscreen、系統告訴 app 可用的矩形）、sys.app（生命週期 foreground／background、保持清醒、自己的資訊）、
+#     net.status（連線種類、上線與否、最後同步、changed／synced 事件）、haptic.pulse（震動馬達）與型別 Rect、ChromeBack、AppLife、NetState、SyncDone、ClockTime：新的能力種類與型別。
+#   - sys.clock 新增資料點 minute（系統的整分鐘；app 不用再 weave.every(60) 輪詢）；sys.status 的 wifi／hub 與 changed 資料點搬到 net.status（一個狀態一個主人；sys.status 只剩這台裝置自己的事實）。
+#   - net.http 的 headers／body 改成選用，加選用的 timeout_s、max_bytes 與唯讀方法 get；回覆多 ok／error／truncated：原本沒有任何提供者（草稿），沒有舊的呼叫端可以壞。
+#   - sys.softkeys 的 set／clear 回覆多選用的 rect（系統的可用矩形，已扣掉狀態列與軟鍵窄帶）；usable_h 照舊（窄帶上緣）。
+#   - sys.notify 加方法 clear，post 開放給有「發通知」權限的 app（kind update 仍只給系統），回覆多選用的 id；NotifyItem 多選用的 id、app。
+#   - sys.settings 加方法 app_perm，PermEntry 多選用的 key、options（非系統 app 的權限可以在設定頁改：自動／先問我／不允許）。
+#   全部是新名字或選用欄位：沒宣告它們的節點（其他板子、舊韌體）與沒用它們的 app 照舊，舊 app 在新韌體上照跑，
+#   不認識的方法回 not_supported 而不是當掉，所以 contract_version 不變（仍是 0）。app.toml 另有選用的 [ui] chrome、[refresh] min_seconds／max_seconds，不是契約的一部分（hub/apphost.py 讀）。
 
 contract_version = 0
 
@@ -116,6 +127,10 @@ network = "借網路"
 
 [enums]
 ElementKind = ["text", "rect", "polyline", "mask", "image"]
+# 狀態列與 app 標題列（ui.chrome）：full＝狀態列＋標題列、bare＝只有狀態列、fullscreen＝都不畫（閱讀用；app 自己用整個螢幕）。
+ChromeMode  = ["full", "bare", "fullscreen"]
+# 現在用哪條網路出去（net.status）：優先順序 wifi → cellular（4G）→ borrow（借別的節點的網路）；none＝出不去。
+NetLink     = ["none", "wifi", "cellular", "borrow"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 # show 的 refresh 參數：auto（預設）＝節點自己決定（畫面完全沒變就不刷、改變的範圍小就只刷那一塊、殘影債高了就搭大更新或在債最高的格子上整頁）；
@@ -385,11 +400,45 @@ permission = "network"
   result = { text = "text" }
 
 [capability."net.http"]
-summary = "由提供者代送 HTTP（對應 BorrowLink HTTP profile）。（P1 沒有提供者）"
+summary = """app 要的網路資料：由提供者代送 HTTP。app 不控制無線電：它只提出請求，系統在同步窗口裡一起送（裝置：docs/design/metalio-power.md 的 T1），請求會等到有網路再回。
+提供者的順序（之後）是 Wi-Fi → 4G → 借別的節點的網路；app 的寫法一樣。裝置上由系統層提供，要有「連網路」權限（自動、先問我或不允許；先問我時第一次使用會問）。
+回覆永遠是 ok＝true 加 HTTP 狀態碼（404、500 也是 ok＝true，由 app 看 status），或 ok＝false 加 error（開頭是一個固定的代碼：bad_args、denied、offline、timeout、dns、tls、too_large、cancelled、busy、not_supported）。"""
 permission = "network"
   [capability."net.http".methods.request]
-  args   = { method = "text", url = "text", headers = "text", body = "bytes" }
-  result = { status = "int", headers = "text", body = "bytes" }
+  summary = """method：GET、POST、PUT、PATCH、DELETE、HEAD；url：http:// 或 https://（只有 http／https）；headers：一行一個標頭（Name: value，換行分隔），最多 1 KB；body：要送的內容，最多 8 KB。
+timeout_s：整個請求最多等幾秒（1–30，預設 10）；max_bytes：回覆內容最多收幾位元組（1–32768，預設 8192）。超過 max_bytes 的部分丟掉並標 truncated＝true（不當成錯）。
+回覆的 headers 只有 Content-Type、Content-Length、ETag、Last-Modified（最多 512 位元組）。請求排隊等網路：timeout_s 從排到輪到開始算，等不到網路回 offline。"""
+  args   = { method = "text", url = "text", headers = "text?", body = "bytes?", timeout_s = "int?", max_bytes = "int?" }
+  result = { ok = "bool", error = "text?", status = "int?", headers = "text?", body = "bytes?", truncated = "bool?" }
+
+  [capability."net.http".methods.get]
+  summary = "request 的 GET 簡寫（最常用）。url、timeout_s、max_bytes 的規則同 request。"
+  args   = { url = "text", timeout_s = "int?", max_bytes = "int?" }
+  result = { ok = "bool", error = "text?", status = "int?", headers = "text?", body = "bytes?", truncated = "bool?" }
+
+[capability."net.status"]
+summary = """網路現在的狀態（唯讀）：從哪條網路出去、上不上線、連不連得到主機（Hub）、最後一次同步是什麼時候。app 不控制無線電（沒有「開 Wi-Fi」的方法）：
+要資料就用 net.http 提出請求，系統自己決定什麼時候開無線電、把請求一起送（同步窗口）。同步窗口結束時發 synced 事件。"""
+permission = "read"
+  [capability."net.status".methods.get]
+  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）。"
+  args   = {}
+  result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int" }
+
+  [capability."net.status".data.changed]
+  type = "NetState"              # link、online 或 hub 翻轉的那一刻（只在真的變了才發；前景 app 用 net:on("changed", fn) 訂閱，不用輪詢）
+  [capability."net.status".data.synced]
+  type = "SyncDone"              # 一個同步窗口結束的那一刻（送完排隊的請求）；app 可以在這時重新讀資料
+
+[types.NetState]
+link   = "NetLink"
+online = "bool"
+hub    = "bool"
+
+[types.SyncDone]
+at       = "int"               # 結束的 Unix 秒（時鐘還沒校準＝0）
+requests = "int"               # 這個窗口送出了幾個 net.http 請求
+failed   = "int"               # 其中失敗（ok＝false）的幾個
 
 # ---------------------------------------------------------------- 通用：睡眠
 
@@ -449,10 +498,6 @@ k3 = "text?"             # 右鍵（3）的標籤；沒給＝這顆鍵還是全�
 [types.SoftKeyEvent]
 key  = "int"             # 2＝中鍵、3＝右鍵
 code = "text"            # click 或 long
-
-[types.StatusChange]
-wifi = "bool"            # Wi-Fi 已拿到 IP
-hub  = "bool"            # 已連上主機（Hub）
 
 [types.Wake]
 reason   = "WakeReason"
@@ -519,6 +564,21 @@ permission = "read"
   summary = "讀一次現在的時間。很便宜，不會碰網路；source 為 none 時不要信任數字欄位。"
   args   = {}
   result = { epoch = "int", tz_offset_min = "int", y = "int", mo = "int", d = "int", h = "int", mi = "int", s = "int", wday = "int", source = "text" }
+
+  [capability."sys.clock".data.minute]
+  type = "ClockTime"             # 系統的整分鐘：每到 :00 秒發一次（前景 app 用 clock:on("minute", fn) 訂閱，取代 weave.every(60, ...) 輪詢）；時鐘還沒校準（source 是 none）時不發
+
+[types.ClockTime]
+epoch         = "int"
+tz_offset_min = "int"
+y             = "int"
+mo            = "int"
+d             = "int"
+h             = "int"
+mi            = "int"
+s             = "int"
+wday          = "int"
+source        = "text"
 
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
@@ -684,17 +744,15 @@ name    = "text"   # 顯示名稱（繁體中文）
 mark    = "text"   # 圖示上的一個字
 tag     = "text"   # 角標：空字串＝內建；SD、遠端
 current = "bool"   # 目前的前景
+icon    = "bytes?" # 48×48、1 bit 的圖示（288 位元組，每列 6 位元組、最高位元在左、1＝黑，就是 mask 元素的 bits）；沒有＝app 沒有宣告圖示，由畫的人畫預設圖示（圓角方塊加名稱第一個字）
 
 [capability."sys.status"]
-summary = "這台裝置自己的狀態（關於本機用）：名稱、版本、Wi-Fi 與主機連線、電量、開機次數。唯讀。"
+summary = "這台裝置自己的事實（關於本機用）：名稱、版本、電量、開機次數、開了多久、剩餘記憶體。唯讀。網路狀態（Wi-Fi、主機連線）在 net.status。"
 permission = "read"
   [capability."sys.status".methods.get]
   summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。"
   args   = {}
-  result = { name = "text", version = "text", wifi = "bool", hub = "bool", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int" }
-
-  [capability."sys.status".data.changed]
-  type = "StatusChange"          # Wi-Fi 或 Hub 連線翻轉的那一刻（只在旗標真的變了才發；前景 app 用 status:on("changed", fn) 訂閱，不用等計時器輪詢）
+  result = { name = "text", version = "text", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int" }
 
 # ---------------------------------------------------------------- App 自訂軟鍵（裝置本機的系統層）
 
@@ -704,14 +762,14 @@ summary = """App 自己定義中鍵（2）與右鍵（3）的功能。蓋板的�
 （系統會先擦白那一條再畫標籤，所以畫進去的東西不會看到）。標籤在 App 結束、換前景時自動清掉。沒設標籤的鍵照舊是全域的上一頁／下一頁。"""
 permission = "control"
   [capability."sys.softkeys".methods.set]
-  summary = "設定標籤（取代之前的全部）：labels 的 k2、k3 各是一顆鍵的文字（最多 6 個中文字，超過會截掉）；沒給的那顆鍵還是全域功能。回覆的 usable_h 是現在內容可以用的高度（有任何標籤時比螢幕矮一條窄帶）。要先設標籤再畫（要重畫一次才看得到窄帶）。"
+  summary = "設定標籤（取代之前的全部）：labels 的 k2、k3 各是一顆鍵的文字（最多 6 個中文字，超過會截掉）；沒給的那顆鍵還是全域功能。回覆的 usable_h 是窄帶的上緣（有任何標籤時比螢幕矮一條窄帶，從螢幕最上面算起）；rect 是扣掉狀態列、標題列與窄帶之後 app 真正可以畫的矩形（和 ui.chrome 回的同一個）。要先設標籤再畫（要重畫一次才看得到窄帶）。"
   args   = { labels = "SoftKeyLabels" }
-  result = { ok = "bool", error = "text?", usable_h = "int" }
+  result = { ok = "bool", error = "text?", usable_h = "int", rect = "Rect?" }
 
   [capability."sys.softkeys".methods.clear]
   summary = "拿掉全部標籤（兩顆鍵都回到全域的上一頁／下一頁）。usable_h 回到整個螢幕的高度。"
   args   = {}
-  result = { ok = "bool", usable_h = "int" }
+  result = { ok = "bool", usable_h = "int", rect = "Rect?" }
 
   [capability."sys.softkeys".data.press]
   type = "SoftKeyEvent"          # 有標籤的那顆鍵被按了（click 或長按）；沒有標籤的鍵不會發，照舊是上一頁／下一頁
@@ -764,7 +822,9 @@ has    = "bool"    # 已經有快照
 shown  = "bool"    # 放在首頁上
 
 [capability."sys.notify"]
-summary = "裝置本機的通知中心（骨架）。只列出、算未讀；post 只給系統用，這一波只有系統自己發「系統有新版」一種。"
+summary = """裝置本機的通知中心。清單、未讀數、全部看過了；app 可以發自己的通知（post：kind、title、detail＝內文）也可以清掉自己發的（clear），要有「發通知」權限（自動、先問我或不允許）。
+kind：decide（需要決定）、remind（提醒）、info（其他）、update（系統有新版，只有系統能發）。狀態列的鈴鐺與未讀數、首頁的通知片都讀這一份。系統設定「要我決定的」是「震動」時，decide 會讓馬達震一下（有 haptic.pulse 的話）。
+"""
 permission = "read"
   [capability."sys.notify".methods.list]
   summary = "由新到舊的通知。kind：decide（需要決定）、remind（提醒）、info（其他）、update（系統有新版）。"
@@ -782,9 +842,14 @@ permission = "read"
   result = { ok = "bool" }
 
   [capability."sys.notify".methods.post]
-  summary = "（只給系統 app）新增一則通知。"
+  summary = "新增一則通知（記下發的人是誰）。title 最多 80 位元組、detail 最多 120 位元組（超過截掉）。kind 是 update 只有系統 app 能發（denied）；沒有權限回 denied、還在問使用者回 ask。回覆的 id 之後可以拿來 clear。"
   args   = { kind = "text", title = "text", detail = "text?" }
-  result = { ok = "bool", error = "text?" }
+  result = { ok = "bool", error = "text?", id = "int?" }
+
+  [capability."sys.notify".methods.clear]
+  summary = "清掉呼叫者自己發的通知：給 id 就只清那一則，不給就清掉全部。別的 app 發的與系統的通知不受影響（系統 app 不給 id 也只清自己的）。回覆的 removed 是清掉幾則。"
+  args   = { id = "int?" }
+  result = { ok = "bool", removed = "int?" }
 
 [types.NotifyItem]
 kind   = "text"
@@ -792,6 +857,8 @@ title  = "text"
 detail = "text"
 at     = "int"     # Unix 秒（不知道＝0）
 unread = "bool"
+id     = "int?"    # 通知的編號（post 回的那個）
+app    = "text?"   # 發這則通知的 app（系統自己發的是 system）
 [capability."sys.settings"]
 summary = "裝置的設定（設定 app 用）。系統設定只管整台機器的事（按鍵、顯示、省電、通知）；App 設定是 App 在 app.toml 宣告的選項，系統統一畫、統一存。每項只有幾個大選項。系統 app 可以讀寫任何 App 的設定；一般 App 只能讀寫自己的。"
 permission = "control"
@@ -818,6 +885,11 @@ permission = "control"
   [capability."sys.settings".methods.app_reset]
   summary = "把某個 App 的設定恢復成它宣告的預設值。"
   args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app_perm]
+  summary = "改某個 App 的一項權限（key：net、notify、control；value：自動、先問我、不允許）。只有系統 app 可以呼叫，內建的系統 app 一律自動、不能改。改成先問我時第一次使用會問，問完的答案也存在這裡。"
+  args   = { id = "text", key = "text", value = "text" }
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.settings".methods.app_home]
@@ -854,8 +926,82 @@ unit    = "text?"
 max_len = "int?"          # text
 
 [types.PermEntry]
-label = "text"     # 連網路、發通知、控制其他裝置
-value = "text"     # 自動、用不到（先問我 由 Hub 管；這一版唯讀）
+label   = "text"          # 連網路、發通知、控制其他裝置
+value   = "text"          # 自動、先問我、不允許、用不到（App 沒有宣告需要這類能力）
+key     = "text?"         # net、notify、control：非系統 App 才有，給 app_perm 用
+options = "list<text>?"   # 非系統 App 才有：自動、先問我、不允許
+
+# ---------------------------------------------------------------- App 的外框、生命週期與震動（裝置本機的系統層）
+
+[capability."ui.chrome"]
+summary = """狀態列（時間、鈴鐺與未讀數、Wi-Fi、電量）與 app 標題列由系統畫在每個前景 app 的最上面，app 自己不畫、也蓋不掉（系統先擦白那一塊、再畫上去，每次 show 都重畫）。
+app 選三種外框：full（狀態列＋標題列：左邊 app 名稱或 set 給的 title，右邊有設定頁的 app 多一個齒輪，點它打開那個 app 的設定）、bare（只有狀態列，自己畫標題）、
+fullscreen（什麼都不畫，閱讀、待機頁用）。預設值寫在 app.toml 的 [ui] chrome，沒寫就是 full；執行中可以用 set 改（例如閱讀時切成 fullscreen）。
+系統告訴 app 它可以畫的矩形 rect（x、y、w、h）：已經扣掉狀態列、標題列與 sys.softkeys 的窄帶；app 的座標照舊是整個螢幕的絕對座標，只是不要畫進矩形外面。
+點狀態列的鈴鐺由系統處理（回首頁的通知片），不會送給 app；標題列的齒輪也是系統處理。標題列左邊的返回箭頭（back）由 app 要求，點了送 back 資料點給 app。"""
+permission = "control"
+  [capability."ui.chrome".methods.set]
+  summary = "改外框（opts 是一個表，例如 chrome:set({ title = 「第二頁」, back = true })）：mode 換三種之一；title 換標題列的字（最多 24 個字，空字串＝回到 app 名稱）；back＝true 在標題左邊畫「‹」，點它收到 back 資料點。沒給的欄位不變。回覆的 rect 是新的可用矩形（要重畫一次才看得到新外框）。"
+  args   = { opts = "ChromeSet" }
+  result = { ok = "bool", error = "text?", mode = "ChromeMode", rect = "Rect" }
+
+  [capability."ui.chrome".methods.get]
+  summary = "現在的外框與可用矩形（軟鍵窄帶有標籤時，矩形會矮一條）。"
+  args   = {}
+  result = { mode = "ChromeMode", title = "text", back = "bool", rect = "Rect" }
+
+  [capability."ui.chrome".data.back]
+  type = "ChromeBack"            # 標題列的返回箭頭被點了（back＝true 時才有箭頭；app 用 chrome:on("back", fn) 訂閱）
+
+  [capability."ui.chrome".data.bell]
+  type = "ChromeBell"            # 狀態列的鈴鐺被點了。沒訂閱 bell 的 app，系統自己處理（回首頁的通知片）；訂閱了就由 app 處理（首頁在原地換到通知片）：和 swipe 一樣，系統只在 app 訂閱時才交出這個點擊
+
+[types.Rect]
+x = "int"
+y = "int"
+w = "int"
+h = "int"
+
+[types.ChromeSet]
+mode  = "ChromeMode?"
+title = "text?"
+back  = "bool?"
+
+[types.ChromeBack]
+title = "text"
+
+[types.ChromeBell]
+unread = "int"                 # 現在的未讀數
+
+[capability."sys.app"]
+summary = """這個 app 自己的生命週期與資訊。裝置同一時間只有一個前景 app，換前景時舊的會被停掉（Lua 狀態清掉）：所以 foreground 是「這個 app 到前景了」（啟動、或待機解鎖之後重新啟動），
+background 是「系統馬上要停掉你」（回首頁、開別的 app、進待機），在它的處理函式裡存好狀態（weave.store），那一輪結束 app 就被停掉；那一輪裡發的 net.http、畫面等呼叫不會被執行。
+之後如果有可以留在背景的 app，background 之後 app 會繼續活著，寫法不變。"""
+permission = "control"
+  [capability."sys.app".data.foreground]
+  type = "AppLife"
+  [capability."sys.app".data.background]
+  type = "AppLife"
+
+  [capability."sys.app".methods.get]
+  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）。"
+  args   = {}
+  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?" }
+
+  [capability."sys.app".methods.keep_awake]
+  summary = "請系統先不要進待機：seconds 秒內（1–600，超過 600 當 600）螢幕與系統保持清醒；seconds＝0 取消。每次呼叫重新計時（不累加），app 離開前景就自動取消；USB 插著本來就不待機。回覆的 seconds 是實際答應的秒數。只拿來做「正在做事」的時候（例如倒數、同步中），不要永遠開著。"
+  args   = { seconds = "int" }
+  result = { ok = "bool", error = "text?", seconds = "int" }
+
+[types.AppLife]
+reason = "text"                # foreground：launch（開啟）、unlock（待機解鎖後回來）；background：home（回首頁）、switch（換成別的 app）、lock（進待機）
+
+[capability."haptic.pulse"]
+summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」是「不震」時不影響 app 直接呼叫（那個設定只管通知）。"
+permission = "control"
+  [capability."haptic.pulse".methods.play]
+  args   = { ms = "int?" }
+  result = { ok = "bool", error = "text?" }
 
 # ---------------------------------------------------------------- 只有假節點才有
 
