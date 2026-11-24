@@ -503,7 +503,7 @@ static int send_msg(node *n, bl_msg_header *h, const uint8_t *a, size_t al, cons
     size_t hw = 0u;
     size_t total = al + bl;
 
-    if (h->cmd == BORROWLINK_MSG_PUBLISH) {
+    if (h->cmd == BORROWLINK_MSG_PUBLISH || h->cmd == BORROWLINK_MSG_SUBSCRIBE || h->cmd == BORROWLINK_MSG_UNSUBSCRIBE) {   /* 這三個要等 ACK：編號用到 ACK 來才放掉 */
         uint16_t id = 0u;
         if (bl_msg_client_alloc_id(&n->client, &id) != BL_OK) {
             return -1;
@@ -2094,6 +2094,192 @@ static int dispatch_rpc(node *n)
     return dispatch_req(n, &q);
 }
 
+/* ------------------------------------------------------------ 向別的節點與 Hub 借能力（裝置上的 app 的呼叫與訂閱） */
+
+/* 交出去的呼叫結束了（回覆、失敗或逾時）：把這一格空出來並告訴系統層。持鎖。 */
+static void remote_finish(node *n, unsigned i, int ok, const uint8_t *res, size_t res_len, const char *error)
+{
+    const uint32_t token = n->rp[i].token;
+
+    n->rp[i] = n->rp[--n->nrp];
+    if (n->plat.remote_done != NULL) {
+        n->plat.remote_done(n->plat.ctx, token, ok, res, res_len, error);
+    }
+}
+
+/* 連線結束：還沒回覆的呼叫一律以 offline 結束（系統層保證每個交出去的 token 正好結束一次）。持鎖。 */
+static void remote_fail_all(node *n)
+{
+    while (n->nrp > 0u) {
+        remote_finish(n, n->nrp - 1u, 0, NULL, 0u, "offline: the link to the Hub closed before the answer came");
+    }
+}
+
+/* 把一個請求編成 RpcRequest 或 SUBSCRIBE／UNSUBSCRIBE 送出（持鎖，在 n->out 裡編）。回 0 或 -1。 */
+static int remote_send(node *n, const node_remote_req *q)
+{
+    static const uint8_t empty_map[] = {0xa0};
+    ncbor_w w;
+    bl_msg_header h;
+    const int has_app = q->app_id != NULL && q->app_id[0] != '\0';
+    uint16_t id = 0u;
+
+    if (q->op == NODE_REMOTE_SUBSCRIBE || q->op == NODE_REMOTE_UNSUBSCRIBE) {
+        memset(&h, 0, sizeof(h));
+        h.cmd = q->op == NODE_REMOTE_SUBSCRIBE ? BORROWLINK_MSG_SUBSCRIBE : BORROWLINK_MSG_UNSUBSCRIBE;
+        h.source_node_id = q->node;
+        h.topic = q->topic;
+        h.lease_seconds = 0u;                                  /* 連線結束就失效：重連之後由系統層重新訂閱 */
+        h.queue_policy = q->latest ? BORROWLINK_QUEUE_LATEST : BORROWLINK_QUEUE_ONLINE_ONLY;
+        return send_msg(n, &h, NULL, 0u, NULL, 0u, NULL);
+    }
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, has_app ? 6 : 5);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, n->rpc_seq + 1u);
+    ncbor_w_text(&w, "to");
+    ncbor_w_uint(&w, q->node);
+    ncbor_w_text(&w, "cap");
+    ncbor_w_text(&w, q->cap);
+    ncbor_w_text(&w, "method");
+    ncbor_w_text(&w, q->method);
+    ncbor_w_text(&w, "args");
+    ncbor_w_raw(&w, q->args != NULL && q->args_len > 0u ? q->args : empty_map, q->args != NULL && q->args_len > 0u ? q->args_len : sizeof(empty_map));
+    if (has_app) {
+        ncbor_w_text(&w, "app");
+        ncbor_w_map(&w, 3);
+        ncbor_w_text(&w, "id");
+        ncbor_w_text(&w, q->app_id);
+        ncbor_w_text(&w, "version");
+        ncbor_w_text(&w, q->app_version != NULL ? q->app_version : "");
+        ncbor_w_text(&w, "contract_version");
+        ncbor_w_uint(&w, q->app_contract);
+    }
+    if (w.overflow) {
+        return -2;                                             /* 請求太大（n->out 放不下） */
+    }
+    if (publish(n, WEAVE_TOPIC_RPC_REQUEST, n->out, w.len, NULL, 0u, &id) != 0) {
+        return -1;
+    }
+    ++n->rpc_seq;
+    n->rp[n->nrp].token = q->token;
+    n->rp[n->nrp].id = n->rpc_seq;
+    n->rp[n->nrp].t0 = now(n);
+    ++n->nrp;
+    return 0;
+}
+
+/* 主迴圈每一圈：先讓逾時的呼叫結束，再把系統層排著的請求送出去（一圈最多幾個，免得塞住收訊）。 */
+static void remote_flush(node *n)
+{
+    unsigned guard, i;
+
+    if (n->plat.remote_next == NULL) {
+        return;
+    }
+    lock_(n);
+    for (i = 0; i < n->nrp;) {
+        if ((uint32_t)(now(n) - n->rp[i].t0) >= NODE_REMOTE_TIMEOUT_MS) {
+            remote_finish(n, i, 0, NULL, 0u, "timeout: the Hub did not answer");
+        } else {
+            ++i;
+        }
+    }
+    unlock_(n);
+    for (guard = 0; guard < 4u && n->nrp < NODE_REMOTE_PENDING; ++guard) {
+        node_remote_req q;
+        int rc;
+
+        memset(&q, 0, sizeof(q));
+        if (!n->plat.remote_next(n->plat.ctx, &q)) {
+            break;
+        }
+        lock_(n);
+        rc = remote_send(n, &q);
+        if (rc != 0 && q.op == NODE_REMOTE_CALL && n->plat.remote_done != NULL) {
+            n->plat.remote_done(n->plat.ctx, q.token, 0, NULL, 0u, rc == -2 ? "too_large: the request does not fit in the node's send buffer" : "offline: the request could not be sent");
+        }
+        unlock_(n);
+        if (rc == -1) {
+            break;                                             /* 送不出去：連線有問題，主迴圈會發現 */
+        }
+    }
+}
+
+/* 一則 rpc_reply：找到等它的呼叫，把結果交還系統層。持鎖。 */
+static void remote_reply(node *n)
+{
+    ncbor_r r;
+    uint64_t pairs, i, id = 0;
+    int ok = 0, have_id = 0;
+    const uint8_t *res = NULL;
+    size_t res_len = 0u;
+    char err[96];
+
+    err[0] = '\0';
+    ncbor_r_init(&r, n->cur_payload, n->cur_len);
+    if (!n->cur_overflow && ncbor_r_map(&r, &pairs) == 0) {
+        for (i = 0; i < pairs; ++i) {
+            const char *k;
+            size_t kl;
+
+            if (ncbor_r_text(&r, &k, &kl) != 0) {
+                break;
+            }
+            if (ncbor_text_is(k, kl, "id")) {
+                have_id = ncbor_r_uint(&r, &id) == 0;
+            } else if (ncbor_text_is(k, kl, "ok")) {
+                (void)ncbor_r_bool(&r, &ok);
+            } else if (ncbor_text_is(k, kl, "result")) {
+                const size_t start = r.pos;
+                if (ncbor_r_skip(&r) != 0) {
+                    break;
+                }
+                res = n->cur_payload + start;
+                res_len = r.pos - start;
+            } else if (ncbor_text_is(k, kl, "error")) {
+                const char *v;
+                size_t vl;
+                if (ncbor_r_text(&r, &v, &vl) != 0) {
+                    break;
+                }
+                copy_trunc(err, sizeof(err), v, vl);
+            } else if (ncbor_r_skip(&r) != 0) {
+                break;
+            }
+        }
+    } else if (n->cur_overflow) {                              /* 回覆太大：只讀得出 id（它在最前面） */
+        ncbor_r_init(&r, n->cur_payload, n->cur_len);
+        if (ncbor_r_map(&r, &pairs) == 0 && pairs > 0u) {
+            const char *k;
+            size_t kl;
+            if (ncbor_r_text(&r, &k, &kl) == 0 && ncbor_text_is(k, kl, "id")) {
+                have_id = ncbor_r_uint(&r, &id) == 0;
+            }
+        }
+        for (i = 0; have_id && i < n->nrp; ++i) {
+            if (n->rp[i].id == id) {
+                remote_finish(n, (unsigned)i, 0, NULL, 0u, "too_large: the answer does not fit in the node's receive buffer");
+                return;
+            }
+        }
+        return;
+    }
+    if (!have_id) {
+        return;
+    }
+    for (i = 0; i < n->nrp; ++i) {
+        if (n->rp[i].id == id) {
+            if (ok && res != NULL) {
+                remote_finish(n, (unsigned)i, 1, res, res_len, NULL);
+            } else {
+                remote_finish(n, (unsigned)i, 0, NULL, 0u, err[0] != '\0' ? err : "unknown_error");
+            }
+            return;
+        }
+    }
+}
+
 /* 處理剛收完的一則 DELIVER（先 ACK 它）。回傳 0 或 -1（送不出去＝連線有問題）。 */
 static int handle_deliver(node *n)
 {
@@ -2116,6 +2302,10 @@ static int handle_deliver(node *n)
         }
     } else if (topic == WEAVE_TOPIC_RPC_REQUEST && n->opened && !n->finished) {
         rc = dispatch_rpc(n);
+    } else if (topic == WEAVE_TOPIC_RPC_REPLY && n->opened && !n->finished) {
+        remote_reply(n);                         /* 這個節點的 app 發出的呼叫的回覆 */
+    } else if (topic >= WEAVE_TOPIC_DATA_FIRST && n->plat.remote_data != NULL && n->opened && !n->finished && !n->cur_overflow) {
+        n->plat.remote_data(n->plat.ctx, n->cur.source_node_id, topic, n->cur_payload, n->cur_len);   /* 訂閱了的別的節點的數據點 */
     }
     unlock_(n);
     return rc;
@@ -2406,6 +2596,13 @@ static void link_down(node *n)
     ota_drop(n);
     n->plat.net_close(n->plat.ctx);
     n->opened = 0;
+    remote_fail_all(n);                      /* 還在等回覆的呼叫：連線沒了，不會有回覆了 */
+    if (n->link_up) {
+        n->link_up = 0;
+        if (n->plat.hub_link != NULL) {
+            n->plat.hub_link(n->plat.ctx, 0);
+        }
+    }
 }
 
 /* 連不上（或認證、宣告失敗）：失敗次數加一、指數退避；畫面保留，超過門檻才畫一次離線標記。 */
@@ -2626,6 +2823,10 @@ static int node_cycle_once(node *n)
         goto sleep_now;
     }
     n->result.connected = 1;
+    n->link_up = 1;
+    if (n->plat.hub_link != NULL) {
+        n->plat.hub_link(n->plat.ctx, 1);      /* 宣告被接受：向 Hub 借能力的請求從現在起送得出去 */
+    }
     if (n->plat.ota_mark_valid != NULL) {
         n->plat.ota_mark_valid(n->plat.ctx);   /* 新版第一次連上並宣告成功：取消 bootloader 回滾 */
     }
@@ -2730,6 +2931,9 @@ static int node_cycle_once(node *n)
                 (void)publish_touch(n, kind, x, y);
                 unlock_(n);
             }
+        }
+        if (!n->ota_active) {
+            remote_flush(n);                     /* 裝置上的 app 排著的呼叫與訂閱（OTA 收韌體時不送：和按鍵、觸控同一個理由） */
         }
         if (n->plat.screen_poll != NULL) {
             int on = 0, why = 0;

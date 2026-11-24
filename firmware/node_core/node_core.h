@@ -147,6 +147,27 @@ typedef struct {
 } node_power_record;
 
 /* ---- 平台函式表 */
+/* ---- 向別的節點與 Hub 借能力（裝置上的 app 用的）
+ * node_core 是裝置上唯一和 Hub 說話的地方：app 要呼叫別的節點（或 Hub 自己）的能力、訂閱別的節點的數據點，系統層（firmware/ew_system/remote.c）把請求交給 node_core，
+ * node_core 照契約的 RpcRequest 與 BorrowLink 的 SUBSCRIBE 送出，收到的回覆與數據點再交還。node_core 不知道請求是誰的、為什麼：綁定、權限、離線的判斷都在 Hub 與系統層。 */
+enum { NODE_REMOTE_CALL = 1, NODE_REMOTE_SUBSCRIBE = 2, NODE_REMOTE_UNSUBSCRIBE = 3 };
+#define NODE_REMOTE_PENDING 8            /* 同時等回覆的呼叫最多幾個（滿了就不再取下一個請求，留在系統層排隊） */
+#define NODE_REMOTE_TIMEOUT_MS 120000u   /* 呼叫等回覆的上限（Hub 自己有逾時，這是節點端的保險） */
+typedef struct {
+    int op;                           /* NODE_REMOTE_* */
+    uint32_t token;                   /* 系統層自己的識別（CALL 的回覆帶回來；訂閱不用） */
+    uint64_t node;                    /* CALL：目標節點（Hub 自己也是一個節點）；SUBSCRIBE／UNSUBSCRIBE：數據點的來源節點 */
+    const char *cap;                  /* CALL：能力 id */
+    const char *method;               /* CALL */
+    const uint8_t *args;              /* CALL：CBOR map（沒有就是空 map） */
+    size_t args_len;
+    const char *app_id;               /* CALL：發出呼叫的 app 的身分（NULL 或 ""＝系統自己的，不帶）；Hub 的權限以 app 為單位 */
+    const char *app_version;
+    uint32_t app_contract;
+    uint16_t topic;                   /* SUBSCRIBE／UNSUBSCRIBE：數據點的 topic */
+    int latest;                       /* SUBSCRIBE：1＝LATEST（新訂閱立刻拿到最後一筆），0＝ONLINE_ONLY（輸入事件，不補舊的） */
+} node_remote_req;
+
 typedef struct {
     void *ctx;
     /* 網路：net_connect 做完「連上區網＋連上 Hub 的 TCP」；0 成功。 */
@@ -260,6 +281,18 @@ typedef struct {
      * 的呼叫交給平台的系統層。kind 是能力種類，args 是 CBOR map；平台把「回覆的 result map」寫進 out 並設 *out_len，回 0；
      * 回非 0＝這個方法不支援（node_core 回 no_such_method）。在持有 plat.lock 的狀態下被呼叫（網路 task）：不要在裡面呼叫 node_local_*。 */
     int (*ext_call)(void *ctx, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
+    /* hub_link（可為 NULL）：和 Hub 的連線可以用了（1：BorrowLink 連上、認證過、宣告被接受）或沒了（0）。每次翻轉呼叫一次，不持 plat.lock。
+     * 裝置上的 app 向 Hub 借來的能力靠它判斷在線或離線（TCP 連上但宣告還沒被接受的時候，請求送不出去）。 */
+    void (*hub_link)(void *ctx, int up);
+    /* ---- 向別的節點與 Hub 借能力（可全為 NULL＝這台不借）。三個都在 node_core 的主迴圈（網路 task）裡呼叫：
+     * remote_next：沒有持 plat.lock；有下一個要送的請求就填 *out 並回 1（out 裡的指標只要在這次呼叫之後 node_core 送完之前有效：node_core 馬上編碼送出），沒有回 0。
+     *   同時等回覆的呼叫滿了（NODE_REMOTE_PENDING）就不問。送不出去（連線有問題）時 node_core 對這個 token 呼叫 remote_done（ok＝0）。
+     * remote_done：每一個交出去的 CALL，正好呼叫一次：ok＝1，result 是回覆的 result map（CBOR）；ok＝0，error 是原因（"offline: …"、"denied: …"、"timeout: …"…）。
+     *   通常在持有 plat.lock 的狀態下被呼叫（和 on_publish 一樣；連線結束時的 offline 不一定持鎖）：不要在裡面呼叫 node_local_*；result 只在呼叫期間有效。連線結束時還沒回覆的呼叫在這裡以 offline 結束。
+     * remote_data：訂閱了的數據點來了（source 是來源節點、topic 是它的 topic、cbor 是 payload）。持鎖、payload 只在呼叫期間有效。 */
+    int (*remote_next)(void *ctx, node_remote_req *out);
+    void (*remote_done)(void *ctx, uint32_t token, int ok, const uint8_t *result, size_t result_len, const char *error);
+    void (*remote_data)(void *ctx, uint64_t source, uint16_t topic, const uint8_t *cbor, size_t len);
 } node_platform;
 
 /* ---- 設定 */
@@ -410,6 +443,12 @@ struct node {
     uint32_t ota_size, ota_received, ota_last, ota_progress;
     node_sha256 ota_sha;
     uint8_t ota_expect[32];
+
+    /* 向別的節點與 Hub 借能力（網路 task 專用，不需要鎖）：等回覆的呼叫 */
+    struct { uint32_t token; uint64_t id; uint32_t t0; } rp[NODE_REMOTE_PENDING];
+    unsigned nrp;
+    int link_up;                      /* hub_link 報過「可以用了」：連線結束時報一次「沒了」 */
+    uint64_t rpc_seq;                 /* 這個節點發出的 RPC 的編號 */
 
     /* 本機入口（node_local_call）的狀態：origin 是目前這次 dispatch 的來源；cap_* 是回覆的攔截緩衝（非 NULL 時 publish 不送出，改寫進它） */
     int call_origin;
