@@ -347,6 +347,10 @@ void ew_fg_after_turn(ew_system *s)
             return;
         }
         if (s->npend == 0) {
+            if (s->full_req) {                          /* 設定頁的「清除殘影」：app 該畫的都畫完了，整頁刷新一次 */
+                s->full_req = 0;
+                ew_full_refresh(s);
+            }
             return;
         }
     }

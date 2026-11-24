@@ -31,11 +31,11 @@ extern "C" {
 
 /* ---------------------------------------------------------------- 按鍵 */
 
-/* 實體鍵（板子無關的名字）：蓋板三顆虛擬鍵由左到右、側邊兩顆音量鍵、側上鍵。電源鍵不在這裡（它只給電源政策，永遠到不了 app）。 */
+/* 實體鍵（板子無關的名字）：蓋板三顆虛擬鍵由左到右、側邊兩顆音量鍵、側上鍵（個人助理）。電源鍵不在這裡（它只給電源政策，永遠到不了 app）。 */
 enum { EW_PKEY_LEFT = 0, EW_PKEY_MIDDLE, EW_PKEY_RIGHT, EW_PKEY_VOL_UP, EW_PKEY_VOL_DOWN, EW_PKEY_SIDE, EW_PKEY_COUNT };
 
-/* 語意（app 看到的鍵）：HOME 屬於系統，沒有任何 app 綁得到。 */
-enum { EW_ROLE_NONE = -1, EW_ROLE_HOME = 0, EW_ROLE_PREV, EW_ROLE_NEXT, EW_ROLE_VOL_UP, EW_ROLE_VOL_DOWN, EW_ROLE_SIDE, EW_ROLE_COUNT };
+/* 語意（app 看到的鍵）：HOME 屬於系統，沒有任何 app 綁得到；ASSISTANT（側上鍵）也屬於系統：固定打開個人助理，不能改、app 也拿不到。 */
+enum { EW_ROLE_NONE = -1, EW_ROLE_HOME = 0, EW_ROLE_PREV, EW_ROLE_NEXT, EW_ROLE_VOL_UP, EW_ROLE_VOL_DOWN, EW_ROLE_ASSISTANT, EW_ROLE_COUNT };
 
 /* 事件碼（和 node_core 的 poll_key、板子層的 keys_poll 同數字） */
 enum { EW_KEY_DOWN = 1, EW_KEY_UP = 2, EW_KEY_CLICK = 3, EW_KEY_LONG = 4 };
@@ -43,13 +43,12 @@ enum { EW_KEY_DOWN = 1, EW_KEY_UP = 2, EW_KEY_CLICK = 3, EW_KEY_LONG = 4 };
 /* 實體鍵 → 語意的對照表（資料：T9 的按鍵設定與 T10 的關機畫面都讀同一份） */
 typedef struct {
     int8_t role[EW_PKEY_COUNT];
-    uint8_t side_notify;          /* 1＝側上鍵打開通知（系統設定「側上鍵」）；0＝重新整理（預設） */
 } ew_keymap;
 
-/* 預設（SPEC-METALIO §11-4）：左＝首頁；中＝上一頁；右＝下一頁；音量＋／－＝下一頁／上一頁；側上＝側鍵（重新整理）。 */
+/* 預設（SPEC-METALIO §11-4）：左＝首頁；中＝上一頁；右＝下一頁；音量＋／－＝下一頁／上一頁；側上＝個人助理（固定，沒有設定項）。 */
 void ew_keymap_default(ew_keymap *km);
-/* 系統設定的兩個鍵設定轉成對照表：vol_own＝音量鍵當自己的鍵、side_notify＝側上鍵打開通知。 */
-void ew_keymap_from_settings(ew_keymap *km, int vol_own, int side_notify);
+/* 系統設定的按鍵設定轉成對照表：vol_own＝音量鍵當自己的鍵。 */
+void ew_keymap_from_settings(ew_keymap *km, int vol_own);
 /* 音量鍵當自己的鍵（app 綁得到 VOL+／VOL-），不再翻頁。 */
 void ew_keymap_vol_own(ew_keymap *km);
 /* 語意的名字（給 input.button 的 spec.label 對照；HOME 的名字存在，但沒有任何本機能力用它）。 */
@@ -60,7 +59,7 @@ enum {
     EW_KACT_NONE = 0,
     EW_KACT_HOME,     /* 回首頁（系統攔截） */
     EW_KACT_NOTIFY,   /* 左鍵長按：通知中心 */
-    EW_KACT_REFRESH,  /* 側鍵：整頁刷新一次（清殘影），之後才是 APP 那一項 */
+    EW_KACT_ASSISTANT,/* 側上鍵：打開個人助理 app（id 是 assistant）；沒裝就只記一行 log，不換前景、不刷畫面 */
     EW_KACT_APP       /* 把 role 的 code 事件送給前景 app */
 };
 typedef struct {
@@ -207,7 +206,7 @@ int ew_system_wait_ms(ew_system *s);
 
 /* ---- 設定（SPEC-METALIO §11-5、§11-9；prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
-enum { EW_SYSSET_VOL = 0, EW_SYSSET_SIDE, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
+enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
 /* 某項系統設定目前選的選項編號（任何 task 都可以呼叫：一個位元組）。 */
 int ew_system_setting(const ew_system *s, int which);
 /* 待機分鐘（1、3、10）：電源政策（power_policy）的 standby_min。 */
@@ -231,7 +230,7 @@ typedef struct {
     unsigned failures;
     unsigned rt_limit_hits;
     int stash;                    /* 有遠端畫面存著 */
-    unsigned full_refreshes;      /* 側鍵觸發的整頁刷新次數 */
+    unsigned full_refreshes;      /* 系統發起的整頁刷新次數（設定頁「清除殘影」） */
     unsigned rescues;             /* 救援組合鍵觸發的次數 */
     int hub;
     int standby;                  /* 目前在待機頁 */

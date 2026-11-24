@@ -266,7 +266,7 @@ static int pop_ev(ew_system *s, ew_ev *out)
     return got;
 }
 
-static void full_refresh(ew_system *s)
+void ew_full_refresh(ew_system *s)
 {
     const ew_cap *screen = NULL;
     size_t alen = 0, rlen = 0;
@@ -334,8 +334,12 @@ static void apply(ew_system *s, const ew_kact *a)
             ew_fg_launch(s, "notify", NULL);                    /* 左鍵長按：通知中心 */
         }
         break;
-    case EW_KACT_REFRESH:
-        full_refresh(s);
+    case EW_KACT_ASSISTANT:
+        if (ew_fg_find("assistant") != NULL) {
+            ew_fg_launch(s, "assistant", NULL);                 /* 側上鍵：個人助理 */
+        } else {
+            ew_logf(s, "assistant key: no assistant app is installed; nothing to open");   /* 沒裝：什麼都不做、不刷畫面 */
+        }
         break;
     case EW_KACT_APP:
         deliver_key(s, a->role, a->code);

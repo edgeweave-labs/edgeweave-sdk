@@ -3,7 +3,7 @@
 
 #include "ew_system.h"
 
-static const char *const k_role_label[EW_ROLE_COUNT] = {"HOME", "PREV", "NEXT", "VOL+", "VOL-", "SIDE"};
+static const char *const k_role_label[EW_ROLE_COUNT] = {"HOME", "PREV", "NEXT", "VOL+", "VOL-", "ASSIST"};
 
 const char *ew_role_label(int role)
 {
@@ -12,13 +12,12 @@ const char *ew_role_label(int role)
 
 void ew_keymap_default(ew_keymap *km)
 {
-    km->side_notify = 0;
     km->role[EW_PKEY_LEFT] = EW_ROLE_HOME;
     km->role[EW_PKEY_MIDDLE] = EW_ROLE_PREV;
     km->role[EW_PKEY_RIGHT] = EW_ROLE_NEXT;
     km->role[EW_PKEY_VOL_UP] = EW_ROLE_NEXT;
     km->role[EW_PKEY_VOL_DOWN] = EW_ROLE_PREV;
-    km->role[EW_PKEY_SIDE] = EW_ROLE_SIDE;
+    km->role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;      /* 側上鍵固定是個人助理（kv 裡舊的 side 設定直接忽略） */
 }
 
 void ew_keymap_vol_own(ew_keymap *km)
@@ -28,14 +27,13 @@ void ew_keymap_vol_own(ew_keymap *km)
     km->role[EW_PKEY_VOL_DOWN] = EW_ROLE_VOL_DOWN;
 }
 
-void ew_keymap_from_settings(ew_keymap *km, int vol_own, int side_notify)
+void ew_keymap_from_settings(ew_keymap *km, int vol_own)
 {
     if (vol_own) {
         ew_keymap_vol_own(km);
     } else {
         ew_keymap_default(km);
     }
-    km->side_notify = side_notify ? 1u : 0u;
 }
 
 void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km)
@@ -43,6 +41,7 @@ void ew_keyroute_init(ew_keyroute *kr, const ew_keymap *km)
     memset(kr, 0, sizeof(*kr));
     kr->map = *km;
     kr->map.role[EW_PKEY_LEFT] = EW_ROLE_HOME;   /* 左鍵永遠屬於系統，對照表改不了 */
+    kr->map.role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;   /* 側上鍵固定是個人助理 */
     kr->repeat_key = -1;
 }
 
@@ -50,6 +49,7 @@ void ew_keyroute_set_map(ew_keyroute *kr, const ew_keymap *km)
 {
     kr->map = *km;
     kr->map.role[EW_PKEY_LEFT] = EW_ROLE_HOME;
+    kr->map.role[EW_PKEY_SIDE] = EW_ROLE_ASSISTANT;
 }
 
 static int put(ew_kact out[], int n, int max, int act, int role, int code)
@@ -97,11 +97,8 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, uint32_t now_ms, ew_kac
             kr->repeat_key = -1;
         }
     }
-    if (role == EW_ROLE_SIDE && kr->map.side_notify) {      /* 設定：側上鍵打開通知（系統自己用，app 看不到這顆鍵） */
-        return code == EW_KEY_CLICK ? put(out, n, max, EW_KACT_NOTIFY, role, code) : 0;
-    }
-    if (role == EW_ROLE_SIDE && code == EW_KEY_CLICK) {
-        n = put(out, n, max, EW_KACT_REFRESH, role, code);   /* 側鍵：系統先整頁刷新一次，再把 click 送給 app 同步 */
+    if (role == EW_ROLE_ASSISTANT) {    /* 側上鍵：系統自己用（打開個人助理），app 看不到這顆鍵；不刷新畫面 */
+        return code == EW_KEY_CLICK ? put(out, n, max, EW_KACT_ASSISTANT, role, code) : 0;
     }
     return put(out, n, max, EW_KACT_APP, role, code);
 }
