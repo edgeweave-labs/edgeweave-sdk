@@ -3,7 +3,7 @@
  * 兩種設定，同一套宣告式接口：
  *   系統設定（整台機器的事，下面 k_sys 一張表）：音量鍵、殘影清除、待機時間、通知。每項只有幾個選項，值存選項的編號。
  *     側上鍵不是設定項：它固定是個人助理（keyroute.c）；kv 裡舊版存的 side 讀到時直接忽略（下一次存檔就不再寫它）。
- *     手動整頁刷新不是設定項而是動作：clear_afterimage（設定頁的「清除殘影」按鈕），做一次 FULL；自動清殘影（partial_max）照舊由「殘影清除」選項決定。
+ *     手動整頁刷新不是設定項而是動作：clear_afterimage（設定頁的「清除殘影」按鈕），做一次 FULL；自動清殘影（殘影債的門檻）照舊由「殘影清除」選項決定。
  *   App 設定（App 在 app.toml 宣告，嵌進 ew_app_def.decls；畫面由設定 app 統一畫）：值存在每個 App 自己一筆（kv 的 "ewapp"／<app id>，
  *     CBOR map：只存使用者改過的鍵，沒改的用宣告的預設）。「放在首頁」不在這裡存：它是 ui.widget 的版面（prov_widget.c，T8），這裡只是設定頁的入口。
  * 存放是平台給的 kv（和小工具快照同一個：sys 分區的 FAT，鍵 set.sys、set.boots、set.app.<app id>；它不在 OTA 會寫的 app 槽裡，所以斷電與更新韌體都還在）。讀出來的值每次都重新驗證一次：
@@ -40,7 +40,7 @@ static const sys_item k_sys[EW_SYSSET_COUNT] = {
     {"standby", "待機時間", 3, 1, {"1 分鐘", "3 分鐘", "10 分鐘"}},
     {"notify", "要我決定的", 2, 0, {"震動", "不震"}},
 };
-static const unsigned k_partial_max[3] = {8u, 4u, 2u};     /* 殘影清除 少／平衡／多：連續局部刷新幾次之後整頁一次 */
+static const unsigned k_ghost_scale_pct[3] = {200u, 100u, 50u};   /* 殘影清除 少／平衡／多：殘影債門檻（板子宣告的 ghost_low、ghost_hard）的比例；少＝門檻放寬一倍、少洗，多＝減半、多洗 */
 static const unsigned k_standby_min[3] = {1u, 3u, 10u};
 
 /* ---------------------------------------------------------------- 值（從 CBOR 讀出來的）與驗證 */
@@ -295,7 +295,7 @@ static void apply_sys(ew_system *s)
     ew_lock(s);                                  /* 關機畫面（電源 task）也讀這張對照表：ew_system_keymap_get */
     ew_keyroute_set_map(&s->kr, &km);
     ew_unlock(s);
-    node_set_partial_max(s->node, k_partial_max[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u]);
+    node_set_ghost_scale(s->node, k_ghost_scale_pct[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u]);
 }
 
 static int save_sys(ew_system *s)
@@ -354,9 +354,9 @@ unsigned ew_system_standby_min(const ew_system *s)
     return k_standby_min[s->sysset[EW_SYSSET_STANDBY] % 3u];
 }
 
-unsigned ew_system_partial_max(const ew_system *s)
+unsigned ew_system_ghost_scale_pct(const ew_system *s)
 {
-    return k_partial_max[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u];
+    return k_ghost_scale_pct[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u];
 }
 
 /* ---------------------------------------------------------------- App 設定：有效值 */

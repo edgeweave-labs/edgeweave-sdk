@@ -152,13 +152,12 @@ static void state_load(node *n)
 
     n->state_valid = 1;
     n->failures = 0; n->missed = 0; n->last_interval = n->cfg.default_interval_s; n->offline = 0;
-    n->partial_n = 0u; n->panel_unsure = 0;
+    n->panel_unsure = 0;
     if (n->plat.store_get(n->plat.ctx, "state", b, sizeof(b)) == (int)STATE_LEN && b[0] == 1) {
         n->failures = (uint32_t)b[1] | ((uint32_t)b[2] << 8);
         n->missed = (uint32_t)b[3] | ((uint32_t)b[4] << 8);
         n->last_interval = (uint32_t)b[5] | ((uint32_t)b[6] << 8) | ((uint32_t)b[7] << 16) | ((uint32_t)b[8] << 24);
         n->offline = b[9];
-        n->partial_n = b[10];                /* 舊版韌體寫的是 0：等於「還沒做過局部刷新」，下一次當第一次 */
         n->panel_unsure = b[11] != 0u;
         if (n->last_interval == 0u) {
             n->last_interval = n->cfg.default_interval_s;
@@ -177,7 +176,6 @@ static void state_save(node *n)
     b[5] = (uint8_t)n->last_interval; b[6] = (uint8_t)(n->last_interval >> 8);
     b[7] = (uint8_t)(n->last_interval >> 16); b[8] = (uint8_t)(n->last_interval >> 24);
     b[9] = (uint8_t)n->offline;
-    b[10] = (uint8_t)(n->partial_n > 255u ? 255u : n->partial_n);     /* 連續局部刷新次數：放 NVS 而不是 RTC，斷電（面板內容還在）也不會歸零 */
     b[11] = (uint8_t)(n->panel_unsure ? 1u : 0u);
     (void)n->plat.store_put(n->plat.ctx, "state", b, sizeof(b));
 }
@@ -207,10 +205,25 @@ static size_t packed_size(const node_board *b)
     return (px * bpp_of(b) + 7u) / 8u;
 }
 
+/* 殘影債帳本序列化後的大小（node_ghost_bytes）；板子沒有帳本（發光螢幕、不支援局部）是 0。 */
+static size_t ghost_store_bytes(const node_board *b)
+{
+    size_t cols = ((size_t)b->scene.width + NODE_GHOST_TILE - 1u) / NODE_GHOST_TILE;
+    size_t rows = ((size_t)b->scene.height + NODE_GHOST_TILE - 1u) / NODE_GHOST_TILE;
+
+    return !b->emissive && b->ghost_hard != 0u && cols * rows <= (size_t)NODE_GHOST_MAX_TILES ? cols * rows * 2u : 0u;
+}
+
+/* 存檔（store "fb"）的內容：打包的畫面，後面接殘影債的帳本（有帳本的板子）。帳本跟著畫面存同一筆，面板上的畫面和它的殘影永遠是同一個時間點的。 */
+static size_t store_bytes(const node_board *b)
+{
+    return packed_size(b) + ghost_store_bytes(b);
+}
+
 size_t node_fb_needed(const node_board *b)
 {
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height;
-    size_t sz = packed_size(b);
+    size_t sz = store_bytes(b);
 
     return sz <= (size_t)NODE_RPC_MAX ? px : px + sz;
 }
@@ -225,13 +238,13 @@ static uint8_t *fb_scratch(node *n, size_t sz)
     return n->fb_spare >= sz ? n->fb + n->fb_size : NULL;
 }
 
-/* 面板內容在 RAM 裡不會跨過深睡：每次 show 之後把畫面（依調色盤大小壓成 1／2／4／8 bpp）存起來，醒來時還原。 */
+/* 面板內容在 RAM 裡不會跨過深睡：每次刷新面板之前把畫面（依調色盤大小壓成 1／2／4／8 bpp）連同殘影債的帳本存起來，醒來時還原。 */
 static void fb_save(node *n)
 {
     const node_board *b = n->cfg.board;
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
-    size_t sz = packed_size(b);
+    size_t pk = packed_size(b), sz = store_bytes(b);
     uint8_t *tmp = fb_scratch(n, sz);
 
     if (tmp == NULL) {
@@ -246,7 +259,27 @@ static void fb_save(node *n)
         size_t bit = i * bpp;
         tmp[bit >> 3] |= (uint8_t)((n->fb[i] & ((1u << bpp) - 1u)) << (bit & 7u));
     }
+    if (sz > pk) {
+        node_ghost_pack(&n->ghost, tmp + pk);
+    }
     (void)n->plat.store_put(n->plat.ctx, "fb", tmp, sz);
+}
+
+/* 讀存檔到 tmp（fb_scratch 給的，放得下 store_bytes）：回 0＝沒有可信的畫面；1＝有畫面但沒有帳本（舊韌體存的）；2＝有畫面也有帳本（tmp 的 pk 之後）。 */
+static int fb_load(node *n, uint8_t *tmp)
+{
+    const node_board *b = n->cfg.board;
+    size_t pk = packed_size(b), sz = store_bytes(b);
+    int len;
+
+    if (tmp == NULL) {
+        return 0;
+    }
+    len = n->plat.store_get(n->plat.ctx, "fb", tmp, sz);
+    if (len == (int)sz && sz > pk) {
+        return 2;
+    }
+    return len == (int)pk ? 1 : 0;
 }
 
 /* 沒有存過畫面（或存的讀不回來）時，framebuffer 的空白色：自己發光的螢幕（LCD）開機清成黑，所以空白是 black；
@@ -270,11 +303,18 @@ static void fb_restore(node *n)
     const node_board *b = n->cfg.board;
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
-    size_t sz = packed_size(b);
-    uint8_t *tmp = fb_scratch(n, sz);
+    size_t pk = packed_size(b);
+    uint8_t *tmp = fb_scratch(n, store_bytes(b));
+    int have = fb_load(n, tmp);
 
     memset(n->fb, blank_index(b), px);
-    if (tmp == NULL || n->plat.store_get(n->plat.ctx, "fb", tmp, sz) != (int)sz) {
+    if (n->ghost_ok) {                       /* 殘影債：沒有畫面＝面板上沒有可信的東西、下一次一定整頁，從零開始；有畫面沒有帳本（舊韌體升上來）＝不知道，當作債很高，下一次更新整頁洗一次 */
+        node_ghost_fill(&n->ghost, have == 0 ? 0u : 0xFFFFu);
+        if (have == 2 && node_ghost_unpack(&n->ghost, tmp + pk, node_ghost_bytes(&n->ghost)) != 0) {
+            node_ghost_fill(&n->ghost, 0xFFFFu);
+        }
+    }
+    if (have == 0) {
         return;
     }
     for (i = 0; i < px; ++i) {
@@ -2052,23 +2092,65 @@ static node_rect marker_rect(const node_board *b)
     return r;
 }
 
-/* 板子能做局部刷新：宣告了 partial_max，而且平台給了帶指示的 display_present_ex。 */
-static unsigned partial_cap(const node *n)
+/* 殘影債的帳本是刷新層唯一的一份（node_refresh.h）：不是發光螢幕、板子宣告了 ghost_hard、帳本放得下、而且平台給了帶指示的 display_present_ex 才有；沒有帳本＝不支援局部，一律整頁。 */
+static int ghost_active(const node *n)
 {
-    if (n->plat.display_present_ex == NULL || n->cfg.board->partial_max == 0u) {
-        return 0u;
-    }
-    return n->partial_override != 0u ? n->partial_override : n->cfg.board->partial_max;
+    return n->ghost_ok && n->plat.display_present_ex != NULL;
 }
 
-void node_set_partial_max(node *n, unsigned max)
+/* 目前生效的門檻：板子宣告的 ghost_low、ghost_hard 乘上使用者的「殘影清除」比例；沒有帳本時是 0（hard＝0＝不支援局部）。 */
+static void ghost_limits_of(const node *n, unsigned *low, unsigned *hard)
+{
+    unsigned pct = n->ghost_scale_pct != 0u ? n->ghost_scale_pct : 100u;
+
+    *low = ghost_active(n) ? node_ghost_limit(n->cfg.board->ghost_low, pct) : 0u;
+    *hard = ghost_active(n) ? node_ghost_limit(n->cfg.board->ghost_hard, pct) : 0u;
+}
+
+void node_ghost_limits(const node *n, unsigned *low, unsigned *hard)
+{
+    ghost_limits_of(n, low, hard);
+}
+
+void node_set_ghost_scale(node *n, unsigned pct)
 {
     if (n != NULL) {
-        n->partial_override = max;
+        n->ghost_scale_pct = pct;
     }
 }
 
-/* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：成功＝更新連續局部次數；失敗＝面板上是什麼不確定，下一次一定整頁。
+/* 帳本的記帳：一次刷新交給面板之前呼叫，帳本在這裡改（整個刷新層只有這一個地方改帳本）。
+ * 局部：外框內新舊畫面不同的像素記債（old＝存檔裡的舊畫面，沒有就 NULL：外框內每個像素都算）；整頁（含快速整頁）：覆蓋的區域歸零。
+ * 失敗也不用回補：面板上是什麼不確定時（panel_unsure）下一次一定整頁，帳本隨它歸零。 */
+static void ghost_account(node *n, const node_refresh_plan *p, const uint8_t *old_packed, const node_rect *changed)
+{
+    if (!n->ghost_ok) {
+        return;
+    }
+    if (p->mode == NODE_PRESENT_FULL) {
+        node_ghost_clear_rect(&n->ghost, &p->rect);
+    } else if (p->mode == NODE_PRESENT_PARTIAL) {
+        if (old_packed != NULL) {
+            node_ghost_add_diff_packed(&n->ghost, old_packed, bpp_of(n->cfg.board), n->fb, changed);
+        } else {
+            node_ghost_add_rect(&n->ghost, changed);
+        }
+    }
+}
+
+static unsigned ghost_max_now(const node *n)
+{
+    unsigned all = 0u, touched = 0u;
+    node_rect none;
+
+    none.x = 0; none.y = 0; none.w = 0; none.h = 0;
+    if (n->ghost_ok) {
+        node_ghost_summary(&n->ghost, &none, &all, &touched);
+    }
+    return all;
+}
+
+/* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：失敗＝面板上是什麼不確定，下一次一定整頁。殘影債的帳呼叫端在交出去之前用 ghost_account 記好了。
  * with_marker：離線標記只畫在交給面板的這一次，刷完還回去（framebuffer 還是乾淨的）。 */
 static void present_with(node *n, const node_refresh_plan *p, int with_marker)
 {
@@ -2079,13 +2161,13 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
 
     info.partial = p->mode == NODE_PRESENT_PARTIAL;
     info.rect = p->rect;
-    info.partial_n = p->partial_n;
+    info.ghost = p->ghost_max;
     info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
     n->lat.t_start = now(n);
     n->lat.t_draw = n->draw_ms != 0u ? n->draw_ms : n->lat.t_start;
     n->draw_ms = 0u;
-    logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d n=%u%s", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
-          node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->partial_n, info.fast ? " fast" : "");
+    logf_(n, "epd plan mode=%s why=%s rect=%d,%d,%d,%d area=%u%% debt=%u%s", p->mode == NODE_PRESENT_PARTIAL ? "partial" : "full",
+          node_refresh_why_name(p->why), p->rect.x, p->rect.y, p->rect.w, p->rect.h, p->area_pct, p->ghost_max, info.fast ? " fast" : "");
     if (with_marker) {
         /* 標記只畫在交給面板的這一次；底下的像素先存起來，刷新完還回去，framebuffer 還是乾淨的 */
         draw_offline_marker(n, n->fb, under);
@@ -2098,28 +2180,19 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     if (with_marker) {
         undraw_offline_marker(n, n->fb, under);
     }
-    n->partial_n = rc == 0 ? p->partial_n : 0u;
     n->panel_unsure = rc != 0;
     n->lat.t_end = now(n);
     n->lat.partial = info.partial;
     n->lat.why = p->why;
     n->lat.fast = info.fast;
+    n->lat.area_pct = p->area_pct;
+    n->lat.ghost = p->ghost_max;
     n->lat.rect = p->rect;
     ++n->lat.seq;
-    if (rc == 0 && p->mode == NODE_PRESENT_PARTIAL) {
-        n->partial_area += node_rect_area(&p->rect);    /* 局部累積面積（partial_budget_pct） */
-        if (p->deferred) {
-            n->clean_owed = 1;                          /* 這一次本來要洗，互動中先局部：欠一次洗 */
-        }
-    } else {
-        n->partial_area = 0L;                           /* 整頁（或失敗：下一次一定整頁）歸零 */
-        n->full_ms = now(n);
-        n->clean_owed = 0;
-    }
     n->result.presented = 1;
     n->result.present_mode = p->mode;
     n->result.present_rect = p->rect;
-    n->result.partial_n = n->partial_n;
+    n->result.ghost_max = ghost_max_now(n);
 }
 
 /* 整頁交給面板（螢幕亮著、連線開著時 app 的畫面立刻上屏：發光螢幕，沒有局部刷新的事）。 */
@@ -2130,92 +2203,26 @@ static void present_full(node *n)
 
     p.mode = NODE_PRESENT_FULL;
     p.rect.x = 0; p.rect.y = 0; p.rect.w = b->scene.width; p.rect.h = b->scene.height;
-    p.partial_n = 0u;
     p.why = NODE_WHY_NO_PARTIAL;
     p.fast = 0;
+    p.area_pct = 100u;
+    p.ghost_max = 0u;
     present_with(n, &p, 0);
 }
 
-/* node_refresh_decide 的板子相關輸入（面積門檻、累積面積、多久沒整頁、清殘影用快速整頁）：兩個呼叫端共用，欄位一個都不能漏（沒設的欄位是垃圾）。 */
+/* node_refresh_decide 的板子相關輸入：兩個呼叫端共用，欄位一個都不能漏（沒設的欄位是垃圾）。changed 要先填好：這一次碰到的格子的債用它查。 */
 static void refresh_in_board(node *n, node_refresh_in *in)
 {
     const node_board *b = n->cfg.board;
 
+    ghost_limits_of(n, &in->ghost_low, &in->ghost_hard);
+    in->ghost_max = 0u; in->ghost_touched = 0u;
+    if (ghost_active(n)) {
+        node_ghost_summary(&n->ghost, &in->changed, &in->ghost_max, &in->ghost_touched);
+    }
+    in->big_pct = 0u;
     in->partial_area_pct = b->partial_area_pct;
-    in->partial_budget_pct = b->partial_budget_pct;
-    if (n->partial_override != 0u && b->partial_max != 0u && b->partial_budget_pct != 0u) {
-        /* 使用者選的「殘影清除」（node_set_partial_max）也按比例放大或縮小累積面積的門檻：選的次數就是板子預設的 partial_max 時，剛好還是板子的值 */
-        in->partial_budget_pct = (unsigned)(((unsigned long)b->partial_budget_pct * n->partial_override + b->partial_max / 2u) / b->partial_max);
-        if (in->partial_budget_pct == 0u) {
-            in->partial_budget_pct = 1u;
-        }
-    }
-    in->area_acc = n->partial_area;
-    in->full_after_s = b->full_after_s;
-    in->since_full_s = (now(n) - n->full_ms) / 1000u;
     in->clean_fast = b->clean_fast;
-    in->quiet_after_ms = n->quiet_after_ms;
-    in->since_input_ms = n->has_input ? (unsigned)(now(n) - n->last_input_ms) : 0xFFFFFFFFu;
-}
-
-void node_set_quiet_clean(node *n, unsigned ms)
-{
-    if (n != NULL) {
-        n->quiet_after_ms = ms;
-    }
-}
-
-void node_note_input(node *n)
-{
-    if (n != NULL) {
-        n->last_input_ms = now(n);
-        n->has_input = 1;
-    }
-}
-
-long node_idle_clean_wait_ms(node *n)
-{
-    unsigned since;
-
-    if (n == NULL || n->cfg.board->emissive || n->panel_unsure || !n->fb_live) {
-        return -1L;
-    }
-    since = n->has_input ? (unsigned)(now(n) - n->last_input_ms) : 0xFFFFFFFFu;
-    return node_refresh_idle_wait_ms(n->clean_owed, n->quiet_after_ms, since);
-}
-
-/* 欠著的洗殘影：使用者閒置夠久了，把現在的 framebuffer（就是面板上的內容）整頁刷一次（快速整頁若板子宣告 clean_fast）。 */
-int node_idle_clean(node *n)
-{
-    const node_board *b;
-    node_refresh_plan p;
-    long w;
-
-    if (n == NULL) {
-        return 0;
-    }
-    lock_(n);
-    w = node_idle_clean_wait_ms(n);
-    if (w != 0L) {
-        unlock_(n);
-        return 0;
-    }
-    b = n->cfg.board;
-    if (!n->state_valid) {
-        state_load(n);
-    }
-    p.mode = NODE_PRESENT_FULL;
-    p.rect.x = 0; p.rect.y = 0; p.rect.w = b->scene.width; p.rect.h = b->scene.height;
-    p.partial_n = 0u;
-    p.why = NODE_WHY_IDLE_CLEAN;
-    p.fast = b->clean_fast ? 1 : 0;
-    p.deferred = 0;
-    present_with(n, &p, 0);
-    if (n->partial_n == 0u && !n->panel_unsure) {
-        state_save(n);                                   /* 連續局部次數歸零要記下來（斷電也一樣） */
-    }
-    unlock_(n);
-    return 1;
 }
 
 void node_last_present(node *n, node_present_stat *out)
@@ -2240,13 +2247,15 @@ static void present_offline_marker(node *n)
     in.have_baseline = !b->emissive && n->fb_live && !n->panel_unsure && !n->fb_dirty;
     in.changed = marker_rect(b);
     in.width = b->scene.width; in.height = b->scene.height;
-    in.partial_max = partial_cap(n);
-    in.partial_n = n->partial_n;
     in.partial_clean = 0;                               /* 標記本來就是局部、而且不是新內容：不在這裡洗白（洗白留給下一次有場景的醒來） */
     refresh_in_board(n, &in);
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
         return;
+    }
+    ghost_account(n, &p, NULL, &in.changed);            /* 沒有舊畫面可比：標記那一塊每個像素都算改變 */
+    if (!n->fb_dirty) {
+        fb_save(n);                                     /* 畫面沒變、帳本變了：一起存（有新場景時存檔要留舊的，見下面的 panel_unsure；那一次下一輪一定整頁，帳本隨它歸零） */
     }
     present_with(n, &p, 1);
     if (n->fb_dirty) {
@@ -2255,20 +2264,26 @@ static void present_offline_marker(node *n)
 }
 
 /* 一輪結束時決定面板要不要動、怎麼動（見 node_refresh.h 的規則）：和存檔裡的舊畫面比，完全一樣就不刷新、不寫存檔。
- * 順序：先讀存檔比對（fb_save 之後存檔就是新畫面了，而且兩者共用同一塊暫存區），再存檔，再刷新。 */
+ * 順序：先讀存檔比對（fb_save 之後存檔就是新畫面了，而且兩者共用同一塊暫存區），局部的話先記債（也要靠舊畫面），再存檔，再刷新。 */
 static void present_cycle(node *n)
 {
     const node_board *b = n->cfg.board;
     node_refresh_in in;
     node_refresh_plan p;
-    size_t sz = packed_size(b);
-    uint8_t *tmp = fb_scratch(n, sz);
+    uint8_t *tmp = fb_scratch(n, store_bytes(b));
     node_rect none;
-    /* partial_clean：上一次是局部（partial_n > 0），這一輪還沒刷過面板（提早上屏那一刷若是局部，不能馬上又整頁），
-     * 面板上的內容可信：就算這一輪沒有新場景（或新場景沒變），也要走一次決策，讓它整頁洗掉殘色。 */
+    int have_old = 0;                                    /* tmp 裡是存檔的舊畫面（局部時記債要用） */
+    /* partial_clean：這一輪還沒刷過面板（提早上屏那一刷若是局部，不能馬上又整頁），面板上的內容可信，全螢幕的債到了低門檻：
+     * 就算這一輪沒有新場景（或新場景沒變），也要走一次決策，讓它整頁洗掉殘色。 */
     int clean_ok = b->partial_clean && !n->result.presented;
-    int clean_due = clean_ok && n->partial_n > 0u && !b->emissive && !n->panel_unsure;
+    int clean_due = 0;
 
+    if (clean_ok && ghost_active(n) && !b->emissive && !n->panel_unsure) {
+        unsigned low, hard;
+
+        ghost_limits_of(n, &low, &hard);
+        clean_due = ghost_max_now(n) >= (low == 0u ? 1u : low);
+    }
     if (!n->fb_dirty && !n->offline && !clean_due) {
         return;
     }
@@ -2277,15 +2292,13 @@ static void present_cycle(node *n)
     in.have_baseline = 0;
     in.changed = none;
     in.width = b->scene.width; in.height = b->scene.height;
-    in.partial_max = partial_cap(n);
-    in.partial_n = n->partial_n;
     in.partial_clean = clean_ok;
-    refresh_in_board(n, &in);
     if (!b->emissive && !n->panel_unsure) {              /* 發光螢幕不比對（沒有「舊畫面不用重畫」的需要，也沒有可信的存檔）；不確定時整頁 */
         if (!n->fb_dirty) {
             in.have_baseline = 1;                        /* 沒有新場景（只是回來上線了）：RAM 裡的畫面就是面板上的畫面 */
-        } else if (tmp != NULL && n->plat.store_get(n->plat.ctx, "fb", tmp, sz) == (int)sz) {
+        } else if (fb_load(n, tmp) != 0) {
             in.have_baseline = 1;
+            have_old = 1;
             (void)node_fb_diff_packed(tmp, bpp_of(b), n->fb, b->scene.width, b->scene.height, &in.changed);
         }
     }
@@ -2294,21 +2307,23 @@ static void present_cycle(node *n)
 
         in.changed = node_rect_union(&in.changed, &m);
     }
+    refresh_in_board(n, &in);
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {
-        if (p.deferred) {
-            n->clean_owed = 1;                           /* 互動中先不洗：欠一次洗 */
-        }
-        logf_(n, "epd skip unchanged");
+        logf_(n, "epd skip unchanged debt=%u", p.ghost_max);
         if (!n->result.presented) {                      /* 這一輪稍早已經真的刷過（hold 中提早上屏）：結果記那一次，不被後來的「沒變」蓋掉 */
             n->result.present_mode = NODE_PRESENT_SKIP;
-            n->result.partial_n = n->partial_n;
+            n->result.ghost_max = ghost_max_now(n);
         }
         return;
     }
-    if (n->fb_dirty) {
-        fb_save(n);
+    ghost_account(n, &p, have_old ? tmp : NULL, &in.changed);      /* 局部：只看改變的外框，外框外沒變；舊畫面還在 tmp 裡（fb_save 之前）；沒有舊畫面時外框就是標記，每個像素都算 */
+    if (have_old && n->offline) {
+        node_rect m = marker_rect(b);
+
+        ghost_account(n, &p, NULL, &m);                  /* 新場景加上擦掉標記：標記那一塊的改變不在畫面差異裡，另外記 */
     }
+    fb_save(n);                                          /* 畫面和帳本一起存：沒有新場景（洗白、擦標記）時畫面沒變，帳本變了 */
     present_with(n, &p, 0);
 }
 
@@ -2466,7 +2481,8 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->fb_size = px;
     n->fb_spare = fb_size - px;
     n->node_id = node_id_for_name(cfg->name);
-    n->full_ms = now(n);                     /* full_after_s 從開機算起：開機後的第一次刷新（沒有舊畫面）本來就是整頁 */
+    n->ghost_ok = !cfg->board->emissive && cfg->board->ghost_hard != 0u &&
+                  node_ghost_init(&n->ghost, cfg->board->scene.width, cfg->board->scene.height) == 0;   /* 帳本放不下的螢幕當作不支援局部 */
     tcal_load(n);
     for (i = 0; i < cfg->board->ncaps; ++i) {
         n->topic_base[i] = (uint16_t)topic;

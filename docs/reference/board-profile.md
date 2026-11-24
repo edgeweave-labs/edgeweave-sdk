@@ -128,7 +128,7 @@ The rules the agent is told, and that `boardai/post.py` checks again whatever th
    not certain; the model library marks such a draft yellow ("Revision not certain").
 2. **A source for every field.** Chip, memory sizes, revision, every pin, every capability and every screen / button / LED field that comes
    from the hardware has a `[sources."<field path>"]` entry (`doc`, `where`, `confidence`). The values the platform itself decides
-   (`font_tiers`, `max_elements`, `max_mask_bytes`, `max_image_bytes`, `partial_max`, `partial_clean`) need none. A field without a source, or whose
+   (`font_tiers`, `max_elements`, `max_mask_bytes`, `max_image_bytes`, `ghost_low`, `ghost_hard`, `partial_clean`) need none. A field without a source, or whose
    confidence is `unknown`, is added to `todo` by the program: its value stays, but it is *to confirm*.
 3. **No guessing.** A value that no document gives is not written; its path is in `todo`.
 4. **Contradictions.** Documents of the same revision that disagree are listed in `[[conflicts]]` and the field is in `todo`.
