@@ -1,5 +1,8 @@
 """把裝置端系統 app（firmware/sysapps/<id>/）與契約目錄嵌成一份 C 檔（sysapps_table.c），編進韌體映像。
 
+每個 app 嵌的是它的編譯後清單（runtime/app_manifest.py 的 app.cbor）加上 .lua 檔，不再是一份份 C 結構常數：裝置開機時用和 SD 卡、內建儲存上的 app
+同一支 C 解析器（firmware/ew_system/appcat.c）讀它們，所以內建 app 與安裝的 app 拿到的東西一樣，沒有第二套載入路徑。
+
 這支只管「嵌入格式」：給它已經讀好、驗證過的 app（見 generate 的說明），產生 C 檔。它不認識平台：讀 app.toml 與驗證
 （和 Hub 上的 app 同一份規則，hub/apphost.py 的 load_app）由平台的 tools/embed_sysapps.py 做，那支才是建置時呼叫的指令列入口。
 app 的欄位（平台讀好之後交進來）：spec（id、needs、settings、decls、widget、ui、refresh）、name、mark、order、heap_kb、hidden、system、widget、files、icon
@@ -15,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import contract  # noqa: E402
-from contract import cbor  # noqa: E402
+from runtime import app_manifest  # noqa: E402  (runtime/app_manifest.py: the compiled manifest of an app)
 
 
 class EmbedError(Exception):
@@ -67,29 +70,6 @@ def carray(name, data):
     return "static const uint8_t %s[] = {%s};" % (name, body)
 
 
-def emit_decls(o, ident, decls):
-    """宣告式設定 → C 的 ew_setting_decl 陣列（sd_<id>）。choice 的預設存編號，text 的預設存字串。"""
-    if not decls:
-        return 0
-    rows = []
-    for j, (key, d) in enumerate(decls.items()):
-        kind = d["kind"]
-        opts, nopts, def_i, mn, mx, st, def_s, max_len = "NULL", 0, 0, 0, 0, 0, '""', 0
-        if kind == "choice":
-            o.append("static const char *const so_%s_%d[] = {%s};" % (ident, j, ", ".join(cstr(x) for x in d["options"])))
-            opts, nopts, def_i = "so_%s_%d" % (ident, j), len(d["options"]), d["options"].index(d["default"])
-        elif kind == "toggle":
-            def_i = 1 if d["default"] else 0
-        elif kind == "number":
-            mn, mx, st, def_i = d["min"], d["max"], d["step"], d["default"]
-        else:
-            def_s, max_len = cstr(d["default"]), d["max_len"]
-        rows.append("{%s, %s, %s, EW_SET_%s, %d, %d, %s, %d, %d, %d, %d, %s}" % (
-            cstr(key), cstr(d["label"]), cstr(d.get("unit", "")), kind.upper(), nopts, max_len, opts, def_i, mn, mx, st, def_s))
-    o.append("static const ew_setting_decl sd_%s[] = {%s};" % (ident, ", ".join(rows)))
-    return len(decls)
-
-
 def generate(apps, c=None):
     """The C text for `apps` ({id: app dict}, see above) and the contract `c` (default: contract.load())."""
     c = c or contract.load()
@@ -118,44 +98,22 @@ def generate(apps, c=None):
     o.append("const char *const ew_bytes_fields[] = {%s};" % ", ".join(cstr(x) for x in bf))
     o.append("const unsigned ew_bytes_fields_count = %d;" % len(bf))
     o.append("")
-    # ---- app
+    # ---- app：清單（app.cbor）＋ .lua 檔
     for a in order:
-        s = a["spec"]
-        ident = s["id"].replace("-", "_")
-        needs_c = []
-        for i, (nname, n) in enumerate(s["needs"].items()):
-            wh = cbor.dumps(n["where"]) if n["where"] else b""
-            if wh:
-                o.append(carray("w_%s_%d" % (ident, i), wh))
-            needs_c.append("{%s, %s, %d, %d, %s, %d}" % (cstr(nname), cstr(n["kind"]), 1 if n["count"] == "all" else 0,
-                                                       1 if n["optional"] else 0,
-                                                       ("w_%s_%d" % (ident, i)) if wh else "NULL", len(wh)))
-        o.append("static const ew_app_need n_%s[] = {%s};" % (ident, ", ".join(needs_c) if needs_c else "{NULL, NULL, 0, 0, NULL, 0}"))
-        nd = emit_decls(o, ident, s["decls"])
-        settings = cbor.dumps(s["settings"])
-        o.append(carray("s_%s" % ident, settings))
-        if a.get("icon"):
-            o.append(carray("ic_%s" % ident, a["icon"]))
+        ident = a["spec"]["id"].replace("-", "_")
+        mf = app_manifest.manifest(a, a["files"])
+        o.append(carray("m_%s" % ident, mf))
         fcs = []
         for j, (path, data) in enumerate(sorted(a["files"].items())):
             o.append(carray("f_%s_%d" % (ident, j), data))
             fcs.append("{%s, f_%s_%d, %d}" % (cstr(path), ident, j, len(data)))
-        o.append("static const ew_app_file fl_%s[] = {%s};" % (ident, ", ".join(fcs)))
-    o.append("const ew_app_def ew_sysapps[] = {")
+        o.append("static const ew_app_file fl_%s[] = {%s};" % (ident, ", ".join(fcs) if fcs else "{NULL, NULL, 0}"))
+    o.append("const ew_app_pkg ew_builtin_apps[] = {")
     for a in order:
-        s = a["spec"]
-        ident = s["id"].replace("-", "_")
-        w = a["widget"] or {"sizes": [], "pass": False}
-        rf = s.get("refresh") or {}
-        wmask = sum({"small": 1, "wide": 2}[x] for x in w["sizes"])
-        o.append("    {%s, %s, %s, %d, %d, %d, %d, s_%s, sizeof(s_%s), n_%s, %d, fl_%s, %d, %d, %d, %s, %d, %d, %d, %d, %s, %d}," % (
-            cstr(s["id"]), cstr(a["name"]), cstr(a["mark"]), a["order"], 1 if a["system"] else 0, 1 if a["hidden"] else 0, a["heap_kb"] * 1024,
-            ident, ident, ident, len(s["needs"]), ident, len(a["files"]), wmask, 1 if w["pass"] else 0,
-            ("sd_%s" % ident) if s["decls"] else "NULL", len(s["decls"]),
-            {"full": 0, "bare": 1, "fullscreen": 2}[s["ui"]["chrome"]], rf.get("min_seconds", 0), rf.get("max_seconds", 0),
-            ("ic_%s" % ident) if a.get("icon") else "NULL", len(a["icon"]) if a.get("icon") else 0))
+        ident = a["spec"]["id"].replace("-", "_")
+        o.append("    {m_%s, sizeof(m_%s), fl_%s, %d}," % (ident, ident, ident, len(a["files"])))
     if not order:
-        o.append("    {NULL, NULL, NULL, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0, NULL, 0, 0, 0, 0, NULL, 0},")
+        o.append("    {NULL, 0, NULL, 0},")
     o.append("};")
-    o.append("const unsigned ew_sysapps_count = %d;" % len(order))
+    o.append("const unsigned ew_builtin_apps_count = %d;" % len(order))
     return "\n".join(o) + "\n"
