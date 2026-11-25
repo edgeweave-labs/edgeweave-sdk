@@ -331,6 +331,7 @@ struct ew_system {
     uint8_t chrome_dirty;                /* 外框的內容（未讀數）在這一輪裡變了：這一輪處理完比對、需要才重畫 */
     int chrome_touch;                    /* 一次接觸從外框區域開始：吃到放開為止，不送給 app */
     int bat_pct;                         /* 狀態列用的電量（快取，每分鐘與每次 sys.status 重讀） */
+    int bat_charging;                    /* 同一份快取：ew_status.charging（1＝有外部供電、0＝沒有、-1＝不知道） */
     uint32_t bat_at;
     int bat_valid;
     uint8_t cell_up, borrow_up;          /* 最近一次讀 plat.status 時 4G、借網路的狀態（和電量同一份快取） */
@@ -456,7 +457,7 @@ void ew_chrome_forget_hits(ew_system *s);                                       
 int ew_chrome_touch(ew_system *s, int kind, int x, int y);                        /* 觸控落在外框上？回 1＝系統處理了（或吃掉了），不要送給 app */
 void ew_chrome_refresh(ew_system *s, int force);                                  /* 外框的內容和畫上去的不一樣了（分鐘、未讀、網路、電量）就用最後一張畫面重畫；force＝一定重畫 */
 void ew_chrome_resample(ew_system *s);                                            /* 4G、借網路的狀態變了：重讀平台狀態 */
-void ew_chrome_note_battery(ew_system *s, int pct);                               /* 有人剛讀過電量（sys.status）：更新狀態列的快取 */
+void ew_chrome_note_status(ew_system *s, const ew_status *st);                               /* 有人剛讀過電量（sys.status）：更新狀態列的快取 */
 /* store.c：weave.store 的持久化（app 啟動時讀、改了在這一輪結束時存） */
 void ew_store_load(ew_system *s, const ew_app_def *def);
 void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil);   /* op=store_set 進來 */

@@ -127,6 +127,8 @@
 #   - sys.apps.list 的 AppEntry 多選用的 store、bytes、prev_bytes、data_bytes、lua_peak_kb（每個 app 佔的空間與 Lua 記憶體最高用量）；sys.app.get 多選用的 lua_kb、lua_peak_kb、lua_limit_kb（前景 app 自己的 Lua 記憶體）。
 #   - node.sleep 的 woke.power（PowerRecord）多選用的 wakes（醒來次數）與 wifi_ms（Wi-Fi 開著的毫秒），都是自開機起的累計值；sys.status.power 讀的和 woke 送的是同一份紀錄。
 #   全部是新方法、新型別與選用欄位：舊 app 照跑，所以 contract_version 不變。權限和 sys.status 一樣：只讀、不詢問。舊 Hub 的嚴格驗證會拒絕帶 wakes、wifi_ms 的 woke（和當初加 power、lat 一樣）：先更新 Hub 再更新韌體。
+# 充電狀態（2026-11-25，UI-CHARGE）：sys.status.get 多選用的 charging（有外部供電：充電中，或充滿了還插著；這台沒有偵測就省略）。裝置的狀態列用同一個值，插著電時正極接出一條線。
+#   是平台已經在用的那個判斷（和電源紀錄的 vbus 同一個來源），系統層不另算。新的選用欄位：舊 app 照跑，所以 contract_version 不變。
 # 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
 #   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
 #   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位；只走呼叫端→Hub，Hub 不轉送給目標節點（docs/reference/rpc-request.md）。
@@ -890,9 +892,9 @@ summary = "這台裝置自己的事實（關於本機用）：名稱、版本、
 permission = "read"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."sys.status".methods.get]
-  summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。heap_min_kb 是開機以來內部 RAM 最低的剩餘、psram_free_kb 是 PSRAM 剩餘（KB），讀不到就省略；reboots_24h 是最近 24 小時開機次數（時鐘還沒校準就省略；和 sys.settings.info 的是同一個數）。"
+  summary = "battery 是百分比（讀不到＝-1）；boots 是第幾次開機（不知道＝0）；reset 是這次開機的原因（契約的 ResetReason 名字，不知道＝空字串）；heap_free_kb 是內部 RAM 剩餘（KB，不知道＝-1）。heap_min_kb 是開機以來內部 RAM 最低的剩餘、psram_free_kb 是 PSRAM 剩餘（KB），讀不到就省略；reboots_24h 是最近 24 小時開機次數（時鐘還沒校準就省略；和 sys.settings.info 的是同一個數）；charging 是有外部供電（充電中，或充滿了還插著；這台沒有偵測就省略），狀態列畫的是同一個值。"
   args   = {}
-  result = { name = "text", version = "text", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int", heap_min_kb = "int?", psram_free_kb = "int?", reboots_24h = "int?" }
+  result = { name = "text", version = "text", battery = "int", boots = "int", reset = "text", uptime_s = "int", heap_free_kb = "int", heap_min_kb = "int?", psram_free_kb = "int?", reboots_24h = "int?", charging = "bool?" }
 
   [capability."sys.status".methods.storage]
   summary = "SD 卡與內建儲存各自的已用與總量。沒有這個儲存或卡不在，present＝false、沒有數字。數字是系統層在背景量好的快取（不在這一次呼叫裡掃卡）：第一次問時 ready＝false、sd／internal 還沒有數字，過一兩秒再問；SD 插拔、安裝或移除 app 之後會重量，其餘最多 10 分鐘更新一次。"

@@ -8,7 +8,7 @@
  * 場景最後一張（pre-compose）記在 s->lastshow：分鐘到了、未讀數或連線變了，系統拿它重畫外框（ew_chrome_refresh），不用 app 重畫。
  *
  * 版面（寬高是板子宣告的場景，1 bit；下面的 y 是由上往下的位置）：
- *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池、網路、鈴鐺與未讀數；y＝36–37 一條粗線。
+ *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路、鈴鐺與未讀數；y＝36–37 一條粗線。
  *   標題列 y＝38–97（full）：28 px 標題（有返回箭頭時右移）、右邊的齒輪（app 有設定頁才有）、y＝96–97 一條線。
  *   軟鍵窄帶（有標籤時）：最下面 36 px。 */
 #include <stdio.h>
@@ -26,6 +26,9 @@ static const char *const ART_BELL[] = {"......####......", "....########....", "
                                         "..############..", ".##############.", ".##############.", "################", "................", "......####......", "......####......"};
 static const char *const ART_WIFI[] = {"..############..", ".##############.", "###..........###", "................", "....########....", "...##########...", "..###......###..",
                                         "................", ".....######.....", "....########....", "................", "......####......", "......####......"};
+/* 實心小閃電（11×16）：有外部供電時畫在電池圖示的左邊 */
+static const char *const ART_BOLT[] = {"...........", "......###..", ".....###...", ".....###...", "....###....", "...###.....", "..####.....", "..########.", ".########..",
+                                        ".....####..", "....####...", "....###....", "....###....", "....##.....", "...##......", "..........."};
 static const char *const ART_GEAR[] = {".......##.......", "..##...##...##..", ".####.####.####.", "..############..", "...####..####...", ".#####....#####.", "..####....####..",
                                         "####........####", "####........####", "..####....####..", ".#####....#####.", "...####..####...", "..############..", ".####.####.####.", "..##...##...##..", ".......##......."};
 
@@ -72,7 +75,15 @@ void ew_chrome_reset(ew_system *s, const ew_app_def *def)
 
 /* ---- 資料來源（狀態列畫什麼） */
 
-/* 電量與 4G、借網路的狀態：plat.status 要讀電量計（I2C），所以快取 30 秒；整分鐘與 sys.status 會更新它 */
+/* 電量、外部供電與 4G、借網路的狀態：plat.status 要讀電量計（I2C），所以快取 30 秒；整分鐘、sys.status 與外部供電的邊緣（ew_system_charging_changed）會更新它 */
+static void apply_status(ew_system *s, const ew_status *st)
+{
+    s->bat_pct = st->battery;
+    s->bat_charging = st->charging;
+    s->cell_up = st->cellular != 0;
+    s->borrow_up = st->borrowed != 0;
+}
+
 static void sample_status(ew_system *s, int force)
 {
     const uint32_t now = s->p.now_ms(s->p.ctx);
@@ -83,16 +94,16 @@ static void sample_status(ew_system *s, int force)
     s->bat_valid = 1;
     s->bat_at = now;
     s->bat_pct = -1;
+    s->bat_charging = -1;
     s->cell_up = s->borrow_up = 0;
     if (s->p.status != NULL) {
         ew_status st;
         memset(&st, 0, sizeof(st));
         st.battery = -1;
+        st.charging = -1;
         st.heap_free_kb = -1;
         s->p.status(s->p.ctx, &st);
-        s->bat_pct = st.battery;
-        s->cell_up = st.cellular != 0;
-        s->borrow_up = st.borrowed != 0;
+        apply_status(s, &st);
     }
 }
 
@@ -101,11 +112,11 @@ void ew_chrome_resample(ew_system *s)
     sample_status(s, 1);
 }
 
-void ew_chrome_note_battery(ew_system *s, int pct)
+void ew_chrome_note_status(ew_system *s, const ew_status *st)
 {
     s->bat_valid = 1;
     s->bat_at = s->p.now_ms(s->p.ctx);
-    s->bat_pct = pct;
+    apply_status(s, st);
 }
 
 typedef struct {
@@ -113,6 +124,7 @@ typedef struct {
     unsigned unread;
     int link;
     int battery;
+    int charging;
 } bar_data;
 
 static void bar_read(ew_system *s, bar_data *d)
@@ -129,6 +141,7 @@ static void bar_read(ew_system *s, bar_data *d)
     d->unread = ew_notify_unread(s);
     d->link = ew_net_link(s);
     d->battery = s->bat_pct;
+    d->charging = s->bat_charging == 1;
 }
 
 static uint32_t fnv(uint32_t h, uint32_t v)
@@ -151,6 +164,7 @@ static uint32_t bar_sig(const ew_system *s, const bar_data *d)
     h = fnv(h, d->unread);
     h = fnv(h, (uint32_t)d->link);
     h = fnv(h, (uint32_t)(d->battery + 1));
+    h = fnv(h, (uint32_t)d->charging);
     h = fnv(h, s->chrome_mode);
     h = fnv(h, s->chrome_back);
     h = fnv(h, ew_softkeys_active(s));
@@ -182,7 +196,7 @@ static void set_hit(int16_t *hit, int x, int y, int w, int h)
     hit[3] = (int16_t)h;
 }
 
-/* 狀態列：左邊時間，右邊由右往左 電量％、電池、網路、鈴鐺與未讀數；擦白在前、粗線在後 */
+/* 狀態列：左邊時間，右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路、鈴鐺與未讀數；擦白在前、粗線在後 */
 static void build_bar(ew_items *c, const bar_data *d)
 {
     ew_system *s = c->s;
@@ -199,7 +213,13 @@ static void build_bar(ew_items *c, const bar_data *d)
         snprintf(buf, sizeof(buf), "%d%%", d->battery);
         w = ew_items_text(c, BAR_TEXT_PX, buf, x, 8, 80, 1, NULL);
         x -= w + 4;
-        x = add_battery(c, x, 18, d->battery) - 10;
+        x = add_battery(c, x, 18, d->battery);
+        if (d->charging) {                                                       /* 有外部供電（充電中或充滿還插著）：電池左邊一個實心閃電 */
+            x -= 4;
+            w = ew_items_art(c, ART_BOLT, 16, x - 11, 10);
+            x -= (w > 0 ? w : 11);
+        }
+        x -= 10;
     }
     if (d->link == EW_LINK_CELLULAR) {
         w = ew_items_text(c, BAR_TEXT_PX, "4G", x, 8, 60, 1, NULL);

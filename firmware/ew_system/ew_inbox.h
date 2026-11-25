@@ -17,7 +17,7 @@ extern "C" {
 
 #define EW_INBOX 48
 
-enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE, EW_EV_LOCK_CLOCK };
+enum { EW_EV_KEY = 1, EW_EV_TOUCH, EW_EV_DATA, EW_EV_HUB, EW_EV_LOCK, EW_EV_POWER_CLICK, EW_EV_POWER_WAKE, EW_EV_LOCK_REDRAW, EW_EV_NET, EW_EV_SYNC, EW_EV_REMOTE, EW_EV_LOCK_CLOCK, EW_EV_CHARGE };
 #define EW_TOUCH_MOVE 3                   /* touch kind (contract TouchKind): 1 tap, 2 down, 3 move, 4 up */
 
 typedef struct {
