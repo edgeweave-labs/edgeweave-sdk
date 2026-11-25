@@ -189,20 +189,21 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     }
     memset(&st, 0, sizeof(st));
     st.battery = -1;
+    st.charging = -1;
     st.heap_free_kb = -1;
     st.heap_min_kb = -1;
     st.psram_free_kb = -1;
     if (s->p.status != NULL) {
         s->p.status(s->p.ctx, &st);
     }
-    ew_chrome_note_battery(s, st.battery);                  /* 狀態列與 sys.status 讀同一個來源、同一個值 */
+    ew_chrome_note_status(s, &st);                  /* 狀態列與 sys.status 讀同一個來源、同一個值 */
     if (!is_get) {
         return strcmp(method, "storage") == 0 ? ew_res_storage(s) : ew_res_power(s, st.battery);
     }
     {
         int known;
         const unsigned reboots = ew_settings_reboots_24h(s, &known);
-        extra = (st.heap_min_kb >= 0 ? 1u : 0u) + (st.psram_free_kb >= 0 ? 1u : 0u) + (known ? 1u : 0u);
+        extra = (st.heap_min_kb >= 0 ? 1u : 0u) + (st.psram_free_kb >= 0 ? 1u : 0u) + (known ? 1u : 0u) + (st.charging >= 0 ? 1u : 0u);
         reboots_24h = known ? (int)reboots : -1;
     }
     up_s = (s->p.now_ms(s->p.ctx) - s->boot_ms) / 1000u;
@@ -233,6 +234,10 @@ size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, siz
     if (reboots_24h >= 0) {
         ncbor_w_text(&w, "reboots_24h");
         ncbor_w_int(&w, reboots_24h);
+    }
+    if (st.charging >= 0) {
+        ncbor_w_text(&w, "charging");
+        ncbor_w_bool(&w, st.charging != 0);
     }
     return finish(s, &w);
 }

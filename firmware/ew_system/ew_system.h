@@ -88,6 +88,7 @@ typedef struct {
     int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
     int borrowed;                 /* 借別的節點的網路（NET-3 之前一律 0） */
     int battery;                  /* 百分比；讀不到＝-1 */
+    int charging;                 /* 有外部供電（充電中，或充滿了還插著）＝1；沒有＝0；這台沒有偵測＝-1。只填平台已經在用的那個判斷，系統層不另算（狀態列的充電線、sys.status.get 的 charging 讀的都是它） */
     unsigned boots;               /* 第幾次開機；不知道＝0 */
     const char *reset;            /* 這次開機的原因（ResetReason 名字）；不知道＝NULL */
     int heap_free_kb;             /* 內部 RAM 剩餘；不知道＝-1 */
@@ -206,6 +207,9 @@ void ew_system_hub_changed(ew_system *s, int connected);
 /* Wi-Fi 狀態變了（Wi-Fi 事件的 task 呼叫；up＝已拿到 IP）。和 ew_system_hub_changed 一樣：旗標真的翻轉時，系統層（1）向前景 app 發 sys.status 的 changed 資料點
  * （{wifi, hub}，app 用 status:on("changed", fn) 訂閱），（2）把「小工具快照已過期」記下來，下一次回首頁的快照更新（pass）不受 20 秒間隔限制。沒有翻轉就什麼都不做。 */
 void ew_system_wifi_changed(ew_system *s, int up);
+
+/* 外部供電插上或拔掉了（平台自己的偵測邊緣時呼叫；ew_status.charging 就是那個判斷）：狀態列的充電線跟著畫上去或拿掉，只重畫狀態列那一塊，沒有變就不重畫（墨水屏）。任何 task 都可以呼叫。 */
+void ew_system_charging_changed(ew_system *s);
 
 /* 4G 或借來的網路連上／斷了（NET-1、NET-3 的平台呼叫；Wi-Fi 用 ew_system_wifi_changed）：下一次讀 ew_status 時 cellular／borrowed 有新值，系統層向前景 app 發 net.status 的 changed、狀態列的網路圖示跟著重畫。 */
 void ew_system_link_changed(ew_system *s);

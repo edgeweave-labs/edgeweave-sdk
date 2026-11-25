@@ -79,6 +79,7 @@
 "docs/metalio-ota-drill.md" = "metalio"
 
 [tests]
+"tests/test_charge_status.py" = "sdk"
 "tests/test_ew_inbox.py" = "sdk"
 "tests/test_ew_latency_why.py" = "sdk"
 "tests/test_ew_pivot.py" = "sdk"

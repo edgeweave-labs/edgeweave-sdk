@@ -329,6 +329,16 @@ void ew_system_wifi_changed(ew_system *s, int up)
     }
 }
 
+void ew_system_charging_changed(ew_system *s)
+{
+    ew_ev e;
+
+    memset(&e, 0, sizeof(e));
+    e.type = EW_EV_CHARGE;
+    e.t = s->p.now_ms(s->p.ctx);
+    ew_push_event(s, &e);
+}
+
 void ew_system_link_changed(ew_system *s)
 {
     post_status_changed(s);
@@ -706,6 +716,12 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 ew_fg_after_turn(s);
             }
             ew_chrome_refresh(s, 0);          /* 狀態列的網路圖示 */
+        }
+        break;
+    case EW_EV_CHARGE:
+        ew_chrome_resample(s);                  /* 外部供電的邊緣：先讀新值（待機中也讀，解鎖時的狀態列才是對的），前景在用才重畫狀態列；內容沒變就不刷 */
+        if (s->fg_kind == EW_FG_APP && !s->standby) {
+            ew_chrome_refresh(s, 0);
         }
         break;
     case EW_EV_SYNC:
