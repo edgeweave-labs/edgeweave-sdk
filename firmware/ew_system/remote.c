@@ -703,6 +703,14 @@ static int ask_hub(ew_system *s, int release, const ew_app_def *def, uint8_t **r
     if (s->node->hub_id == 0u) {
         return -1;
     }
+    if (!release) {
+        node_ota_view v;
+        node_ota_view_get(s->node, &v);            /* not under ew_lock: the net task takes the node's lock first, then ours (the hooks) */
+        if (v.state == NODE_OTA_DOWNLOADING || v.state == NODE_OTA_CHECKING || v.state == NODE_OTA_REBOOTING) {
+            ew_logf(s, "remote: no bind while a firmware update comes in (node_core sends no calls to the Hub then); the app starts with the Hub's capabilities offline");
+            return -1;                             /* the answer would only come when the update is over: the app would stand still for EW_BIND_WAIT_MS */
+        }
+    }
     if (release) {
         ncbor_w w;
         ncbor_w_init(&w, s->argbuf, EW_ARG_MAX);

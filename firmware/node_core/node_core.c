@@ -1450,17 +1450,21 @@ static int hexval_(char c)
     return -1;
 }
 
-static int reply_ota(node *n, uint64_t id, int ok, const char *error, int have_received)
+static int reply_ota_defer(node *n, uint64_t id, int ok, const char *error, int have_received, const char *defer)
 {
     ncbor_w w;
 
-    /* have_received：連同「節點真正收到哪」一起回（失敗時也回，Hub 靠它從那裡接著送，不用整個重來） */
-    reply_head(&w, n, id, 1u + (ok ? 0u : 1u) + (have_received ? 1u : 0u));
+    /* have_received：連同「節點真正收到哪」一起回（失敗時也回，Hub 靠它從那裡接著送，不用整個重來）。defer：現在不收的原因碼（ask），沒有就 NULL */
+    reply_head(&w, n, id, 1u + (ok ? 0u : 1u) + (have_received ? 1u : 0u) + (defer != NULL ? 1u : 0u));
     ncbor_w_text(&w, "ok");
     ncbor_w_bool(&w, ok);
     if (!ok) {
         ncbor_w_text(&w, "error");
         ncbor_w_text(&w, error != NULL ? error : "ota_error");
+    }
+    if (defer != NULL) {
+        ncbor_w_text(&w, "defer");
+        ncbor_w_text(&w, defer);
     }
     if (have_received) {
         ncbor_w_text(&w, "received");
@@ -1469,12 +1473,69 @@ static int reply_ota(node *n, uint64_t id, int ok, const char *error, int have_r
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
-static void ota_drop(node *n)
+static int reply_ota(node *n, uint64_t id, int ok, const char *error, int have_received)
+{
+    return reply_ota_defer(n, id, ok, error, have_received, NULL);
+}
+
+/* 放掉進行中的推送。failed＝這是一次失敗（斷線、逾時、寫入或驗證不過）：記下來，更新畫面才說得出「沒更新成功」；使用者取消（abort 的 reason＝cancelled）與救援不是失敗。 */
+static void ota_drop(node *n, int failed)
 {
     if (n->ota_active && n->plat.ota_abort != NULL) {
         n->plat.ota_abort(n->plat.ctx);
     }
+    if (n->ota_active && failed) {
+        n->ota_failed = 1;
+    }
     n->ota_active = 0;
+}
+
+void node_ota_view_get(node *n, node_ota_view *out)
+{
+    lock_(n);
+    memset(out, 0, sizeof(*out));
+    out->received = n->ota_received;
+    out->size = n->ota_size;
+    snprintf(out->to, sizeof(out->to), "%s", n->ota_to);
+    if (n->ota_finished && n->ota_restart) {
+        out->state = NODE_OTA_REBOOTING;
+    } else if (n->ota_active) {
+        out->state = n->ota_received >= n->ota_size ? NODE_OTA_CHECKING : NODE_OTA_DOWNLOADING;
+        out->elapsed_ms = now(n) - n->ota_t0;
+    } else if (n->ota_failed) {
+        out->state = NODE_OTA_FAILED;
+    } else {
+        out->to[0] = '\0';
+        out->received = out->size = 0u;
+    }
+    unlock_(n);
+}
+
+int node_ota_cancel(node *n)
+{
+    int rc;
+
+    lock_(n);
+    if (!n->ota_active) {
+        rc = -2;
+    } else if (n->ota_received >= n->ota_size) {
+        rc = -1;
+    } else {
+        ota_drop(n, 0);
+        n->ota_cancelled = 1;
+        n->ota_failed = 0;
+        logf_(n, "ota: cancelled on the device, keeping current firmware");
+        rc = 0;
+    }
+    unlock_(n);
+    return rc;
+}
+
+void node_ota_ack(node *n)
+{
+    lock_(n);
+    n->ota_failed = 0;
+    unlock_(n);
 }
 
 /* 目前韌體的身分（status 與開機 log 共用）：fw_version 是 cfg.fw_version（發行版號，OTA 比的就是它），
@@ -1517,9 +1578,9 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
     ncbor_r r;
     uint64_t pairs, i;
     int64_t size = 0;
-    const char *sha = NULL;
-    size_t sha_len = 0;
-    int k;
+    const char *sha = NULL, *ver = NULL;
+    size_t sha_len = 0, ver_len = 0;
+    int k, confirmed = 0;
 
     ncbor_r_init(&r, q->args, q->args_len);
     if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
@@ -1529,6 +1590,10 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
         if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
         if (ncbor_text_is(key, kl, "size")) {
             if (ncbor_r_int(&r, &size) != 0) { return reply_error(n, q->id, "bad_args: size"); }
+        } else if (ncbor_text_is(key, kl, "version")) {
+            if (ncbor_r_text(&r, &ver, &ver_len) != 0) { return reply_error(n, q->id, "bad_args: version"); }
+        } else if (ncbor_text_is(key, kl, "confirmed")) {
+            if (ncbor_r_bool(&r, &confirmed) != 0) { return reply_error(n, q->id, "bad_args: confirmed"); }
         } else if (ncbor_text_is(key, kl, "sha256")) {
             if (ncbor_r_text(&r, &sha, &sha_len) != 0) { return reply_error(n, q->id, "bad_args: sha256"); }
         } else if (ncbor_r_skip(&r) != 0) {
@@ -1546,6 +1611,14 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
         if (hi < 0 || lo < 0) { return reply_ota(n, q->id, 0, "bad_ota: sha256 is not hex", 0); }
         n->ota_expect[k] = (uint8_t)(hi * 16 + lo);
     }
+    if (n->plat.ota_ask != NULL) {
+        char to[sizeof(n->ota_to)];
+        snprintf(to, sizeof(to), "%.*s", (int)(ver_len < sizeof(to) - 1u ? ver_len : sizeof(to) - 1u), ver != NULL ? ver : "");
+        if (n->plat.ota_ask(n->plat.ctx, to, (uint32_t)size, confirmed) != 0) {
+            logf_(n, "ota: waiting for the owner (%s)", to);
+            return reply_ota_defer(n, q->id, 0, "ota_deferred: waiting for the owner", 0, "ask");   /* nothing was started: the owner says yes on the device, then the Hub pushes again with confirmed */
+        }
+    }
     if (n->plat.ota_gate != NULL) {
         char why[96], msg[128];
         why[0] = '\0';
@@ -1555,7 +1628,7 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
             return reply_ota(n, q->id, 0, msg, 0);   /* nothing was started: the Hub asks again later */
         }
     }
-    ota_drop(n);
+    ota_drop(n, 0);
     if (n->plat.ota_begin(n->plat.ctx, (uint32_t)size) != 0) {
         return reply_ota(n, q->id, 0, "ota_begin_failed: image does not fit the inactive slot", 0);
     }
@@ -1563,6 +1636,11 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
     n->ota_received = 0;
     n->ota_progress = 0;
     n->ota_last = now(n);
+    n->ota_t0 = n->ota_last;
+    n->ota_finished = 0;
+    n->ota_failed = 0;
+    n->ota_cancelled = 0;
+    snprintf(n->ota_to, sizeof(n->ota_to), "%.*s", (int)(ver_len < sizeof(n->ota_to) - 1u ? ver_len : sizeof(n->ota_to) - 1u), ver != NULL ? ver : "");
     node_sha256_init(&n->ota_sha);
     n->ota_active = 1;
     logf_(n, "ota: begin %u bytes", (unsigned)n->ota_size);
@@ -1591,12 +1669,14 @@ static int rpc_fw_chunk(node *n, const rpc_req *q)
             return reply_error(n, q->id, "bad_args");
         }
     }
-    if (!n->ota_active) { return reply_ota(n, q->id, 0, "ota_not_started", 0); }
+    if (!n->ota_active) {
+        return reply_ota(n, q->id, 0, n->ota_cancelled ? "ota_cancelled: the owner cancelled the update on the device" : "ota_not_started", 0);
+    }
     if (data == NULL || offset != (int64_t)n->ota_received || n->ota_received + dlen > n->ota_size) {
         return reply_ota(n, q->id, 0, "bad_ota: chunk offset or length does not match progress", 1);
     }
     if (n->plat.ota_write(n->plat.ctx, n->ota_received, data, dlen) != 0) {
-        ota_drop(n);
+        ota_drop(n, 1);
         return reply_ota(n, q->id, 0, "ota_write_failed", 0);
     }
     node_sha256_update(&n->ota_sha, data, dlen);
@@ -1621,20 +1701,21 @@ static int rpc_fw_finish(node *n, const rpc_req *q)
 
     if (!n->ota_active) { return reply_ota(n, q->id, 0, "ota_not_started", 0); }
     if (n->ota_received != n->ota_size) {
-        ota_drop(n);
+        ota_drop(n, 1);
         return reply_ota(n, q->id, 0, "bad_ota: received length does not match size", 0);
     }
     node_sha256_final(&n->ota_sha, digest);
     if (!node_ct_equal(digest, n->ota_expect, 32u)) {
         logf_(n, "ota: sha256 mismatch, keeping current firmware");
-        ota_drop(n);
+        ota_drop(n, 1);
         return reply_ota(n, q->id, 0, "sha256_mismatch: image discarded, current firmware kept", 0);
     }
     if (n->plat.ota_finish(n->plat.ctx) != 0) {
-        ota_drop(n);
+        ota_drop(n, 1);
         return reply_ota(n, q->id, 0, "ota_finish_failed: boot partition not switched", 0);
     }
     n->ota_active = 0;
+    n->ota_finished = 1;
     n->ota_restart = 1;
     logf_(n, "ota: verified, rebooting into new firmware");
     return reply_ota(n, q->id, 1, NULL, 0);
@@ -1642,7 +1723,7 @@ static int rpc_fw_finish(node *n, const rpc_req *q)
 
 static int rpc_fw_abort(node *n, const rpc_req *q)
 {
-    ota_drop(n);
+    ota_drop(n, 1);                       /* the Hub aborts a push that failed on its side: that is a failure (the owner's cancel is node_ota_cancel, on the device) */
     return reply_ota(n, q->id, 1, NULL, 0);
 }
 
@@ -1661,7 +1742,7 @@ static int rpc_fw_rescue(node *n, const rpc_req *q)
     if (n->plat.ota_boot_factory == NULL) {
         return reply_ota(n, q->id, 0, "not_supported: this node has no factory image to rescue into", 0);
     }
-    ota_drop(n);
+    ota_drop(n, 0);
     n->ota_rescue = 1;
     n->ota_restart = 1;
     logf_(n, "rescue: rebooting into the factory image");
@@ -2781,7 +2862,7 @@ static void link_down(node *n)
     /* 連線沒了就沒有人會再送下一塊：半份 OTA 要在這裡放掉（abort＝關掉平台端開著的寫入）。
      * 2026-11-19 真機：OTA 中途連線被 RESET，ota_active 在下一輪開頭被直接歸零，卻沒有呼叫 ota_abort，
      * 平台（Molt 的 PushUpdate）那邊還開著上一份，之後每次 begin 都被判「忙碌」拒絕，只有重開機才清得掉。 */
-    ota_drop(n);
+    ota_drop(n, 1);
     n->plat.net_close(n->plat.ctx);
     n->opened = 0;
     remote_fail_all(n);                      /* 還在等回覆的呼叫：連線沒了，不會有回覆了 */
@@ -2966,8 +3047,8 @@ static int node_cycle_once(node *n)
     lock_(n);                                /* 一輪開頭：重設結果與狀態、從存檔還原畫面（和 node_local_call 共用這些） */
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0; n->hub_settled = 0;
-    ota_drop(n);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
-    n->ota_active = 0; n->ota_restart = 0; n->ota_rescue = 0; n->wired_again = 0; n->hold_t = 0u;
+    ota_drop(n, 1);                             /* 上一輪若在 OTA 中途結束，平台端那份先收掉再歸零旗標 */
+    n->ota_active = 0; n->ota_restart = 0; n->ota_finished = 0; n->ota_rescue = 0; n->wired_again = 0; n->hold_t = 0u;
     n->t_start = now(n);
     reason = n->plat.wake_reason(n->plat.ctx);
     if (n->checkin_pending) {
@@ -3082,7 +3163,7 @@ static int node_cycle_once(node *n)
                     logf_(n, "ota: idle timeout, keeping current firmware (t=%lu last=%lu idle_ms=%lu active=%d)",
                            (unsigned long)t, (unsigned long)n->ota_last, (unsigned long)n->cfg.ota_idle_ms,
                            n->ota_active ? 1 : 0);
-                    ota_drop(n);
+                    ota_drop(n, 1);
                     if (!n->answered) {
                         n->answered = 1;
                         n->answer_t = t != 0u ? t : 1u;
@@ -3415,7 +3496,7 @@ int node_request_rescue(node *n)
         return -1;
     }
     lock_(n);
-    ota_drop(n);
+    ota_drop(n, 0);
     logf_(n, "rescue: requested on the device, rebooting into the factory image");
     unlock_(n);
     (void)node_persist_flush(n);

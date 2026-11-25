@@ -288,7 +288,11 @@ void ew_system_app_removed(ew_system *s, const char *app_id);
 
 /* ---- 設定（prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
-enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_COUNT };
+enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_UPDATE, EW_SYSSET_COUNT };
+/* 更新方式（EW_SYSSET_UPDATE 的選項編號）：自動＝條件允許就裝；先問我＝Hub 公告新版時只通知，使用者在裝置上按「現在更新」才收。 */
+enum { EW_UPDATE_AUTO = 0, EW_UPDATE_ASK = 1 };
+/* node_core 的 ota_ask 鉤子（網路 task 呼叫）：「先問我」而使用者還沒按（confirmed＝0）就回 1（node_core 回 ota_deferred、defer＝ask），並替這個版本發一則「有新版」通知（每個版本這次開機一次）；否則 0。電量不在這裡，是 ota_gate 的事。 */
+int ew_system_ota_ask(ew_system *s, const char *version, uint32_t size, int confirmed);
 /* 某項系統設定目前選的選項編號（任何 task 都可以呼叫：一個位元組）。 */
 int ew_system_setting(const ew_system *s, int which);
 /* 待機分鐘（設定頁的選項）：電源政策（power_policy）的 standby_min。 */

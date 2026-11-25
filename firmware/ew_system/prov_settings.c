@@ -40,6 +40,7 @@ static const sys_item k_sys[EW_SYSSET_COUNT] = {
     {"standby", "待機時間", 3, 1, {"1 分鐘", "3 分鐘", "10 分鐘"}},
     {"sync", "同步", EW_SYNC_MODES, EW_SYNC_DEFAULT, {"即時", "每 15 分鐘", "每小時"}},   /* 選項編號＝EW_SYNC_*（power_policy.h）；週期的數字只在 ew_power_sync_period_ms */
     {"notify", "要我決定的", 2, 0, {"震動", "不震"}},
+    {"update", "更新方式", 2, EW_UPDATE_AUTO, {"自動", "先問我"}},   /* 選項編號＝EW_UPDATE_*；行為在 ew_update.c（ew_system_ota_ask） */
 };
 static const unsigned k_ghost_scale_pct[3] = {200u, 100u, 50u};   /* 殘影清除 少／平衡／多：殘影債門檻（板子宣告的 ghost_low、ghost_hard）的比例；少＝門檻放寬一倍、少洗，多＝減半、多洗 */
 static const unsigned k_standby_min[3] = {1u, 3u, 10u};
@@ -1008,6 +1009,14 @@ static size_t sys_open(ew_system *s, const sargs *a)
     }
     if (s->fg_def == NULL || !s->fg_def->system) {
         return fail(s, "denied: 只有系統 app 可以打開設定頁");
+    }
+    if (a->idn == 7 && memcmp(a->id, "@update", 7) == 0) {          /* 設定的更新頁（不是哪個 App 的設定） */
+        if (ew_app_find(s, "settings") == NULL) {
+            return fail(s, "這個映像沒有設定 app");
+        }
+        snprintf(s->open_arg, sizeof(s->open_arg), "@update");
+        snprintf(s->pending_launch, sizeof(s->pending_launch), "settings");
+        return ok_result(s);
     }
     def = find_app(s, a->id, a->idn);
     if (def == NULL) {

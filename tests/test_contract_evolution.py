@@ -5,6 +5,7 @@
   The same version (or older, or undeclared) with an undefined field is a mistake and is refused as before.
 - Without a declared peer version (apps' tests, CI, everything that is not "a node sent this") the checker is fully strict.
 """
+import copy
 import unittest
 
 import contract
@@ -132,6 +133,52 @@ class RealContract(unittest.TestCase):
     def test_the_default_checker_is_not_tolerant(self):
         self.assertFalse(contract.checker().tolerant)
         self.assertFalse(contract.checker(lenient=True).tolerant)
+
+class FirmwareBeginDefer(unittest.TestCase):
+    """UI-UPDATE: `sys.firmware.begin` answers with an optional `defer` (the device does not take the update now, and why). It is a field a device sends to the Hub, so the contract version was raised:
+    a Hub built against the contract before it (simulated: the shipped contract with its version one lower and the field removed) must tolerate the field from a device that declares the newer version,
+    and must still refuse an unknown field from a device that declares its own version. The new `error` prefix `ota_cancelled:` is no field at all."""
+
+    def setUp(self):
+        T.forget_unknown_fields()
+        self.new = contract.load()
+        self.begin = self.new["capabilities"]["sys.firmware"]["methods"]["begin"]
+        self.assertIn("defer", self.begin["result"])
+        self.old = copy.deepcopy(self.new)
+        self.old["version"] = self.new["version"] - 1                                  # the Hub that predates the field
+        del self.old["capabilities"]["sys.firmware"]["methods"]["begin"]["result"]["defer"]
+        self.result = {"ok": False, "error": "ota_deferred: waiting for the owner", "defer": "ask"}
+
+    def hub(self, peer_version, peer="pda-1"):
+        return T.Checker(self.old, peer=peer, peer_version=peer_version)
+
+    def test_the_version_was_raised_with_the_field(self):
+        self.assertGreaterEqual(self.new["version"], 2)
+
+    def test_an_older_hub_tolerates_defer_from_a_device_that_declares_the_newer_version(self):
+        with self.assertLogs("edgeweave.contract", "INFO"):
+            out = self.hub(self.new["version"]).fields(self.old["capabilities"]["sys.firmware"]["methods"]["begin"]["result"], self.result, "result")
+        self.assertEqual(out, {"ok": False, "error": "ota_deferred: waiting for the owner"})        # accepted, the field ignored
+
+    def test_the_same_hub_refuses_an_unknown_field_from_a_device_that_declares_its_own_version(self):
+        old_result = self.old["capabilities"]["sys.firmware"]["methods"]["begin"]["result"]
+        for declared in (self.old["version"], self.old["version"] - 1, None):
+            with self.assertRaisesRegex(ValueError, "defer", msg=repr(declared)):
+                self.hub(declared).fields(old_result, self.result, "result")
+        with self.assertRaises(ValueError):
+            self.hub(self.new["version"]).fields(old_result, dict(self.result, ok="yes"), "result")      # known fields stay strict whatever the device declares
+
+    def test_the_current_hub_takes_defer_from_a_device_of_its_own_version(self):
+        ck = T.Checker(self.new, peer="pda-1", peer_version=self.new["version"])
+        self.assertEqual(ck.fields(self.begin["result"], self.result, "result"), self.result)
+        with self.assertRaises(ValueError):
+            ck.fields(self.begin["result"], dict(self.result, defer=5), "result")
+
+    def test_a_cancelled_chunk_is_a_plain_failure_to_an_older_hub(self):
+        """The reply of a chunk after the owner cancelled: ok=false and an error text, no new field: the strict checker of the older Hub passes it."""
+        chunk = self.old["capabilities"]["sys.firmware"]["methods"]["chunk"]["result"]
+        reply = {"ok": False, "error": "ota_cancelled: the owner cancelled the update on the device"}
+        self.assertEqual(self.hub(None).fields(chunk, reply, "result"), reply)
 
 
 if __name__ == "__main__":

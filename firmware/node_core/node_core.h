@@ -242,6 +242,10 @@ typedef struct {
     /* ota_gate（可為 NULL＝隨時接受）：sys.firmware.begin 收下之前問一次，0＝可以；非 0＝平台現在不要（例如電量太低），理由（一句話）寫進 why（容量 cap）。
      * node_core 回 `ota_deferred: <why>` 並什麼都不開始；Hub 把它當「晚點再來」而不是失敗。要不要、為什麼不要是平台的事，node_core 不認識電池。 */
     int (*ota_gate)(void *ctx, char *why, size_t cap);
+    /* ota_ask（可為 NULL＝從不問）：在 ota_gate 之前問一次，帶上 Hub 要推的版本與大小、以及使用者是不是已經在裝置上說過好（begin 的 confirmed）；0＝繼續；
+     * 非 0＝平台要先問使用者（系統設定「更新方式」是「先問我」）：node_core 回 `ota_deferred: ask`（結果的 defer＝ask）並什麼都不開始。
+     * 平台可以趁這一次記下「有新版」（發通知）；node_core 不知道什麼是設定、什麼是通知。 */
+    int (*ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed);
     /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 會回 no_backlight）：
      * level 已由 node_core 檢查過（spec.min_level 到 100）；backlight_set 回 0 成功並且之後 backlight_get 要回同一個值
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */
@@ -458,7 +462,9 @@ struct node {
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
     uint32_t hold_t;                  /* 電池模式：最近一次還看到「螢幕亮著、不該收尾」的時間（0＝沒有）；收尾的等待從它起算 */
     int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
-    uint32_t ota_size, ota_received, ota_last, ota_progress;
+    uint32_t ota_size, ota_received, ota_last, ota_progress, ota_t0;
+    int ota_finished, ota_failed, ota_cancelled;     /* finish 驗過、等著重開機／最近一次推送沒成功（node_ota_view 的狀態；下一次 begin 或 node_ota_ack 清掉）／使用者在裝置上取消了（下一塊 chunk 回 ota_cancelled，下一次 begin 清掉） */
+    char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
     node_sha256 ota_sha;
     uint8_t ota_expect[32];
 
@@ -535,6 +541,22 @@ void node_last_present(node *n, node_present_stat *out);
 
 /* 工具：node_id 由名稱決定（和 hub/ids.py 的 node_id_for 一致） */
 uint64_t node_id_for_name(const char *name);
+
+/* 韌體 OTA 現在做到哪（任何 task 都可以呼叫）：畫面讀這一份，Hub 的 ota-status 是 Hub 自己推送的紀錄，不是它的來源。
+ * DOWNLOADING 收到的比總數少；CHECKING 收滿了、等 Hub 的 finish（驗 sha256）；REBOOTING 驗過、切好槽、等重開機；FAILED 最近一次推送沒成功（連線斷、逾時、寫入或驗證失敗），
+ * 舊版照常；使用者取消不算（abort 帶 reason＝cancelled）。FAILED 留到 node_ota_ack 或下一次 begin 通過。 */
+enum { NODE_OTA_IDLE = 0, NODE_OTA_DOWNLOADING, NODE_OTA_CHECKING, NODE_OTA_REBOOTING, NODE_OTA_FAILED };
+typedef struct {
+    int state;
+    char to[32];                      /* 目標版本（IDLE 時空字串） */
+    uint32_t received, size;
+    uint32_t elapsed_ms;              /* 從 begin 到現在（DOWNLOADING 與 CHECKING） */
+} node_ota_view;
+void node_ota_view_get(node *n, node_ota_view *out);
+void node_ota_ack(node *n);          /* 失敗的結果看過了：FAILED 變回 IDLE */
+/* 使用者在裝置上取消下載（任何 task 都可以呼叫）：放掉收到一半的映像（舊版不動）、不算失敗；Hub 在下一塊 chunk 的回覆聽到 `ota_cancelled:`。
+ * 只有 DOWNLOADING 做得到：回 0；CHECKING 之後（收滿了）回 -1（too_late）、沒有進行中的回 -2（not_active）。 */
+int node_ota_cancel(node *n);
 
 
 #ifdef __cplusplus

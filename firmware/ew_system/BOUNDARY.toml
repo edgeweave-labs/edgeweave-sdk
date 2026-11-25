@@ -29,6 +29,7 @@
 "firmware/ew_system/ew_swipe.h" = "sdk"
 "firmware/ew_system/ew_sys_priv.h" = "sdk"
 "firmware/ew_system/ew_system.c" = "sdk"
+"firmware/ew_system/ew_update.c" = "sdk"         # sys.update, the update mode "ask me" (ota_ask) and the one record of what the last firmware update did; the screens are the product's system apps
 "firmware/ew_system/ew_system.h" = "sdk"
 "firmware/ew_system/fgapp.c" = "sdk"
 "firmware/ew_system/install.c" = "sdk"         # hub.apps / sys.install: any board that has a store can install apps

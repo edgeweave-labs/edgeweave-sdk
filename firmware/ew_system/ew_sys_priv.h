@@ -27,11 +27,11 @@
 #define EW_MSG_MAX (EW_OUT_MAX + 1024u)
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
-#define EW_MAX_APPS 40        /* 目錄裡最多幾個 app（內建加上各儲存的） */
+#define EW_MAX_APPS 48        /* 目錄裡最多幾個 app（內建加上各儲存的；測試版的模擬器帶 30 多個測試 app，系統 app 多一個就要多留幾個） */
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_REMOTE };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -253,6 +253,18 @@ typedef struct {
     uint8_t *tmp;                        /* 量 weave.store 大小用的暫存（EW_STORE_MAX，PSRAM；量完釋放） */
 } ew_res;
 
+/* 系統更新（ew_update.c）：seen／at／target 是存在 kv 的小紀錄，其餘只在記憶體 */
+typedef struct {
+    char seen[32];                       /* 上次看到跑的版本（空＝還沒有紀錄） */
+    char target[32];                     /* 一次推送要去的版本（下載開始時寫下；空＝沒有） */
+    int64_t at;                          /* seen 第一次被看到的時間（Unix 秒；0＝不知道）＝這個版本裝好的時間 */
+    int64_t done_at;                     /* 這次開機第一次看到「更新成功」的時間：看過（ack）時變成 at，不然要等使用者按好才算成「裝好的時間」 */
+    int loaded;
+    int saw_push;                        /* 這次開機看過那次推送（node_core 回報過下載、檢查、重新開機或失敗） */
+    int raised;                          /* 更新的結果頁這次開機已經帶出來過 */
+    char notified[32];                   /* 「有新版」通知已經為哪個版本發過（這次開機；ew_lock 保護） */
+} ew_upd;
+
 struct ew_system {
     ew_sysplat p;
     node *node;
@@ -407,6 +419,8 @@ struct ew_system {
 
     ew_res res;                          /* 系統資源（resources.c） */
 
+    ew_upd upd;                          /* 系統更新的小紀錄與這次開機的狀態（ew_update.c） */
+
     /* 觀察 */
     unsigned launches, failures, limit_hits, full_refreshes, rescues;
 };
@@ -433,6 +447,12 @@ size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, siz
 size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_status(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, size_t n);
+/* ew_update.c：sys.update、更新方式「先問我」、開機後的更新結果 */
+size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_update_load(ew_system *s);                        /* 開機：讀小紀錄 */
+void ew_update_step(ew_system *s);                        /* ew_system_step 每一輪呼叫 */
+int ew_update_result_pending(const ew_system *s);         /* 有「已更新」或「沒更新成功」還沒給人看 */
+const char *ew_update_boot_app(ew_system *s, const char *home);   /* 開機的第一個前景：有結果就是更新頁，否則 home */
 /* softkeys.c：App 自訂軟鍵 */
 size_t ew_prov_softkeys(ew_system *s, const char *method, const uint8_t *args, size_t n);
 int ew_softkeys_active(const ew_system *s);
