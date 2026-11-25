@@ -137,6 +137,10 @@
 #   - woke 的 power（PowerRecord）加選用的 lat_why（list<LatWhyEntry>?）：自上一次成功回報以來，每種互動（LatKind）造成的刷新各屬於哪一類（LatWhy：partial 局部、debt 小更新碰到債太高的格子而整頁、
 #     piggyback 搭大更新清殘影、page 頁面自己需要整頁）的次數；LatEntry 的直方圖照舊。新增列舉 LatWhy 與型別 LatWhyEntry。
 #   - 這是裝置送出的選用欄位：依 docs/capability-contract.md 的演進規則，contract_version 0 → 1，舊 Hub（有這條規則的）因為看到節點宣告的版本較新而容忍它、略過這個欄位。
+# 商店 App 用的 hub.apps 擴充（2026-11-25，APP-STORE）：
+#   - hub.apps.catalog 多選用的 offset、limit（分頁取，一頁最多 limit 項，從第 offset 項起）與回覆的 total（篩過之後的總數）；每一項多 at（這一版的時間，Unix 秒）、bytes（套件大小）、icon（圖示的點陣，十六進位字串）。
+#   - 新增 hub.apps.progress（這台裝置正在進行的安裝：步驟、已送出與總共的位元組）與 hub.apps.cancel（取消還沒送出 commit 的安裝）；商店 App 在安裝呼叫等回覆的同時用 progress 畫進度。
+#   全部是新方法、新的選用參數與選用欄位：舊 app 與舊裝置照跑，所以 contract_version 不變。Hub 先於裝置更新。
 contract_version = 1
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -1359,9 +1363,10 @@ permission = "control"
   [capability."hub.apps".methods.catalog]
   summary = """這台裝置的 App 目錄：主機所有 App 來源裡的 app，依這台的板子與能力篩掉裝不了的（不列），每項：id、name、mark、summary、tags、版本（version 給人看的、rev 與 short 是來源的版本識別、at 是版本時間）、
 來源（source：example／mine／其他）、要的權限類別（permissions：net、notify、control）、裝置上的狀態 state（none 沒裝、installed 已是最新、update 有新版、system 內建）與 installed（目前裝的 version、rev、store、prev）。
-裝置離線時 online 是 false，installed 用 Hub 最後一次讀回的紀錄（stale＝true）。"""
-  args   = { node = "text", lang = "text?" }
-  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", online = "bool", stale = "bool", apps = "list<any>" }
+裝置離線時 online 是 false，installed 用 Hub 最後一次讀回的紀錄（stale＝true）。
+每一項還有 at（這一版的時間，Unix 秒）、bytes（套件大小）與 icon（app.toml 宣告的 48×48 圖示，288 位元組的點陣寫成 576 個十六進位字元；沒有圖示就沒有這個欄位）。排序是「有更新」在最上面、其餘依名稱；offset 與 limit 取其中一段（沒給就是全部），total 是篩過之後的總數，所以裝置可以一頁一頁取，不必一次收下整個目錄。"""
+  args   = { node = "text", lang = "text?", offset = "int?", limit = "int?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", online = "bool", stale = "bool", apps = "list<any>", total = "int?" }
 
   [capability."hub.apps".methods.installed]
   summary = "裝置上實際有什麼（對裝置讀回 sys.install.list 並更新 Hub 的紀錄；手動複製到 SD 的 app 第一次出現就登記，來源記成 device）。每項有 version、rev、store、prev、source（hub＝Hub 推送的、device＝別的方式放上去的）、at；sd 是 SD 卡在不在，builtin 是內建 app 的 id。離線時給最後一次讀回的紀錄（stale）。"
@@ -1384,6 +1389,17 @@ confirm 是同意用預設（先問我）的類別。檢查：版本存在、app
   summary = "退回裝置上這個 app 的上一版（裝置自己留的 .prev）。讀回確認版本識別真的變了才算成功；沒有上一版回 no_previous。"
   args   = { node = "text", app = "text", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", installed = "any?" }
+
+  [capability."hub.apps".methods.progress]
+  summary = """這台裝置上 Hub 正在做的安裝（install 的呼叫還在等回覆時，別的呼叫用它看進度）。active＝false 就是沒有進行中的安裝；有的話 app 是哪個 app、op 是 install、
+step 是 prepare（Hub 在備齊檔案、打包）、download（送套件：sent 是已送出的位元組、total 是總共的位元組）、check（送完、裝置在檢查）、swap（裝置在換上）。唯讀。"""
+  args   = { node = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", active = "bool", app = "text?", op = "text?", step = "text?", sent = "int?", total = "int?" }
+
+  [capability."hub.apps".methods.cancel]
+  summary = "取消這台裝置上進行中的安裝：只在還沒送出 commit 之前（step 是 prepare 或 download）做得到，裝置上原本的 app 不動，暫存丟掉，install 的呼叫回 cancelled。已經過了那一步回 too_late，沒有進行中的安裝回 not_active。"
+  args   = { node = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
 
 # ---------------------------------------------------------------- 裝置上的 app 綁定主機的能力（hub/devbind.py）
 
