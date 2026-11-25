@@ -1031,6 +1031,29 @@ static size_t sys_clear_afterimage(ew_system *s)
     return ok_result(s);
 }
 
+/* 設定頁的「移除」「換回上一版」：和 Hub 的 sys.install.remove／rollback 同一個入口（install.c ew_install_request），只是呼叫的人是設定 app，不經 Hub，離線也能做。
+ * 回來只代表排上了；做完（成功或失敗）由 sys.apps 的 changed 資料點告訴前景的設定 app。 */
+static size_t sys_install_op(ew_system *s, const sargs *a, int op)
+{
+    char id[EW_APP_ID_MAX], err[96];
+
+    if (!a->has_id) {
+        return fail(s, "bad_args: id");
+    }
+    if (s->fg_def == NULL || !s->fg_def->system) {
+        return fail(s, op == OP_REMOVE ? "denied: 只有系統 app 可以移除 app" : "denied: 只有系統 app 可以退回 app");
+    }
+    if (a->idn >= sizeof(id)) {
+        return fail(s, "bad_args: id");
+    }
+    memcpy(id, a->id, a->idn);
+    id[a->idn] = '\0';
+    if (ew_install_request(s, op, id, err, sizeof(err)) != 0) {
+        return fail(s, err);
+    }
+    return ok_result(s);
+}
+
 /* 最近 24 小時開機幾次（開機次數環的唯一讀法：sys.settings.info 與 sys.status.get 都呼叫它）；known＝0：時鐘還沒校準、算不出來。 */
 unsigned ew_settings_reboots_24h(ew_system *s, int *known)
 {
@@ -1094,6 +1117,12 @@ size_t ew_prov_settings(ew_system *s, const char *method, const uint8_t *args, s
     }
     if (strcmp(method, "open") == 0) {
         return sys_open(s, &a);
+    }
+    if (strcmp(method, "app_remove") == 0) {
+        return sys_install_op(s, &a, OP_REMOVE);
+    }
+    if (strcmp(method, "app_rollback") == 0) {
+        return sys_install_op(s, &a, OP_ROLLBACK);
     }
     if (strcmp(method, "info") == 0) {
         return sys_info(s);
