@@ -386,6 +386,15 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         cur = spare;
         spare = t;
         s->open_arg[0] = '\0';
+        if (s->open_op[0] != '\0') {
+            if (ew_cbor_map_set_text(cur, slen, "op", s->open_op, spare, 4096, &slen) != 0) {
+                return 0;
+            }
+            t = cur;
+            cur = spare;
+            spare = t;
+            s->open_op[0] = '\0';
+        }
     }
     if (strcmp(def->id, "ask") == 0 && s->ask_app[0] != '\0') {      /* 詢問頁：哪個 app、問哪一類權限（只用一次） */
         char arg[48];
@@ -399,9 +408,9 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         spare = t;
         s->ask_app[0] = '\0';
     }
-    if (s->home_panel != 0 && strcmp(def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {   /* 首頁要停在通知那一片（只用一次） */
+    if (s->home_panel != 0 && strcmp(def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {   /* 首頁要停在通知或 App 那一片（只用一次） */
         uint8_t *t;
-        if (ew_cbor_map_set_text(cur, slen, "panel", "notify", spare, 4096, &slen) != 0) {
+        if (ew_cbor_map_set_text(cur, slen, "panel", s->home_panel == 2 ? "apps" : "notify", spare, 4096, &slen) != 0) {
             return 0;
         }
         t = cur;

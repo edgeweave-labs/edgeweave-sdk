@@ -135,6 +135,10 @@
 #   - sys.apps 新增資料點 changed（AppsChanged：op、id、ok）：安裝、更新、退回、移除做完（成功或失敗）就告訴前景 app，設定頁用它換成做完的清單，不用輪詢。Hub 推來的動作做完也會發。
 #   - sys.apps.list 的 AppEntry 多選用的 version、prev，store 不再只在 usage=true 才有（遠端項目照舊沒有）：設定頁的位置標籤（內建／SD／內建儲存）與「換回上一版」要不要停用都讀它，和 sys.install.list 同一份事實。
 #   全部是新方法、新資料點與選用欄位：舊 app 照跑，所以 contract_version 不變。
+# 首頁 App 面板的長按選單（2026-11-26，HOME-LONGPRESS）：
+#   - sys.settings.open 加選用的 op（remove 或 rollback）：設定 app 直接停在那個 App 的「移除」或「換回上一版」確認頁（設定 › App 同一個確認頁、同一個 app_remove／app_rollback），不另做一份；init 的 settings 多選用的 op。
+#   - sys.apps.launch 加選用的 panel（home、notify、apps）：開首頁時停在哪一片（和左鍵長按停在通知同一個機制，只用一次）；對別的 app 沒有作用。
+#   全部是選用參數：舊 app 照跑，所以 contract_version 不變。
 # 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
 #   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
 #   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位；只走呼叫端→Hub，Hub 不轉送給目標節點（docs/reference/rpc-request.md）。
@@ -883,8 +887,8 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   result = { apps = "list<AppEntry>", ready = "bool?" }
 
   [capability."sys.apps".methods.launch]
-  summary = "把某個 app 換成前景（舊的前景先停掉）。這一輪事件處理完才會換；找不到或需要的能力不夠回 ok=false 與原因。"
-  args   = { id = "text" }
+  summary = "把某個 app 換成前景（舊的前景先停掉）。這一輪事件處理完才會換；找不到或需要的能力不夠回 ok=false 與原因。panel（home、notify、apps）只對首頁有作用：首頁這一次開起來停在哪一片（只用一次）。"
+  args   = { id = "text", panel = "text?" }
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.apps".methods.stop]
@@ -1102,8 +1106,8 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.settings".methods.open]
-  summary = "打開設定 app，直接停在某個 App 的設定頁（App 標題列的齒輪、全部 App 清單長按一個 App 都走這裡）；id 是 @update 時停在設定的更新頁。這一輪事件處理完才會換；設定 app 在 init 的 settings.open 讀到那個 App 的 id。只有系統 app 可以呼叫。"
-  args   = { id = "text" }
+  summary = "打開設定 app，直接停在某個 App 的設定頁（App 標題列的齒輪、首頁 App 面板的長按選單都走這裡）；id 是 @update 時停在設定的更新頁。op 是 remove 或 rollback 時直接停在那個 App 的「移除」或「換回上一版」確認頁（同設定 › App 的那一頁，做完或取消回首頁的 App 面板）。這一輪事件處理完才會換；設定 app 在 init 的 settings.open、settings.op 讀到。只有系統 app 可以呼叫。"
+  args   = { id = "text", op = "text?" }
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.settings".methods.info]

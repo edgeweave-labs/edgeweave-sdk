@@ -543,7 +543,9 @@ typedef struct {
     size_t keyn;
     int shown;
     sval value;
-    int has_id, has_key, has_shown, has_value;
+    const char *op;
+    size_t opn;
+    int has_id, has_key, has_shown, has_value, has_op;
     const uint8_t *value_raw;
     size_t value_len;
 } sargs;
@@ -577,6 +579,11 @@ static int parse_args(const uint8_t *args, size_t n, sargs *a)
                 return -1;
             }
             a->has_key = 1;
+        } else if (kn == 2 && memcmp(k, "op", 2) == 0) {
+            if (ew_r_str(&r, &a->op, &a->opn) != 0) {
+                return -1;
+            }
+            a->has_op = 1;
         } else if (kn == 5 && memcmp(k, "shown", 5) == 0) {
             int b = 0;
             if (ncbor_r_bool(&r, &b) != 0) {
@@ -1010,6 +1017,10 @@ static size_t sys_open(ew_system *s, const sargs *a)
     if (s->fg_def == NULL || !s->fg_def->system) {
         return fail(s, "denied: 只有系統 app 可以打開設定頁");
     }
+    s->open_op[0] = '\0';
+    if (a->has_op && !((a->opn == 6 && memcmp(a->op, "remove", 6) == 0) || (a->opn == 8 && memcmp(a->op, "rollback", 8) == 0))) {
+        return fail(s, "bad_args: op");
+    }
     if (a->idn == 7 && memcmp(a->id, "@update", 7) == 0) {          /* 設定的更新頁（不是哪個 App 的設定） */
         if (ew_app_find(s, "settings") == NULL) {
             return fail(s, "這個映像沒有設定 app");
@@ -1026,6 +1037,9 @@ static size_t sys_open(ew_system *s, const sargs *a)
         return fail(s, "這個映像沒有設定 app");
     }
     snprintf(s->open_arg, sizeof(s->open_arg), "%s", def->id);
+    if (a->has_op) {                                                        /* 直接停在這個 App 的「移除」或「換回上一版」確認頁 */
+        snprintf(s->open_op, sizeof(s->open_op), "%.*s", (int)a->opn, a->op);
+    }
     snprintf(s->pending_launch, sizeof(s->pending_launch), "settings");     /* 這一輪處理完才換 */
     return ok_result(s);
 }

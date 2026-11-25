@@ -331,6 +331,7 @@ struct ew_system {
     char notice[160];
     char pending_launch[40];
     char open_arg[40];                   /* sys.settings.open：設定 app 要直接停在哪個 App 的設定頁（init 時只用一次） */
+    char open_op[12];                    /* sys.settings.open 的 op：remove／rollback＝直接停在那個 App 的確認頁（空＝設定頁；init 時只用一次） */
     int sample_req;
     uint32_t last_sample;
 
@@ -394,7 +395,7 @@ struct ew_system {
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
-    int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知；開過一次就回到 0 */
+    int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
     ew_lat lat;                          /* 互動的次數（ew_system.c） */
     ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
 
