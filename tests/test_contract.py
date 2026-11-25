@@ -164,6 +164,16 @@ class CheckerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ck.fields(res, {"error": "x"})
 
+    def test_deploy_stop_takes_an_optional_list_of_devices(self):
+        """hub.deploy.stop: nodes is optional (omitted: stop on every device, as before); it is a list of names, nothing else."""
+        c = load()
+        args = c["capabilities"]["hub.deploy"]["methods"]["stop"]["args"]
+        self.assertEqual(self.ck.fields(args, {"app": "clock"}), {"app": "clock"})
+        self.assertEqual(self.ck.fields(args, {"app": "clock", "nodes": ["a", "b"]}), {"app": "clock", "nodes": ["a", "b"]})
+        for bad in ("a", [1], {"a": 1}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.ck.fields(args, {"app": "clock", "nodes": bad})
+
     def test_system_colors_are_named_in_the_contract(self):
         """touch bar v2 的 13 個系統色；名字與色碼是和 app、板子約定好的值，改一個就要連動。"""
         want = {"key": "#2a2a2c", "nav": "#3a3a3c", "sub": "#9a9a9a",

@@ -68,6 +68,9 @@
 #     唯讀：寫死只對 weather.* 實體、type 只有 daily，讀取範圍照 [read] allow；ha.control 的 [call] allow 白名單一個字都沒放寬。
 #   - hub.deploy.schedule_set 加選用的 page_sound（bool?）：選用參數，舊呼叫端不帶照舊，所以 contract_version 不變。
 #   - hub.deploy 每個方法加選用的 lang（text?，例如 en、zh-TW）：回覆裡 message／reasons／headline 的語言，不帶就是英文；選用參數，舊呼叫端照舊，所以 contract_version 不變。
+# 一個 App 只在某幾台裝置停止（2026-11-26，工作台「在哪裡跑」取消勾選）：
+#   - hub.deploy.stop 加選用的 nodes（list<text>?）：只把這些裝置從這個 App 的上線清單拿掉，其他裝置不重裝、不重啟；清單空了＝整個停止。不帶＝全部停（和以前一樣）。
+#     是呼叫端（工具、工作台）送給 Hub 的選用參數，不是裝置送的，舊呼叫端不帶照舊，所以 contract_version 不變。
 # 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
@@ -1349,8 +1352,8 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.stop]
-  summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。"
-  args   = { app = "text", lang = "text?" }
+  summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。nodes＝只在這幾台裝置停止（從上線清單拿掉，其他裝置不重裝、不重啟；清單空了就是整個停止，狀態 stopped）；不帶＝全部停。"
+  args   = { app = "text", nodes = "list<text>?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.retry]
