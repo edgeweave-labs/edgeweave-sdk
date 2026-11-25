@@ -127,7 +127,7 @@
 #   - sys.apps.list 的 AppEntry 多選用的 store、bytes、prev_bytes、data_bytes、lua_peak_kb（每個 app 佔的空間與 Lua 記憶體最高用量）；sys.app.get 多選用的 lua_kb、lua_peak_kb、lua_limit_kb（前景 app 自己的 Lua 記憶體）。
 #   - node.sleep 的 woke.power（PowerRecord）多選用的 wakes（醒來次數）與 wifi_ms（Wi-Fi 開著的毫秒），都是自開機起的累計值；sys.status.power 讀的和 woke 送的是同一份紀錄。
 #   全部是新方法、新型別與選用欄位：舊 app 照跑，所以 contract_version 不變。權限和 sys.status 一樣：只讀、不詢問。舊 Hub 的嚴格驗證會拒絕帶 wakes、wifi_ms 的 woke（和當初加 power、lat 一樣）：先更新 Hub 再更新韌體。
-# 充電狀態（2026-11-25，UI-CHARGE）：sys.status.get 多選用的 charging（有外部供電：充電中，或充滿了還插著；這台沒有偵測就省略）。裝置的狀態列用同一個值，插著電時正極接出一條線。
+# 充電狀態（2026-11-25，UI-CHARGE）：sys.status.get 多選用的 charging（有外部供電：充電中，或充滿了還插著；這台沒有偵測就省略）。裝置的狀態列用同一個值，插著電時電池左邊畫一個實心閃電。
 #   是平台已經在用的那個判斷（和電源紀錄的 vbus 同一個來源），系統層不另算。新的選用欄位：舊 app 照跑，所以 contract_version 不變。
 # 在裝置上移除與退回 App（2026-11-25，APP-REMOVE）：設定 › App 照畫布 SetApps：
 #   - sys.settings 新增方法 app_remove、app_rollback（只有系統 app 可以呼叫，和 app_perm 一樣；不經 Hub，離線也能做）：走和 Hub 的 sys.install.remove／rollback 同一個入口（裝置的 ew_install_request），
