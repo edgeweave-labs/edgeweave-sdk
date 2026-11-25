@@ -141,9 +141,12 @@
 #   全部是新名字與選用欄位：舊節點、舊 Hub 照舊（沒帶 app 的請求維持以節點為單位），所以 contract_version 不變。
 #   方向：舊節點照舊，因為 app 不會轉送給它；新韌體送 app 給還沒更新的舊 Hub 會被嚴格檢查拒絕，所以 Hub 先於裝置更新。
 
-# 系統更新的介面（2026-11-25，Metalio UI-UPDATE）：韌體 OTA 的機制不變（Hub 推、Molt 寫），只加介面要的東西；全部是新方法、新名字與選用欄位，所以 contract_version 不變。
+# 系統更新的介面（2026-11-25，Metalio UI-UPDATE）：韌體 OTA 的機制不變（Hub 推、Molt 寫），只加介面要的東西；全部是新方法、新名字與選用欄位。
+#   其中 sys.firmware.begin 的結果多了選用的 defer，那是裝置送給 Hub 的選用欄位：依演進規則 contract_version 1 → 2，舊 Hub（有這條規則的）看到節點宣告的版本較新而容忍它、略過這個欄位；
+#   沒有這次升版，舊 Hub 的嚴格檢查會把帶 defer 的 begin 回覆判成 bad_result。
 #   - sys.firmware.begin 加選用的參數 confirmed（bool?：使用者已經在裝置上按了「現在更新」）與選用的結果 defer（text?：裝置現在不收的原因，ask＝系統設定「更新方式」是「先問我」而使用者還沒按）。
-#     使用者在裝置上取消時，裝置對 Hub 下一塊 chunk 的回覆是 ok＝false、error 以 `ota_cancelled:` 開頭（Hub 不再推、也不再自動推這個版本）：沒有新欄位，是 error 的一個新前綴。舊 Hub 不帶、舊韌體不認得時照舊。
+#     使用者在裝置上取消時，裝置對 Hub 下一塊 chunk 的回覆是 ok＝false、error 以 `ota_cancelled:` 開頭（Hub 不再推、也不再自動推這個版本）：沒有新欄位，是 error 的一個新前綴；
+#     舊 Hub 把它當一般的 chunk 失敗（記 failed、送 abort、下次醒來再比對），不會崩潰也不會卡住，只是不知道那是取消。舊 Hub 不帶 confirmed、舊韌體不認得時照舊。
 #   - 新增 sys.update（裝置本機提供，不宣告給 Hub）：state（更新的進度與結果：下載中、檢查、重新開機、失敗、已更新；這次開機是從哪一版來）、cancel（下載中取消）與 ack（結果看過了）。
 #   - 新增 hub.firmware（Hub 提供，裝置上的 app 可以 need）：offer（有沒有新版與它的狀態）與 update（現在更新）；有沒有新版與要不要現在裝只有 Hub 記一份。
 #     取消不走主機：下載時裝置上的 app 對主機的呼叫不會送出（node_core 收韌體時不送它們），取消是裝置自己的事（sys.update.cancel），Hub 從下一塊的回覆聽到。
@@ -156,7 +159,7 @@
 #   - hub.apps.catalog 多選用的 offset、limit（分頁取，一頁最多 limit 項，從第 offset 項起）與回覆的 total（篩過之後的總數）；每一項多 at（這一版的時間，Unix 秒）、bytes（套件大小）、icon（圖示的點陣，十六進位字串）。
 #   - 新增 hub.apps.progress（這台裝置正在進行的安裝：步驟、已送出與總共的位元組）與 hub.apps.cancel（取消還沒送出 commit 的安裝）；商店 App 在安裝呼叫等回覆的同時用 progress 畫進度。
 #   全部是新方法、新的選用參數與選用欄位：舊 app 與舊裝置照跑，所以 contract_version 不變。Hub 先於裝置更新。
-contract_version = 1
+contract_version = 2
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
