@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = ROOT / "contract" / "board-profile.schema.json"
 STATUSES = ("draft", "verified")
 CONFIDENCES = ("official", "tested", "inferred", "unknown")
+DEFAULT_ENV = "edgeweave.env"                 # the secrets file of a board whose [device] does not name one
 STRICT_KINDS = ("display.scene", "input.touch")      # the board is the only place that says the screen / touch size: all spec fields are required
 _schema = None
 
@@ -203,6 +204,8 @@ def _consistency(data):
         v = data.get(key)
         if isinstance(v, list) and len(set(x for x in v if isinstance(x, str))) != len([x for x in v if isinstance(x, str)]):
             out.append(problem(key, "duplicate_entries"))
+    if isinstance(data.get("device"), dict) and not (isinstance(data.get("flash_mb"), int) and data["flash_mb"] > 0):
+        out.append(problem("device", "device_needs_flash"))            # the flash check of `weave device flash` reads flash_mb
     todo = data.get("todo") if isinstance(data.get("todo"), list) else []
     for i, c in enumerate(data.get("conflicts") if isinstance(data.get("conflicts"), list) else []):
         if isinstance(c, dict) and isinstance(c.get("field"), str) and c["field"] not in todo:
@@ -241,4 +244,20 @@ def effective_status(data, origin):
     st = data.get("status")
     if st in STATUSES:
         return st
-    return "verified" if origin == "builtin" or str(origin).startswith("plugin:") else "draft"
+    return "verified" if origin == "builtin" or str(origin).startswith(("plugin:", "pack:")) else "draft"
+
+
+def device_info(data):
+    """The `[device]` table of a parsed profile as the platform's `weave device` commands use it, or None for a board without one (a simulated or a host board).
+    {key, board (the model id), chip, flash_bytes (flash_mb in bytes), mac_prefix, env, reset_after, rescue} and, when the table has it, usb_by_id.
+    One reader for every tool, so the field names exist in one place: contract/board-profile.schema.json."""
+    dev = data.get("device") if isinstance(data, dict) else None
+    if not isinstance(dev, dict) or not isinstance(dev.get("key"), str):
+        return None
+    info = {"key": dev["key"], "board": data.get("id"), "chip": data.get("chip"),
+            "flash_bytes": int(data.get("flash_mb") or 0) * 1024 * 1024,
+            "mac_prefix": dev.get("mac_prefix"), "env": dev.get("env", DEFAULT_ENV),
+            "reset_after": dev.get("reset_after", "hard_reset"), "rescue": bool(dev.get("rescue", False))}
+    if dev.get("usb_by_id"):
+        info["usb_by_id"] = dev["usb_by_id"]
+    return info

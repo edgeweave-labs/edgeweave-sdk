@@ -21,6 +21,7 @@
     "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}, "description": "Fields on which the documents disagree: each entry lists what every document says. The field is also listed in `todo`."},
     "pins": {"type": "object", "additionalProperties": {"$ref": "#/$defs/pin_group"}, "description": "Pins and on-board parts, grouped by what they belong to."},
     "i2c_scan": {"type": "array", "items": {"$ref": "#/$defs/i2c_scan_entry"}, "description": "I2C pin pairs the firmware scans at boot."},
+    "device": {"$ref": "#/$defs/device", "description": "What the platform's `weave device` commands need to know to build, flash and back up a real board. Only a board with a firmware has it."},
     "capability": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
   },
   "patternProperties": {
@@ -28,6 +29,19 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "device": {
+      "type": "object",
+      "required": ["key", "mac_prefix"],
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$", "description": "The short name `weave device build|flash|backup|restore|ota` call this board (for example e1002). Unique among the boards of a machine."},
+        "mac_prefix": {"type": "string", "pattern": "^[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}$", "description": "The first three bytes of the MAC address of this board's chip, lower case. Flashing refuses a port whose chip has a different prefix."},
+        "env": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\.env$", "description": "File name (in the secrets folder) of the Wi-Fi, Hub address and node key a real build of this board reads. Default edgeweave.env."},
+        "usb_by_id": {"type": "string", "minLength": 1, "description": "A part of the name in /dev/serial/by-id, for a USB-serial chip whose name carries no MAC (a CH340). The board is still checked by mac_prefix once found."},
+        "reset_after": {"enum": ["hard_reset", "soft_reset", "watchdog_reset"], "description": "How esptool restarts the board after flashing. Default hard_reset."},
+        "rescue": {"type": "boolean", "description": "true: the firmware has a factory partition and a rescue image (`weave device build --rescue`, `flash --rescue`, `rescue`). Default false."}
+      },
+      "additionalProperties": false
+    },
     "source_entry": {
       "type": "object",
       "required": ["doc"],

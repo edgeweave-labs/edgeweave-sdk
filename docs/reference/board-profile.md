@@ -1,7 +1,7 @@
 # Board profile (model) format
 
 A **model** describes one kind of board: its screen, buttons, sensors, pins and the capabilities it offers. One model is one TOML file,
-`<id>.toml`. The platform ships its models in `boards/`; yours live in the folder of the `boards_dir` setting
+`<id>.toml`. The platform ships the models of its simulated and host boards in `boards/`; a real board's model is the `board.toml` of its **board pack** (a repository of its own, found through the platform's `boards` setting; the model library shows it as "Board pack: <name>"); yours live in the folder of the `boards_dir` setting
 (default `~/.local/share/edgeweave/boards/`, see [configuration.md](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/reference/configuration.md)). In the UI and in the glossary this is a
 **model**; in code and in this document it is a **board profile**.
 
@@ -36,7 +36,31 @@ platform ignores them).
 | `conflicts` | array of tables | no | `[[conflicts]]`: fields the documents disagree on, with what every document says. The field is also in `todo`. | model library |
 | `pins` | table of tables | no | Pins and on-board parts grouped by what they belong to (`[pins.epd]`, `[pins.i2c]`, ...). Values are GPIO numbers (integers; `-1` = not connected), or text for things that are not a plain GPIO (`"TCA9555 P0.3"`); one more level of table is allowed (`[pins.i2c.addr]`). | firmware generation and the tests that compare the firmware headers with this file |
 | `i2c_scan` | array of tables | no | `[[i2c_scan]]` with `name`, `sda`, `scl`: I2C pin pairs the firmware scans at boot. | `firmware/tools/gen_board.py` |
+| `device` | table | no | What `weave device` needs to build, flash and back up a real board: see [`[device]`](#device). A board without a firmware (a simulated or a host board) has none. | `weave device ...` |
 | `capability` | array of tables | yes, at least one | What the board can do. | simulated devices, deploy checks, workbench |
+
+### `[device]`
+
+The data of one real board that belongs to the board and to nothing else: the platform has no table of boards, it reads this from the board's own profile
+(a **board pack** is a repository with a `board.toml`; the platform finds it through its `boards` setting). The reader is `boardprofile.device_info(data)`.
+The flash size is not repeated here: it is `flash_mb` above, and `[device]` without a positive `flash_mb` is an error. The chip is `chip`, the board id is `id`.
+
+| field | type | required | meaning |
+| --- | --- | --- | --- |
+| `key` | text, `^[a-z0-9][a-z0-9_-]{0,23}$` | yes | The short name the commands use: `weave device build <key>`. Unique among the boards of a machine. |
+| `mac_prefix` | text, `aa:bb:cc` (lower case) | yes | First three bytes of the chip's MAC address. Flashing and backing up refuse a port whose chip has another prefix, so one board is never overwritten by another one's image. |
+| `env` | text, a file name ending in `.env` | no | The file in the secrets folder that a real build of this board reads (Wi-Fi, Hub address, node name and key). Default `edgeweave.env`. One file per board, so an image never carries another board's identity. |
+| `usb_by_id` | text | no | A part of the name under `/dev/serial/by-id`, for a USB-serial chip whose name has no MAC (a CH340). Without it the board is recognised by the MAC in that name. |
+| `reset_after` | `"hard_reset"`, `"soft_reset"` or `"watchdog_reset"` | no | How esptool restarts the board after flashing. Default `hard_reset`. A chip with its built-in USB that stays in the ROM download mode after a hard reset needs `watchdog_reset`. |
+| `rescue` | boolean | no | `true` when the firmware has a factory partition and a rescue image (`weave device build --rescue`, `flash --rescue`, `rescue`). Default `false`. |
+
+```toml
+[device]
+key        = "e1002"
+mac_prefix = "68:9d:d2"
+env        = "edgeweave-e1002-1.env"
+usb_by_id  = "usb-1a86_USB_Serial"
+```
 
 ### `[[capability]]`
 
@@ -209,3 +233,4 @@ kind = "display.scene"
 3. `display.scene` and `input.touch` carry every required spec field.
 4. `status = "verified"` goes with an empty `todo`.
 5. No entry appears twice in `todo`.
+6. A `[device]` table goes with a positive `flash_mb`.

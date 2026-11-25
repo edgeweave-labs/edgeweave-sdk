@@ -1,7 +1,7 @@
 """The model library: list, read, import and verify board profiles. One implementation for `weave board ...` and the workbench.
 
 Where to look is the caller's business: every function that reads takes `folders`, a list of (folder, origin) in precedence order.
-The platform passes its boards/ ("builtin"), each plugin's ("plugin:<id>") and my models ("mine"); plugins/library.py binds these
+The platform passes its boards/ ("builtin"), each board pack's ("pack:<name>", the name of the pack's folder), each plugin's ("plugin:<id>") and my models ("mine"); plugins/library.py binds these
 functions to the platform's folders. The first folder that has a model id wins; the same id further down is "shadowed".
 Only "my models" are ever written (`mine_dir`, given to import_text); an import always lands there, as a draft.
 This module does not import the platform: refusals carry a code and parameters, the platform words them (i18n/boardtext.py).
@@ -103,7 +103,7 @@ def list_models(folders):
 
 
 def origin_of(path, folders):
-    """The origin ("builtin", "plugin:<id>", "mine") of the folder a file lies in; None for a file somewhere else."""
+    """The origin ("builtin", "pack:<name>", "plugin:<id>", "mine") of the folder a file lies in; None for a file somewhere else."""
     parent = Path(path).resolve().parent
     for folder, origin in folders:
         if Path(folder).resolve() == parent:
