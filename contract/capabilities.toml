@@ -141,6 +141,13 @@
 #   全部是新名字與選用欄位：舊節點、舊 Hub 照舊（沒帶 app 的請求維持以節點為單位），所以 contract_version 不變。
 #   方向：舊節點照舊，因為 app 不會轉送給它；新韌體送 app 給還沒更新的舊 Hub 會被嚴格檢查拒絕，所以 Hub 先於裝置更新。
 
+# 系統更新的介面（2026-11-25，Metalio UI-UPDATE）：韌體 OTA 的機制不變（Hub 推、Molt 寫），只加介面要的東西；全部是新方法、新名字與選用欄位，所以 contract_version 不變。
+#   - sys.firmware.begin 加選用的參數 confirmed（bool?：使用者已經在裝置上按了「現在更新」）與選用的結果 defer（text?：裝置現在不收的原因，ask＝系統設定「更新方式」是「先問我」而使用者還沒按）。
+#     使用者在裝置上取消時，裝置對 Hub 下一塊 chunk 的回覆是 ok＝false、error 以 `ota_cancelled:` 開頭（Hub 不再推、也不再自動推這個版本）：沒有新欄位，是 error 的一個新前綴。舊 Hub 不帶、舊韌體不認得時照舊。
+#   - 新增 sys.update（裝置本機提供，不宣告給 Hub）：state（更新的進度與結果：下載中、檢查、重新開機、失敗、已更新；這次開機是從哪一版來）、cancel（下載中取消）與 ack（結果看過了）。
+#   - 新增 hub.firmware（Hub 提供，裝置上的 app 可以 need）：offer（有沒有新版與它的狀態）與 update（現在更新）；有沒有新版與要不要現在裝只有 Hub 記一份。
+#     取消不走主機：下載時裝置上的 app 對主機的呼叫不會送出（node_core 收韌體時不送它們），取消是裝置自己的事（sys.update.cancel），Hub 從下一塊的回覆聽到。
+#   - sys.settings 的系統設定加「update」（更新方式：自動、先問我）；sys.settings.open 的 id 也收「@update」（直接停在設定的更新頁）。
 # 互動延遲的原因計數（2026-11-25，Metalio「操作不跟手」第一批）：
 #   - woke 的 power（PowerRecord）加選用的 lat_why（list<LatWhyEntry>?）：自上一次成功回報以來，每種互動（LatKind）造成的刷新各屬於哪一類（LatWhy：partial 局部、debt 小更新碰到債太高的格子而整頁、
 #     piggyback 搭大更新清殘影、page 頁面自己需要整頁）的次數；LatEntry 的直方圖照舊。新增列舉 LatWhy 與型別 LatWhyEntry。
@@ -741,9 +748,10 @@ pending 是還沒被確認的新版（確認前重開機就回滾）、image 是
 
   [capability."sys.firmware".methods.begin]
   summary = """開始一次推送。節點可以現在不收（例如電量太低：Metalio 要高於 30% 或插電）：回 ok=false、error 以 `ota_deferred:` 開頭，什麼都還沒開始；
-Hub 把它當「晚點再推」，不是失敗、也不用 abort。"""
-  args   = { version = "text", size = "int", sha256 = "text" }
-  result = { ok = "bool", error = "text?", received = "int?" }
+Hub 把它當「晚點再推」，不是失敗、也不用 abort。
+系統設定「更新方式」是「先問我」時，沒有 confirmed＝true 的 begin 一律這樣回，defer 是 ask（使用者在裝置上按了「現在更新」之後，Hub 再推一次、帶 confirmed）。"""
+  args   = { version = "text", size = "int", sha256 = "text", confirmed = "bool?" }
+  result = { ok = "bool", error = "text?", received = "int?", defer = "text?" }
 
   [capability."sys.firmware".methods.chunk]
   args   = { offset = "int", data = "bytes" }
@@ -754,6 +762,7 @@ Hub 把它當「晚點再推」，不是失敗、也不用 abort。"""
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.firmware".methods.abort]
+  summary = "放棄進行中的推送，舊版照常。進行中被放棄算失敗（裝置的更新畫面會說「沒更新成功」）；使用者在裝置上取消不經這裡（sys.update.cancel）。"
   args   = {}
   result = { ok = "bool" }
 
@@ -1090,7 +1099,7 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.settings".methods.open]
-  summary = "打開設定 app，直接停在某個 App 的設定頁（App 標題列的齒輪、全部 App 清單長按一個 App 都走這裡）。這一輪事件處理完才會換；設定 app 在 init 的 settings.open 讀到那個 App 的 id。只有系統 app 可以呼叫。"
+  summary = "打開設定 app，直接停在某個 App 的設定頁（App 標題列的齒輪、全部 App 清單長按一個 App 都走這裡）；id 是 @update 時停在設定的更新頁。這一輪事件處理完才會換；設定 app 在 init 的 settings.open 讀到那個 App 的 id。只有系統 app 可以呼叫。"
   args   = { id = "text" }
   result = { ok = "bool", error = "text?" }
 
@@ -1103,6 +1112,51 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   summary = "手動清除殘影：這一輪事件處理完，整頁刷新一次（FULL）。設定頁的「清除殘影」按鈕走這裡；自動清殘影（連續局部刷新幾次之後整頁一次）由系統設定「殘影清除」決定，不受影響。只有系統 app 可以呼叫。"
   args   = {}
   result = { ok = "bool", error = "text?" }
+
+# ---------------------------------------------------------------- 系統更新的介面（Metalio UI-UPDATE）
+
+# 韌體 OTA 的狀態給畫面看：進度與結果在裝置自己的 node_core（它寫 flash，最清楚收到哪）、「這次開機是更新來的嗎」在系統層記的小紀錄。
+# 設定的更新頁、更新中／完成畫面都讀這一個。有沒有新版、要不要現在裝不在這裡：只有 Hub 記一份（hub.firmware）。
+[capability."sys.update"]
+summary = "系統更新（韌體 OTA）在這台裝置上的狀態：state 讀進度與結果，ack 表示結果看過了。只有裝置上的系統層提供。"
+permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）
+  [capability."sys.update".methods.state]
+  summary = """state：idle（沒有更新）、downloading（下載，received／size 位元組）、checking（收完、檢查）、rebooting（檢查過、重新開機）、
+failed（沒更新成功：下載中斷、驗證失敗，或新版開不起來回滾；看過 ack 之後變回 idle；使用者自己取消不算）、done（重開機之後第一次：已更新，看過 ack 之後變回 idle）。
+from 是現在跑的版本；to 是更新的目標版本（idle 時沒有）；eta_s 是約剩幾秒（收到一段時間之後才有）；can_cancel 只有下載中是真的（檢查之後不能取消）；
+can_start 是現在的電量夠不夠開始更新（和 OTA 閘門同一條規則 ew_power_ota_allowed）；mode 是系統設定「更新方式」（自動、先問我）；installed_at 是這個版本裝好的時間（Unix 秒，不知道就沒有）。"""
+  args   = {}
+  result = { ok = "bool", state = "text", from = "text", to = "text?", received = "int", size = "int", eta_s = "int?", can_cancel = "bool", can_start = "bool", mode = "text", installed_at = "int?" }
+
+  [capability."sys.update".methods.cancel]
+  summary = """取消下載中的更新：裝置放掉收到一半的映像（舊版不動），這個版本之後 Hub 不再自動推（Hub 從下一塊 chunk 的 ota_cancelled 回覆聽到；使用者再按「現在更新」才推）。只有下載中做得到：
+檢查之後（收滿了）回 ok＝false、error 以 too_late 開頭；沒有進行中的更新回 not_active。只有系統 app 可以呼叫。"""
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.update".methods.ack]
+  summary = "結果（failed、done）看過了：下次開機、下次問都不再出現。進行中的更新不受影響。"
+  args   = {}
+  result = { ok = "bool" }
+
+# 主機這邊的更新：有沒有新版、現在更新（hub/firmware.py）。下載的進度與取消不在這裡（裝置自己最清楚，讀 sys.update）。
+# 呼叫方式同 hub.apps：RPC 的 to 是 Hub 的 node_id、cap 固定寫 firmware；回覆都是 {ok、code?、message、reasons}，code 是穩定的，message 是英文。
+[capability."hub.firmware"]
+summary = "這台裝置的韌體更新（主機的公告）：offer 讀有沒有新版與狀態，update 現在就更新。"
+permission = "control"
+  [capability."hub.firmware".methods.offer]
+  summary = """有沒有新版：available 是公告的版本比這台跑的新；from 這台現在的版本、to 公告的版本、size 映像大小、at 公告的時間（Unix 秒）；
+state 是主機對這台的更新做到哪（idle 沒事、downloading、waiting_user 等使用者按現在更新、waiting_battery 等電量、cancelled 使用者在裝置上取消過、failed 上次沒成功）；
+checked 是主機最近一次比對版本的時間（Unix 秒）。公告被收回或這台板子沒有公告時 available 是 false。"""
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", available = "bool", from = "text?", to = "text?", size = "int?", at = "int?", state = "text?", checked = "int?" }
+
+  [capability."hub.firmware".methods.update]
+  summary = """現在更新（使用者在裝置上按了）：主機馬上對這台推公告的版本，不管更新方式是自動還是先問我、也不管取消過。等到裝置收下（begin 通過）才回覆：ok＝true 就是開始下載了；
+裝置現在不收（電量不夠）回 deferred；已經在更新回 busy；沒有新版回 up_to_date、沒有公告回 no_offer、裝置不在線上回 offline。"""
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
 
 [types.SettingItem]
 key     = "text"

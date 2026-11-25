@@ -16,6 +16,7 @@ namespace {
 
 ota::PushUpdate g_push;
 int (*g_ota_gate)(void *ctx, char *why, size_t cap) = nullptr;
+int (*g_ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed) = nullptr;
 // 遠端 log 緩衝放 RTC 記憶體（RTC_NOINIT：重開機、當機、看門狗、深睡都不清；斷電才會丟），所以重開之後 weave device log
 // 還讀得到上一次開機的最後幾行。是否採用這塊記憶體（魔術字＋檢查碼）、開機分隔行都是 Molt 的事。
 RTC_NOINIT_ATTR remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
@@ -27,6 +28,7 @@ void ota_abort(void *) { g_push.abort(); }
 void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
 void restart(void *) { esp_restart(); }
 int ota_gate(void *ctx, char *why, size_t cap) { return g_ota_gate != nullptr ? g_ota_gate(ctx, why, cap) : 0; }
+int ota_ask(void *ctx, const char *version, uint32_t size, int confirmed) { return g_ota_ask != nullptr ? g_ota_ask(ctx, version, size, confirmed) : 0; }
 int ota_boot_factory(void *) { return ota::boot_factory() == ESP_OK ? 0 : -1; }
 void boot_info(void *, const char **reset, uint32_t *boot) {
   *reset = reset_reason::name();
@@ -71,6 +73,7 @@ void ew_compat_init() {
 
 bool ew_compat_ota_active() { return g_push.active(); }
 void ew_compat_set_ota_gate(int (*gate)(void *ctx, char *why, size_t cap)) { g_ota_gate = gate; }
+void ew_compat_set_ota_ask(int (*ask)(void *ctx, const char *version, uint32_t size, int confirmed)) { g_ota_ask = ask; }
 void ew_compat_attach(node_platform *plat) {
   plat->ota_begin = ota_begin;
   plat->ota_write = ota_write;
@@ -81,6 +84,7 @@ void ew_compat_attach(node_platform *plat) {
   plat->restart = restart;
   plat->ota_boot_factory = ota_boot_factory;
   plat->ota_gate = ota_gate;
+  plat->ota_ask = ota_ask;
   plat->boot_info = boot_info;
   plat->log_tail = log_tail;
 }

@@ -46,6 +46,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     }
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
+    ew_update_load(s);                     /* 系統更新的小紀錄：上次看到的版本、這次開機是不是更新來的 */
     return s;
 }
 
@@ -84,7 +85,7 @@ int ew_system_start(ew_system *s)
         ew_fg_standby(s, 1);
     }
     if (!s->standby) {
-        ew_fg_launch(s, home, NULL);
+        ew_fg_launch(s, ew_update_boot_app(s, home), NULL);      /* 更新完（或失敗）的第一次開機：先給人看結果，再回首頁 */
     }
     if (s->p.lock_store != NULL) {
         s->p.lock_store(s->p.ctx, s->standby);
@@ -870,6 +871,7 @@ void ew_system_step(ew_system *s)
     ew_net_run(s);                          /* 同步窗口：排著的網路請求在這裡送 */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
+    ew_update_step(s);                      /* 更新的進度記下來、結果還沒給人看就帶出來 */
     ew_res_step(s, now);                    /* 電源取樣（至多每 5 分鐘）與背景量測（有人要資料、而且沒鎖定時，一輪一項） */
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
         (s->sample_req || (uint32_t)(now - s->last_sample) >= EW_SAMPLE_MS)) {

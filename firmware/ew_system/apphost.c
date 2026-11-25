@@ -26,6 +26,7 @@ static const char *const M_NETHTTP[] = {"request", "get"};
 static const char *const M_HAPTIC[] = {"play"};
 static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
+static const char *const M_UPDATE[] = {"state", "cancel", "ack"};
 static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage", "app_perm", "app_remove", "app_rollback"};
 static const uint8_t k_empty_spec[] = {0xa0};
 
@@ -150,6 +151,7 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "widget", "ui.widget", k_empty_spec, sizeof(k_empty_spec), EW_PROV_WIDGET, EW_ROLE_NONE, M_WIDGET, 6);
     add_cap(s, "notify", "sys.notify", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NOTIFY, EW_ROLE_NONE, M_NOTIFY, 5);
     add_cap(s, "settings", "sys.settings", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SETTINGS, EW_ROLE_NONE, M_SETTINGS, 12);
+    add_cap(s, "update", "sys.update", k_empty_spec, sizeof(k_empty_spec), EW_PROV_UPDATE, EW_ROLE_NONE, M_UPDATE, 3);
     add_cap(s, "softkeys", "sys.softkeys", k_empty_spec, sizeof(k_empty_spec), EW_PROV_SOFTKEYS, EW_ROLE_NONE, M_SOFTKEYS, 2);
     add_cap(s, "chrome", "ui.chrome", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CHROME, EW_ROLE_NONE, M_CHROME, 2);
     add_cap(s, "app", "sys.app", k_empty_spec, sizeof(k_empty_spec), EW_PROV_APP, EW_ROLE_NONE, M_APP, 2);
@@ -784,6 +786,9 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_HAPTIC:
         rlen = ew_prov_haptic(s, c->method, c->args, c->args_len);
+        break;
+    case EW_PROV_UPDATE:
+        rlen = ew_prov_update(s, c->method, c->args, c->args_len);
         break;
     case EW_PROV_NET:
         rlen = ew_prov_net(s, cap, c->method, c->id, c->args, c->args_len);
