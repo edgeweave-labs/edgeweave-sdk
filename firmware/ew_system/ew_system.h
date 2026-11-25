@@ -178,6 +178,10 @@ typedef struct {
     /* ---- 電源紀錄（和 node_platform.power_record 同一份：woke.power 送的就是它）：填 mv、pct、vbus、awake_ms、asleep_ms、ticks、syncs、wakes、wifi_ms（自開機起的累計值），回 0；
      * 不要碰 lat（互動延遲歸 ew_latency.c，取走有副作用，這裡只讀）。NULL＝這台沒有電源紀錄：sys.status.power 沒有 24 小時資料，只有現在的電量。系統層每 5 分鐘讀一次（powerlog.c）。 */
     int (*power)(void *ctx, node_power_record *out);
+    /* ---- 電池的放電電流（每個 App 的耗電，resources.c）：*ma 是現在從電池流出去的電流（mA，不是負數），平台自己把電量計的正負號與「有外部供電」的判斷處理掉。
+     * 回 0＝量到了；1＝外部供電中（電池沒有在放電，沒有電流可量）；-1＝讀不到。NULL＝這台沒有電量計：沒有耗電占比。
+     * 系統層沒鎖定時每秒讀一次、鎖著時每次醒來讀一次（ui task 呼叫，一次 I2C 讀取）；它不知道電量計是什麼，也不知道電池有多大。 */
+    int (*discharge_ma)(void *ctx, int *ma);
 } ew_sysplat;
 
 

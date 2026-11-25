@@ -882,6 +882,7 @@ void ew_system_step(ew_system *s)
             handle_event(s, &e);
         }
     }
+    ew_res_power_note(s, s->p.now_ms(s->p.ctx));    /* 耗電：這一輪之前那一段的電荷記給當時的前景（讀電流；至多每秒一次，前景或鎖定狀態變了就馬上讀） */
     s->wake_done = woken;
 }
 
@@ -911,6 +912,7 @@ int ew_system_wait_ms(ew_system *s)
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
     w = min_wait(w, ew_res_wait_ms(s));
+    w = min_wait(w, ew_res_power_wait_ms(s));
     w = min_wait(w, ew_app_minute_wait_ms(s));
     if (s->nhttpq > 0 || s->inst.state == INST_QUEUED || s->apps_dirty) {
         w = 0;

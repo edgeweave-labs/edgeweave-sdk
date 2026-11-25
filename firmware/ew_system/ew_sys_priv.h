@@ -237,8 +237,23 @@ typedef struct {
     uint32_t peak_kb;                    /* 開機以來 Lua 記憶體最高用量（KB，進位）；0＝沒跑過 */
 } ew_res_app;
 
+/* 每個 App 的耗電（resources.c）：電流讀數只在這裡積分，帳記在電源帳（powerlog.c）；這裡只留「上一筆讀數的時間與當時誰在前景」和占比的快取（占比是算出來的，不存）。 */
+typedef struct {
+    uint8_t armed;                       /* at_ms 有值（排下一次取樣用，讀不到電流或時鐘也照排：不會空轉） */
+    uint8_t have;                        /* 有基準：下一筆讀數可以算一段電荷 */
+    uint32_t at_ms;                      /* 上一次取樣的 now_ms */
+    int64_t epoch;                       /* 上一次取樣的 UTC 秒（睡眠期間 now_ms 不一定在走，用它補） */
+    char owner[EW_APP_ID_MAX];           /* 上一次取樣時的前景（"" ＝ 系統） */
+    uint8_t cls;                         /* 上一次取樣時的狀態：0 醒著沒鎖、1 鎖著 */
+    ew_plog_share share[EW_MAX_APPS];    /* 目錄裡第 i 個 app 的占比（快取） */
+    ew_plog_share share_sys;
+    uint8_t share_ok;                    /* 快取有效（還沒過期、目錄沒變） */
+    uint32_t share_at;
+} ew_res_pw;
+
 typedef struct {
     ew_plog plog;                        /* 24 小時的電源帳（powerlog.c） */
+    ew_res_pw pw;
     int64_t bucket;                      /* 上一次取樣是 epoch 的第幾個 5 分鐘 */
     ew_res_app app[EW_MAX_APPS];
     unsigned napps;
@@ -557,6 +572,10 @@ typedef struct {
 void ew_res_start(ew_system *s);                                    /* 開機：讀回 24 小時電源帳 */
 void ew_res_step(ew_system *s, uint32_t now);                       /* 每一輪：電源取樣（至多每 5 分鐘）、背景量測一項 */
 int ew_res_wait_ms(const ew_system *s);                             /* 背景量測還沒完（而且沒鎖定）就回 0，否則 -1 */
+int ew_res_power_wait_ms(const ew_system *s);                       /* 沒鎖定而且平台有電流讀數：到下一筆取樣的毫秒數（最多 1 秒）；否則 -1 */
+const ew_plog_share *ew_res_power_share(ew_system *s, unsigned catalog_index);   /* 目錄第 i 個 app 的 24 小時耗電占比（沒有資料回 NULL） */
+const ew_plog_share *ew_res_power_system(ew_system *s);             /* 「系統」的占比（沒有資料回 NULL） */
+void ew_res_power_note(ew_system *s, uint32_t now);                 /* 每一輪結束：讀電流、把上一段的電荷記給當時的前景 */
 void ew_res_dirty(ew_system *s);                                    /* app 或儲存的內容變了 */
 void ew_res_want(ew_system *s);                                     /* 有 app 在要資料：快取過期或髒了就開始重量 */
 int ew_res_ready(const ew_system *s);                               /* 沒有在量、而且量過一次 */

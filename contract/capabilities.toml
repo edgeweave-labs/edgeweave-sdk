@@ -127,6 +127,10 @@
 #   - sys.apps.list 的 AppEntry 多選用的 store、bytes、prev_bytes、data_bytes、lua_peak_kb（每個 app 佔的空間與 Lua 記憶體最高用量）；sys.app.get 多選用的 lua_kb、lua_peak_kb、lua_limit_kb（前景 app 自己的 Lua 記憶體）。
 #   - node.sleep 的 woke.power（PowerRecord）多選用的 wakes（醒來次數）與 wifi_ms（Wi-Fi 開著的毫秒），都是自開機起的累計值；sys.status.power 讀的和 woke 送的是同一份紀錄。
 #   全部是新方法、新型別與選用欄位：舊 app 照跑，所以 contract_version 不變。權限和 sys.status 一樣：只讀、不詢問。舊 Hub 的嚴格驗證會拒絕帶 wakes、wifi_ms 的 woke（和當初加 power、lat 一樣）：先更新 Hub 再更新韌體。
+# 每個 App 的耗電占比（2026-11-26，APP-POWER；owner 確認畫布 ResApps）：
+#   - sys.apps.list（usage=true）的 AppEntry 多選用的 power_pct（最近 24 小時的耗電占比，整數百分比）與 power_est（有一半以上是插電時估的）；sys.status.power 多選用的 system_pct、system_est（「系統」那一份：
+#     鎖定時鐘、同步、睡著、系統自己的畫面）。同一個時刻讀到的所有列加起來剛好 100。資料是電量計實測的放電電流算在當時前景 App 頭上，帳在裝置自己的 24 小時電源帳；沒有紀錄或這台沒有電量計就省略。
+#   - 這幾個欄位只在裝置上（sys.apps、sys.status 都是 local：不宣告給 Hub，結果不離開裝置）；沒有任何一個欄位由裝置送給 Hub（woke.power 沒有動），舊 Hub 看不到它們，所以 contract_version 不變、不需要容忍測試。
 # 充電狀態（2026-11-25，UI-CHARGE）：sys.status.get 多選用的 charging（有外部供電：充電中，或充滿了還插著；這台沒有偵測就省略）。裝置的狀態列用同一個值，插著電時電池左邊畫一個實心閃電。
 #   是平台已經在用的那個判斷（和電源紀錄的 vbus 同一個來源），系統層不另算。新的選用欄位：舊 app 照跑，所以 contract_version 不變。
 # 在裝置上移除與退回 App（2026-11-25，APP-REMOVE）：設定 › App 照畫布 SetApps：
@@ -917,6 +921,8 @@ bytes   = "int?"   # 程式檔佔的位元組（內建的 app 是映像裡的原
 prev_bytes = "int?" # 上一版（<id>.prev）佔的位元組；沒有上一版就省略
 data_bytes = "int?" # weave.store 的資料佔的位元組（存在內建儲存）；還沒量到就省略
 lua_peak_kb = "int?" # 開機以來這個 app 的 Lua 記憶體最高用量（KB，含正在前景的這一次）；開機以來沒跑過就省略
+power_pct = "int?" # 最近 24 小時的耗電占比（整數百分比，0–100）：電量計實測的放電電流，算在當時的前景 App 頭上；這一份加上所有列出來的 App 與 sys.status.power 的 system_pct 剛好 100。usage=true 才有；還沒有任何紀錄、這台沒有電量計就省略
+power_est = "bool?" # 這個占比有一半以上是插電時估的（沒有放電電流可量，用這台自己實測的平均值估）；省略＝照實測
 icon    = "bytes?" # 48×48、1 bit 的圖示（288 位元組，每列 6 位元組、最高位元在左、1＝黑，就是 mask 元素的 bits）；沒有＝app 沒有宣告圖示，由畫的人畫預設圖示（圓角方塊加名稱第一個字）
 
 [capability."sys.status"]
@@ -937,9 +943,9 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   summary = """電源用量，最近 24 小時、每小時一點。資料是裝置自己記的（電源紀錄 woke.power 的每小時差），離線也看得到；重開機或掉電之後前面的小時還在（每小時存一次，沒存的那一小時以內的會掉）。\
 battery：現在的電量百分比（和 get 的同一個值，讀不到＝-1）；vbus：有外部供電。curve：24 個點，每小時最後一次讀到的電量百分比，最舊的在前、最後一個是現在這一小時，沒有資料＝-1；hours：24 小時內有紀錄的小時數。\
 drain_x10：每小時耗電（百分點×10，15＝1.5%／小時），取「相鄰兩小時都沒插電」的電量差平均，不夠就省略；remain_h：預估還能用幾小時（現在電量 ÷ 每小時耗電，無條件捨去），插著電或算不出來就省略；\
-asleep_pct：睡著的時間佔有紀錄時間的百分比。awake_s：醒著的秒數 [T0 鎖定時鐘, T1 同步, T2 使用中, T3 更新與維護]；asleep_s、wakes（從睡眠醒來）、refreshes（面板刷新，局部與整頁都算）、wifi_s（Wi-Fi 開著）都是 24 小時內的合計。"""
+asleep_pct：睡著的時間佔有紀錄時間的百分比。system_pct：系統的耗電占比（鎖定時鐘、同步、睡著、系統自己的畫面；整數百分比，和 sys.apps.list 每個 App 的 power_pct 加起來剛好 100），system_est：這份有一半以上是估的（插電時沒有放電電流）；沒有紀錄或這台沒有電量計就都省略。awake_s：醒著的秒數 [T0 鎖定時鐘, T1 同步, T2 使用中, T3 更新與維護]；asleep_s、wakes（從睡眠醒來）、refreshes（面板刷新，局部與整頁都算）、wifi_s（Wi-Fi 開著）都是 24 小時內的合計。"""
   args   = {}
-  result = { battery = "int", vbus = "bool?", drain_x10 = "int?", remain_h = "int?", asleep_pct = "int?", hours = "int", curve = "list<int>", awake_s = "list<int>", asleep_s = "int", wakes = "int", refreshes = "int", wifi_s = "int" }
+  result = { battery = "int", vbus = "bool?", drain_x10 = "int?", remain_h = "int?", asleep_pct = "int?", hours = "int", curve = "list<int>", awake_s = "list<int>", asleep_s = "int", wakes = "int", refreshes = "int", wifi_s = "int", system_pct = "int?", system_est = "bool?" }
 
 [types.StorageUse]
 present  = "bool"
