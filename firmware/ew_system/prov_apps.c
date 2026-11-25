@@ -7,9 +7,9 @@
 /* def＝目錄裡的這個 app（~remote 沒有）：version、store、prev 一定有（設定頁的位置標籤、「換回上一版」要不要停用都讀它，和 sys.install.list 同一份事實）。
  * u（有給＝呼叫端要用量，sys.apps.list 的 usage 參數）：bytes、data_bytes 量好了才有、prev_bytes 有上一版才有、lua_peak_kb 開機以來跑過才有（量測在 resources.c，這裡只讀快取）。 */
 static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current, const uint8_t *icon, size_t icon_len,
-                      const ew_app_def *def, const ew_res_usage *u)
+                      const ew_app_def *def, const ew_res_usage *u, const ew_plog_share *pw)
 {
-    const unsigned extra = (def == NULL ? 0u : 3u) + (u == NULL ? 0u : (u->sized ? 2u : 0u) + (u->sized && u->has_prev ? 1u : 0u) + (u->peak_kb > 0 ? 1u : 0u));
+    const unsigned extra = (def == NULL ? 0u : 3u) + (u == NULL ? 0u : (u->sized ? 2u : 0u) + (u->sized && u->has_prev ? 1u : 0u) + (u->peak_kb > 0 ? 1u : 0u)) + (pw != NULL ? 2u : 0u);
 
     ncbor_w_map(w, (icon != NULL ? 6u : 5u) + extra);
     if (def != NULL) {
@@ -19,6 +19,12 @@ static void put_entry(ncbor_w *w, const char *id, const char *name, const char *
         ncbor_w_text(w, def->version);
         ncbor_w_text(w, "prev");
         ncbor_w_bool(w, def->has_prev);
+    }
+    if (pw != NULL) {                      /* 24 小時耗電占比（整數百分比，和「系統」那一份加起來 100）；est＝一半以上是插電時估的 */
+        ncbor_w_text(w, "power_pct");
+        ncbor_w_int(w, pw->pct);
+        ncbor_w_text(w, "power_est");
+        ncbor_w_bool(w, pw->est);
     }
     if (u != NULL) {
         if (u->sized) {
@@ -133,13 +139,13 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             if (usage) {
                 ew_res_usage u;
                 ew_res_usage_get(s, d, &u);
-                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, &u);
+                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, &u, ew_res_power_share(s, i));
             } else {
-                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, NULL);
+                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, NULL, NULL);
             }
         }
         if (has_stash) {                    /* Hub 上的 app 借這塊螢幕送來的最後一張畫面 */
-            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0, NULL, NULL);
+            put_entry(&w, "~remote", "遠端畫面", "遠", "遠端", s->fg_kind == EW_FG_REMOTE, NULL, 0, NULL, NULL, NULL);
         }
         if (usage) {                        /* 用量是不是都量好了（false＝過一下再問） */
             ncbor_w_text(&w, "ready");

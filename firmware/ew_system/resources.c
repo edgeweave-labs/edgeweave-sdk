@@ -7,6 +7,11 @@
  *   - what this file owns is only what nobody measured before: how many bytes an app and its weave.store take, how full each storage is, and the highest Lua memory an app reached since boot. They are measured, not
  *     counted along the way, and cached.
  *
+ * Power per app (APP-POWER) is the one thing this file counts itself, because nobody else can: who was in front when the battery gave out its charge. The platform gives the discharge current of the battery
+ * (ew_sysplat.discharge_ma); the ui task reads it once a second while the device is unlocked and once per wake while it is locked, and books the charge since the previous reading (current x time) to the owner
+ * that was in front then: an app (a visible one), or the system (the lock screen, sleep, sync windows, the system's own screens). The books are the 24-hour ledger (powerlog.c), not a second table. Under external
+ * power the platform has no discharge current to give: the interval is booked with the ledger's own average of what it did measure, marked as an estimate.
+ *
  * Measuring never happens inside an app's call and never on the lock screen. An app's call reads the cache and, when the cache is stale (never measured, dirty, older than 10 minutes), asks for a new measurement
  * (ew_res_want). The measurement is a small state machine that ew_system_step advances by one unit per round when nothing else is waiting: one storage's space, then one app (a directory walk of at most
  * 24 entries per level, plus one read of its weave.store). The ui task is therefore never held for more than one unit (a few directory reads), and a device that is locked does no measuring at all.
@@ -18,6 +23,14 @@
 
 #define RES_TTL_MS 600000u               /* a measurement is good for 10 minutes unless something said it is dirty */
 #define PLOG_KEY "power.hist"
+#define POWER_KEY "power.apps"           /* the charge per owner: the second record of the ledger (powerlog.c), written together with PLOG_KEY */
+#define PW_PERIOD_MS 1000u               /* a reading of the discharge current at most this often while awake */
+#define PW_SLEEP_SLACK_MS 1500u          /* the wall clock says more time went by than the monotonic clock: a sleep that the monotonic clock did not count */
+#define PW_GAP_MAX_MS (9u * 3600u * 1000u)   /* the longest interval that is one stretch of sleep (the deep sleep rule is 8 hours); a longer gap is a clock that was set, not time */
+#define PW_SHARE_TTL_MS 2000u            /* the shares an app reads are computed at most this often, so two calls in a row agree */
+#define PW_MAX_MA 2000                   /* a reading above this is not a battery current */
+
+typedef char ew_plog_id_fits_the_app_id[EW_PLOG_ID_MAX == EW_APP_ID_MAX ? 1 : -1];
 #define WALK_ENTRIES 24
 #define WALK_DEPTH 3
 
@@ -30,18 +43,158 @@ void ew_res_start(ew_system *s)
 
     ew_plog_init(&s->res.plog);
     if (s->p.kv_get != NULL && s->p.kv_get(s->p.ctx, PLOG_KEY, buf, sizeof(buf), &n) == 0) {
-        (void)ew_plog_load(&s->res.plog, buf, n);        /* damaged or foreign: starts empty */
+        if (ew_plog_load(&s->res.plog, buf, n) == 0 && s->p.kv_get(s->p.ctx, POWER_KEY, buf, sizeof(buf), &n) == 0) {      /* damaged or foreign: starts empty */
+            (void)ew_plog_owners_load(&s->res.plog, buf, n);
+        }
     }
 }
 
 static void plog_save(ew_system *s)
 {
     uint8_t buf[EW_PLOG_BLOB_MAX + 16u];
-    const size_t n = ew_plog_save(&s->res.plog, buf, sizeof(buf));
+    size_t n = ew_plog_save(&s->res.plog, buf, sizeof(buf));
 
     if (n > 0 && s->p.kv_put != NULL && s->p.kv_put(s->p.ctx, PLOG_KEY, buf, n) != 0) {
         ew_logf(s, "power history: could not save it");
     }
+    n = ew_plog_owners_save(&s->res.plog, buf, sizeof(buf));
+    if (n > 0 && s->p.kv_put != NULL && s->p.kv_put(s->p.ctx, POWER_KEY, buf, n) != 0) {
+        ew_logf(s, "power per app: could not save it");
+    }
+}
+
+/* ---- power per app: who was in front, and the charge since the last reading */
+
+/* The owner of the charge drawn now: the visible app in front, else the system (the lock screen, a hidden system screen such as home or the update page, a remote screen). */
+static const char *pw_owner(const ew_system *s)
+{
+    if (!s->standby && s->fg_kind == EW_FG_APP && s->fg_def != NULL && !s->fg_def->hidden) {
+        return s->fg_def->id;
+    }
+    return "";
+}
+
+/* The length of the interval since the previous reading. The monotonic clock is exact while awake; a light sleep may not be counted by it (it is not known whether the chip's timer runs in light sleep:
+ * the same insurance as the standby time of the power loop), so when the wall clock saw clearly more time than it did, the wall clock's is taken. A wall clock that jumped (more than a day) is not time. */
+static uint32_t pw_interval_ms(const ew_system *s, uint32_t now, int64_t epoch)
+{
+    const uint32_t mono = now - s->res.pw.at_ms;
+    const int64_t wall = (epoch - s->res.pw.epoch) * 1000;
+
+    if (wall > (int64_t)mono + PW_SLEEP_SLACK_MS && wall <= (int64_t)PW_GAP_MAX_MS) {
+        return (uint32_t)wall;
+    }
+    return mono;
+}
+
+/* One reading, called at the end of every step: books the interval that ended now to the owner that was in front during it, then remembers who is in front now. */
+void ew_res_power_note(ew_system *s, uint32_t now)
+{
+    ew_res_pw *pw = &s->res.pw;
+    const char *owner;
+    unsigned cls;
+    int64_t epoch = 0;
+    int changed, ma = 0, rc;
+
+    if (s->p.discharge_ma == NULL) {
+        return;
+    }
+    owner = pw_owner(s);
+    cls = s->standby ? 1u : 0u;
+    changed = pw->have && (strcmp(owner, pw->owner) != 0 || cls != pw->cls);
+    if (pw->armed && !changed && (uint32_t)(now - pw->at_ms) < PW_PERIOD_MS) {
+        return;
+    }
+    pw->armed = 1;
+    if (s->p.epoch == NULL || s->p.epoch(s->p.ctx, &epoch) != 0 || epoch <= 0) {
+        pw->have = 0;                                        /* no trusted clock: no hour to book into */
+        pw->at_ms = now;
+        return;
+    }
+    rc = s->p.discharge_ma(s->p.ctx, &ma);
+    if (pw->have) {
+        const uint32_t dt = pw_interval_ms(s, now, epoch);
+        int est = 0;
+        int use = -1;
+
+        if (rc == 0 && ma >= 0 && ma <= PW_MAX_MA) {
+            use = ma;
+            ew_plog_ema_note(&s->res.plog, pw->cls, ma, dt);
+        } else if (ew_plog_ema_get16(&s->res.plog, pw->cls) > 0u) {
+            use = (int)((ew_plog_ema_get16(&s->res.plog, pw->cls) + 8u) / 16u);      /* external power (or no reading): what this state drew when the battery was the only supply */
+            est = 1;
+        }
+        if (use >= 0 && dt > 0u) {
+            const uint64_t uc = (uint64_t)use * dt;
+
+            if (ew_plog_charge(&s->res.plog, epoch, pw->owner, uc > 0xffffffffu ? 0xffffffffu : (uint32_t)uc, est)) {
+                plog_save(s);                                /* a new hour began: the one before it is complete */
+            }
+        }
+    }
+    pw->have = 1;
+    pw->at_ms = now;
+    pw->epoch = epoch;
+    pw->cls = (uint8_t)cls;
+    snprintf(pw->owner, sizeof(pw->owner), "%s", owner);
+}
+
+int ew_res_power_wait_ms(const ew_system *s)
+{
+    const ew_res_pw *pw = &s->res.pw;
+    int32_t d;
+
+    if (s->p.discharge_ma == NULL || s->standby) {
+        return -1;
+    }
+    if (!pw->armed) {
+        return 0;
+    }
+    d = (int32_t)(pw->at_ms + PW_PERIOD_MS - s->p.now_ms(s->p.ctx));
+    return d < 0 ? 0 : (int)d;
+}
+
+/* The shares of the 24-hour ledger (computed at most every 2 seconds, so an app that asks twice gets one answer). */
+static void pw_shares(ew_system *s)
+{
+    ew_res_pw *pw = &s->res.pw;
+    const uint32_t now = s->p.now_ms(s->p.ctx);
+    int64_t epoch = 0;
+
+    if (!pw->share_ok || (uint32_t)(now - pw->share_at) >= PW_SHARE_TTL_MS) {
+        const char *ids[EW_MAX_APPS];
+        unsigned i, n = ew_app_count(s);
+
+        if (s->p.epoch == NULL || s->p.epoch(s->p.ctx, &epoch) != 0) {
+            epoch = 0;
+        }
+        for (i = 0; i < n && i < EW_MAX_APPS; ++i) {
+            ids[i] = ew_app_at(s, i)->id;
+        }
+        (void)ew_plog_shares(&s->res.plog, epoch, ids, n < EW_MAX_APPS ? n : EW_MAX_APPS, pw->share, &pw->share_sys);
+        pw->share_ok = 1;
+        pw->share_at = now;
+    }
+}
+
+/* The share of the catalog entry i; NULL when nothing is recorded. */
+const ew_plog_share *ew_res_power_share(ew_system *s, unsigned catalog_index)
+{
+    if (s->p.discharge_ma == NULL || catalog_index >= ew_app_count(s) || catalog_index >= EW_MAX_APPS) {
+        return NULL;
+    }
+    pw_shares(s);
+    return s->res.pw.share[catalog_index].pct >= 0 ? &s->res.pw.share[catalog_index] : NULL;
+}
+
+/* The system's share (everything that is not a listed app); NULL when nothing is recorded. */
+const ew_plog_share *ew_res_power_system(ew_system *s)
+{
+    if (s->p.discharge_ma == NULL) {
+        return NULL;
+    }
+    pw_shares(s);
+    return s->res.pw.share_sys.pct >= 0 ? &s->res.pw.share_sys : NULL;
 }
 
 /* At most one sample per 5 minutes of the real clock. No trusted time, no record (the hour of a sample is its only key). The interval that just ended belongs to the hour of the second before the bucket we are in. */
@@ -246,6 +399,7 @@ int ew_res_wait_ms(const ew_system *s)
 void ew_res_dirty(ew_system *s)
 {
     s->res.dirty = 1;
+    s->res.pw.share_ok = 0;                                  /* the list of apps the shares are cut by changed */
     if (s->res.scanning) {                                   /* the catalog changed under a measurement: start it over */
         s->res.phase = 0;
         s->res.idx = 0;
@@ -383,7 +537,8 @@ size_t ew_res_power(ew_system *s, int battery)
     }
     ew_plog_view_get(&s->res.plog, epoch, battery, vbus, &v);
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 8u + (v.vbus >= 0 ? 1u : 0u) + (v.drain_x10 >= 0 ? 1u : 0u) + (v.remain_h >= 0 ? 1u : 0u) + (v.asleep_pct >= 0 ? 1u : 0u));
+    const ew_plog_share *sysp = ew_res_power_system(s);
+    ncbor_w_map(&w, 8u + (sysp != NULL ? 2u : 0u) + (v.vbus >= 0 ? 1u : 0u) + (v.drain_x10 >= 0 ? 1u : 0u) + (v.remain_h >= 0 ? 1u : 0u) + (v.asleep_pct >= 0 ? 1u : 0u));
     ncbor_w_text(&w, "battery");
     ncbor_w_int(&w, v.battery);
     if (v.vbus >= 0) {
@@ -422,5 +577,11 @@ size_t ew_res_power(ew_system *s, int battery)
     ncbor_w_uint(&w, v.refreshes);
     ncbor_w_text(&w, "wifi_s");
     ncbor_w_uint(&w, v.wifi_s);
+    if (sysp != NULL) {                                      /* the system's share of the 24-hour charge (the apps' are in sys.apps.list); the same call's numbers add up to 100 with theirs */
+        ncbor_w_text(&w, "system_pct");
+        ncbor_w_int(&w, sysp->pct);
+        ncbor_w_text(&w, "system_est");
+        ncbor_w_bool(&w, sysp->est);
+    }
     return w.overflow ? ew_result_error(s, "too_large") : w.len;
 }
