@@ -118,6 +118,37 @@ function U.clock_text(clock)
   return string.format("%d:%02d", c.h, c.mi)
 end
 
+-- 大小的字：「2.3 MB」「36 KB」（進位到 KB；1 MB 以上一位小數）
+function U.size_text(bytes)
+  local kb = math.max(1, (bytes + 1023) // 1024)
+  if kb >= 1024 then return string.format("%.1f MB", kb / 1024) end
+  return kb .. " KB"
+end
+
+-- 進度的字：「1.2 / 2.3 MB」「22 / 36 KB」（收到的、總共的，單位跟著總共的）
+function U.progress_text(sent, total)
+  if total >= 1048576 then return string.format("%.1f / %.1f MB", sent / 1048576, total / 1048576) end
+  return math.min(total, (sent + 1023) // 1024) .. " / " .. math.max(1, (total + 1023) // 1024) .. " KB"
+end
+
+-- Unix 秒（UTC）→ 當地的「月/日 時:分」（tz_min：和 UTC 差幾分鐘，預設東八區）；today_epoch 給了而且是同一天就只有「時:分」。兩位數的分與時（「09:12」）。
+function U.stamp(at, tz_min, today_epoch)
+  local off = (tz_min or 480) * 60
+  local t = at + off
+  local days, sec = t // 86400, t % 86400
+  local hm = string.format("%02d:%02d", sec // 3600, (sec % 3600) // 60)
+  if today_epoch and (today_epoch + off) // 86400 == days then return hm end
+  local z = days + 719468
+  local era = z // 146097
+  local doe = z - era * 146097
+  local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+  local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+  local mp = (5 * doy + 2) // 153
+  local d = doy - (153 * mp + 2) // 5 + 1
+  local m = mp < 10 and mp + 3 or mp - 9
+  return string.format("%d/%d %s", m, d, hm)
+end
+
 local WDAY = { [0] = "日", "一", "二", "三", "四", "五", "六" }
 -- 「11月24日 星期二」；還沒有可信的時間就回 nil（不要顯示假日期）
 function U.date_text(clock)
@@ -142,10 +173,10 @@ local ICONS = {
   wifi = { "..############..", ".##############.", "###..........###", "................", "....########....", "...##########...",
            "..###......###..", "................", ".....######.....", "....########....", "................", "......####......", "......####......" },
 }
-local function circle_art(d, ring)
+local function circle_art(d, ring, t)
   local rows = {}
   local c, r = d / 2, d / 2
-  local ri = r - 2
+  local ri = r - (t or 2)
   for y = 0, d - 1 do
     local row = {}
     for x = 0, d - 1 do
@@ -190,6 +221,14 @@ function U:icon(name, x, y, color)
   local m = icon_mask(name)
   self.els[#self.els + 1] = { kind = "mask", x = x, y = y, w = m.w, h = m.h, color = color or "black", bits = m.bits }
   return m.w, m.h
+end
+
+-- 圓環（直徑 d、t 點粗，預設 2）：左上角在 x, y（一般的圓角矩形放不下太大的圓角，大圓用遮罩畫）。回傳 d。
+function U:ring(x, y, d, t)
+  local name = "ring" .. d .. "x" .. (t or 2)
+  if not ICONS[name] then ICONS[name] = circle_art(d, true, t) end
+  self:icon(name, x, y)
+  return d
 end
 
 -- App 圖示（App 清單的方塊用）：48×48、1 bit。app 是 sys.apps.list 的一項：有 icon（288 位元組的點陣，就是遮罩的 bits）就直接畫；
@@ -372,6 +411,11 @@ end
 function U:button(x, y, w, h, label, o)
   o = o or {}
   local px = o.px or 16
+  if o.dashed then            -- 現在按了沒有用（灰掉）：虛線外框（1 bit 的面板沒有灰）、字照常置中、不登記點擊
+    self:dashed(x, y, w, h)
+    self:text(x + w // 2, y + (h - self:text_h(label, px)) // 2, label, px, { center = true, max_width = w - 16 })
+    return h
+  end
   if o.filled then
     self:rect(x, y, w, h, { filled = true, radius = 6 })
     self:text(x + w // 2, y + (h - self:text_h(label, px)) // 2, label, px, { center = true, color = "white", max_width = w - 16 })
