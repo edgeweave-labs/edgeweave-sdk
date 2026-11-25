@@ -3,7 +3,7 @@
  *
  * 一件事一個主人：
  *   - 機制在系統層：按鍵路由（keyroute.c）、救援組合鍵的判斷（rescue.c）、鎖定畫面的時鐘區塊（lockscreen.c）、滑桿手勢（ew_swipe.c）、電源政策（power_policy.c）。
- *   - 數字在 shell：這台裝置有哪幾顆鍵、哪顆鍵屬於系統、救援鍵與秒數、時鐘區塊與滑桿的座標、電池與休眠的門檻。
+ *   - 數字在 shell：這台裝置有哪幾顆鍵、哪顆鍵屬於系統、救援鍵與秒數、時鐘區塊與滑桿的座標、電池與休眠的門檻、Wi-Fi 訊號好／普通／弱的門檻。
  * 換一台裝置只換這份資料，不改系統層的任何一個檔案。shell 的內容在 ew_system_new 之後不會變，指標要活到 ew_system_free。 */
 #ifndef EW_SHELL_H
 #define EW_SHELL_H
@@ -12,6 +12,7 @@
 
 #include "ew_swipe.h"
 #include "power_policy.h"
+#include "wifi_level.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +60,7 @@ typedef struct {
     ew_keys keys;
     ew_lock_geom lock;
     ew_power_profile power;
+    ew_wifi_profile wifi;               /* 狀態列 Wi-Fi 圖示的訊號門檻（dBm）與遲滯（wifi_level.h）；全 0＝這台沒有給門檻，圖示一律是「好」 */
     const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
 } ew_shell;
 

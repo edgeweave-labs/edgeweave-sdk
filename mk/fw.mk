@@ -28,7 +28,7 @@ $(BUILD)/gen/contract_defs.py $(BUILD)/gen/weave_contract.h: $(SDK)/contract/cap
 
 # The shared SDK artifacts a downstream repository needs (Lua objects, the embedded runtime): built by the SDK's own Makefile into the same BUILD folder.
 # Their prerequisites are the same as in the SDK's Makefile, so a changed runtime/lua/*.lua (or embed.py) is embedded again here too; without them a downstream build kept the first rt_embed.c forever.
-$(BUILD)/rt_embed.c: $(SDK)/runtime/embed.py $(SDK)/runtime/luastrip.c $(sort $(wildcard $(SDK)/runtime/lua/*.lua))
+$(BUILD)/rt_embed.c: $(SDK)/runtime/embed.py $(SDK)/runtime/luastrip.c $(sort $(wildcard $(SDK)/runtime/lua/*.lua)) $(sort $(wildcard $(SDK)/runtime/icons/*.art))
 	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@
 $(SDK_LUA_OBJS): $(BUILD)/lua/%.o: $(SDK)/deps/lua/src/%.c
 	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@

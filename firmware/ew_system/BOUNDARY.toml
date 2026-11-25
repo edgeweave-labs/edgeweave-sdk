@@ -59,6 +59,8 @@
 "firmware/ew_system/scene_compose.c" = "sdk"
 "firmware/ew_system/softkeys.c" = "sdk"
 "firmware/ew_system/store.c" = "sdk"
+"firmware/ew_system/wifi_level.c" = "sdk"          # the status bar Wi-Fi mark: the signal level with a hysteresis and the choice of one of the five pictures (pure; the thresholds are the shell's)
+"firmware/ew_system/wifi_level.h" = "sdk"
 
 [trees]
 "firmware/sysapps" = "metalio"          # the 480x800 PDA shell: home, lock screen, settings, ask, about
@@ -86,6 +88,8 @@
 "tests/test_ew_pivot.py" = "sdk"
 "tests/test_ew_powerlog.py" = "sdk"
 "tests/test_ew_shell.py" = "sdk"
+"tests/test_ew_wifi_level.py" = "sdk"
+"tests/test_icons_art.py" = "sdk"
 "tests/test_sdk_boundary.py" = "sdk"
 "tests/support_shell.py" = "sdk"
 "tests/support_metalio_shell.py" = "metalio"

@@ -37,21 +37,6 @@ void ew_items_rect(ew_items *c, int x, int y, int w, int h, const char *color, i
     i->radius = (uint8_t)radius;
 }
 
-void ew_items_line(ew_items *c, int x0, int y0, int x1, int y1)
-{
-    ew_item *i = next_item(c);
-    if (i == NULL) {
-        return;
-    }
-    memset(i, 0, sizeof(*i));
-    i->kind = 2;
-    i->x = x0;
-    i->y = y0;
-    i->w = x1;
-    i->h = y1;
-    i->color = "black";
-}
-
 /* 文字遮罩。align：0＝x 是左緣、1＝x 是右緣、2＝x 是中心。回傳寬；失敗回 0 */
 int ew_items_text(ew_items *c, int px, const char *str, int x, int y, int max_w, int align, int *out_h)
 {
@@ -178,22 +163,6 @@ static void put_items(ncbor_w *w, const ew_items *c)
 
     for (k = 0; k < c->n; ++k) {
         const ew_item *it = &c->it[k];
-        if (it->kind == 2) {                         /* polyline: the colour comes after the points */
-            ncbor_w_map(w, 4);
-            ncbor_w_text(w, "kind");
-            ncbor_w_text(w, "polyline");
-            ncbor_w_text(w, "points");
-            ncbor_w_array(w, 4);
-            ncbor_w_int(w, it->x);
-            ncbor_w_int(w, it->y);
-            ncbor_w_int(w, it->w);
-            ncbor_w_int(w, it->h);
-            ncbor_w_text(w, "stroke");
-            ncbor_w_int(w, 2);
-            ncbor_w_text(w, "color");
-            ncbor_w_text(w, it->color);
-            continue;
-        }
         put_item(w, it, c->scratch);
     }
 }

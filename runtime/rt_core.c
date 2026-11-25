@@ -20,6 +20,7 @@ BUILTIN(layout_panels);
 BUILTIN(layout_photo_half);
 BUILTIN(forecast);
 BUILTIN(ui);
+BUILTIN(icons);            /* 不是 runtime/lua 的檔案：runtime/embed.py 從 runtime/icons 底下的 .art 檔產生（小圖示的唯一一份點陣），執行後把 weave.icon_art 放進 weave */
 
 #define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
 #define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
@@ -361,11 +362,11 @@ typedef struct lazy_def {
 static const builtin_chunk CH_NAV[] = {{rt_nav_bc, &rt_nav_len}};
 static const builtin_chunk CH_LAYOUT[] = {{rt_layout_bc, &rt_layout_len}};
 static const builtin_chunk CH_FORECAST[] = {{rt_forecast_bc, &rt_forecast_len}};
-static const builtin_chunk CH_UI[] = {{rt_ui_bc, &rt_ui_len}};
+static const builtin_chunk CH_UI[] = {{rt_icons_bc, &rt_icons_len}, {rt_ui_bc, &rt_ui_len}};
 static const builtin_chunk CH_PAGES[] = {{rt_layout_panels_bc, &rt_layout_panels_len}, {rt_layout_photo_half_bc, &rt_layout_photo_half_len}};
 
 static const lazy_def LAZY_LAYOUT[] = {{NULL, CH_PAGES, 2, NULL, 0}};
-static const lazy_def LAZY_WEAVE[] = {{"nav", CH_NAV, 1, NULL, 0}, {"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 1, NULL, 0}};
+static const lazy_def LAZY_WEAVE[] = {{"nav", CH_NAV, 1, NULL, 0}, {"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 2, NULL, 0}};
 
 static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
 

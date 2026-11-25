@@ -14,7 +14,7 @@
 struct ew_system;
 
 typedef struct {
-    uint8_t kind;                    /* 0 rect, 1 mask, 2 polyline (a line between two points) */
+    uint8_t kind;                    /* 0 rect, 1 mask */
     uint8_t filled;
     uint8_t radius;
     const char *color;
@@ -36,7 +36,6 @@ typedef struct {
 } ew_items;
 
 void ew_items_rect(ew_items *c, int x, int y, int w, int h, const char *color, int filled, int radius);
-void ew_items_line(ew_items *c, int x0, int y0, int x1, int y1);
 /* Text as a mask. align: 0 = x is the left edge, 1 = the right edge, 2 = the centre. Returns the width, 0 when nothing was added. */
 int ew_items_text(ew_items *c, int px, const char *str, int x, int y, int max_w, int align, int *out_h);
 int ew_items_art(ew_items *c, const char *const *art, int rows, int x, int y);
