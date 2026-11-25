@@ -4,16 +4,23 @@
 
 #include "ew_sys_priv.h"
 
-/* usage（有給＝呼叫端要用量，sys.apps.list 的 usage 參數）：store 一定有；bytes、data_bytes 量好了才有、prev_bytes 有上一版才有、lua_peak_kb 開機以來跑過才有（量測在 resources.c，這裡只讀快取）。 */
+/* def＝目錄裡的這個 app（~remote 沒有）：version、store、prev 一定有（設定頁的位置標籤、「換回上一版」要不要停用都讀它，和 sys.install.list 同一份事實）。
+ * u（有給＝呼叫端要用量，sys.apps.list 的 usage 參數）：bytes、data_bytes 量好了才有、prev_bytes 有上一版才有、lua_peak_kb 開機以來跑過才有（量測在 resources.c，這裡只讀快取）。 */
 static void put_entry(ncbor_w *w, const char *id, const char *name, const char *mark, const char *tag, int current, const uint8_t *icon, size_t icon_len,
-                      const ew_app_def *usage_def, const ew_res_usage *u)
+                      const ew_app_def *def, const ew_res_usage *u)
 {
-    const unsigned extra = usage_def == NULL ? 0u : 1u + (u->sized ? 2u : 0u) + (u->sized && u->has_prev ? 1u : 0u) + (u->peak_kb > 0 ? 1u : 0u);
+    const unsigned extra = (def == NULL ? 0u : 3u) + (u == NULL ? 0u : (u->sized ? 2u : 0u) + (u->sized && u->has_prev ? 1u : 0u) + (u->peak_kb > 0 ? 1u : 0u));
 
     ncbor_w_map(w, (icon != NULL ? 6u : 5u) + extra);
-    if (usage_def != NULL) {
+    if (def != NULL) {
         ncbor_w_text(w, "store");
-        ncbor_w_text(w, usage_def->src == EW_SRC_BUILTIN ? "builtin" : (usage_def->src == EW_SRC_SD ? "sd" : "internal"));
+        ncbor_w_text(w, def->src == EW_SRC_BUILTIN ? "builtin" : (def->src == EW_SRC_SD ? "sd" : "internal"));
+        ncbor_w_text(w, "version");
+        ncbor_w_text(w, def->version);
+        ncbor_w_text(w, "prev");
+        ncbor_w_bool(w, def->has_prev);
+    }
+    if (u != NULL) {
         if (u->sized) {
             ncbor_w_text(w, "bytes");
             ncbor_w_uint(w, u->bytes);
@@ -48,6 +55,32 @@ static void put_entry(ncbor_w *w, const char *id, const char *name, const char *
 static size_t finish(ew_system *s, const ncbor_w *w)
 {
     return w->overflow ? ew_result_error(s, "too_large: result does not fit") : w->len;
+}
+
+/* sys.apps 的 changed 資料點：一個安裝、更新、退回或移除做完（成功或失敗）就告訴前景 app（有訂閱才送）：設定頁用它把清單換成做完之後的樣子，不用輪詢。
+ * 不管這個動作是 Hub 推來的還是設定頁在本機要的，都從 ew_install_step 這一處發。 */
+void ew_apps_notify_changed(ew_system *s, const char *op, const char *id, int ok)
+{
+    const ew_cap *cap = ew_apphost_find_cap(s, "apps");
+    uint8_t buf[96];
+    ncbor_w w;
+
+    if (cap == NULL || s->fg_kind != EW_FG_APP || s->standby || !ew_apphost_subscribed_data(s, "sys.apps", "changed")) {
+        return;
+    }
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, 3);
+    ncbor_w_text(&w, "op");
+    ncbor_w_text(&w, op);
+    ncbor_w_text(&w, "id");
+    ncbor_w_text(&w, id);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, ok);
+    if (w.overflow) {
+        return;
+    }
+    ew_apphost_deliver_data(s, cap, "changed", buf, w.len);
+    ew_fg_after_turn(s);
 }
 
 size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_t n)
@@ -102,7 +135,7 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
                 ew_res_usage_get(s, d, &u);
                 put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, &u);
             } else {
-                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, NULL, NULL);
+                put_entry(&w, d->id, d->name, d->mark, d->src == EW_SRC_SD ? "SD" : "", s->fg_kind == EW_FG_APP && s->fg_def == d, d->icon, d->icon_len, d, NULL);
             }
         }
         if (has_stash) {                    /* Hub 上的 app 借這塊螢幕送來的最後一張畫面 */

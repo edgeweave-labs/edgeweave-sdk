@@ -129,6 +129,12 @@
 #   全部是新方法、新型別與選用欄位：舊 app 照跑，所以 contract_version 不變。權限和 sys.status 一樣：只讀、不詢問。舊 Hub 的嚴格驗證會拒絕帶 wakes、wifi_ms 的 woke（和當初加 power、lat 一樣）：先更新 Hub 再更新韌體。
 # 充電狀態（2026-11-25，UI-CHARGE）：sys.status.get 多選用的 charging（有外部供電：充電中，或充滿了還插著；這台沒有偵測就省略）。裝置的狀態列用同一個值，插著電時正極接出一條線。
 #   是平台已經在用的那個判斷（和電源紀錄的 vbus 同一個來源），系統層不另算。新的選用欄位：舊 app 照跑，所以 contract_version 不變。
+# 在裝置上移除與退回 App（2026-11-25，APP-REMOVE）：設定 › App 照畫布 SetApps：
+#   - sys.settings 新增方法 app_remove、app_rollback（只有系統 app 可以呼叫，和 app_perm 一樣；不經 Hub，離線也能做）：走和 Hub 的 sys.install.remove／rollback 同一個入口（裝置的 ew_install_request），
+#     所以規則（內建不能移除、沒有上一版不能退回）、排隊、結果與通知「已移除」「已退回」都只有一份；Hub 的 device_apps 由下一次 sys.install.list 讀回更新，裝置不另記一份「已安裝」。
+#   - sys.apps 新增資料點 changed（AppsChanged：op、id、ok）：安裝、更新、退回、移除做完（成功或失敗）就告訴前景 app，設定頁用它換成做完的清單，不用輪詢。Hub 推來的動作做完也會發。
+#   - sys.apps.list 的 AppEntry 多選用的 version、prev，store 不再只在 usage=true 才有（遠端項目照舊沒有）：設定頁的位置標籤（內建／SD／內建儲存）與「換回上一版」要不要停用都讀它，和 sys.install.list 同一份事實。
+#   全部是新方法、新資料點與選用欄位：舊 app 照跑，所以 contract_version 不變。
 # 裝置上的 app 用主機的能力（2026-11-25，APP-REMOTE；docs/design/metalio-remote.md）：
 #   - 新增 hub.bind（Hub 提供，裝置的系統層用：把裝置上一個 app 的 needs 交給 Hub 綁定，回每個 need 綁到的能力；app 停掉時 release）與型別 AppIdentity、BindNeed、OwnCap、Binding、BoundCap。
 #   - RpcRequest 多選用的 app（AppIdentity）：裝置上的 app 發出的呼叫帶著它是哪個 app、哪個版本、哪一版契約，Hub 的權限以 app 為單位；只走呼叫端→Hub，Hub 不轉送給目標節點（docs/reference/rpc-request.md）。
@@ -874,13 +880,23 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   args   = {}
   result = { ok = "bool" }
 
+  [capability."sys.apps".data.changed]
+  type = "AppsChanged"           # 一個安裝、更新、退回或移除做完的那一刻（成功或失敗；Hub 推來的、設定頁在本機要的都一樣）：前景 app 用 apps:on("changed", fn) 訂閱，再讀一次清單，不用輪詢
+
+[types.AppsChanged]
+op = "text"      # install、remove、rollback
+id = "text"      # 那個 app 的 id
+ok = "bool"      # 做成了；false＝沒做成（原本的 app 沒動），原因在 sys.install.status 的 error
+
 [types.AppEntry]
 id      = "text"
 name    = "text"   # 顯示名稱（繁體中文）
 mark    = "text"   # 圖示上的一個字
-tag     = "text"   # 角標：空字串＝內建或內建儲存裡的 app；SD＝SD 卡上的 app；遠端
+tag     = "text"   # 角標：空字串＝內建或內建儲存裡的 app；SD＝SD 卡上的 app；遠端（要區分內建與內建儲存讀 store）
 current = "bool"   # 目前的前景
 store   = "text?"  # 裝在哪裡：builtin（韌體映像）、sd、internal（內建儲存）；沒有這個欄位＝舊韌體或遠端項目
+version = "text?"  # app.toml 的 version（沒寫是空字串）；遠端項目沒有
+prev    = "bool?"  # 有上一版（<id>.prev）可以換回；遠端項目沒有
 bytes   = "int?"   # 程式檔佔的位元組（內建的 app 是映像裡的原始檔大小；SD 與內建儲存是 apps/<id>/ 底下全部檔案）；還沒量到就省略（系統層在背景量，過一下再問）
 prev_bytes = "int?" # 上一版（<id>.prev）佔的位元組；沒有上一版就省略
 data_bytes = "int?" # weave.store 的資料佔的位元組（存在內建儲存）；還沒量到就省略
@@ -1060,6 +1076,17 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   [capability."sys.settings".methods.app_home]
   summary = "某個 App 要不要放在首頁（就是 ui.widget.place 的 shown：同一份首頁版面）。只有宣告了小工具的 App 能設；小工具是小格還是整排由 App 發布時決定。"
   args   = { id = "text", shown = "bool" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app_remove]
+  summary = """移除一個裝置上的 App（設定 › App 的「移除」）：兩個儲存上的複本與上一版都刪，它的 weave.store、設定、權限、小工具、通知一起清；覆蓋內建 App 的複本移掉後內建的那份回來。
+內建的 App 不能移除（回 system:）、不在的回 not_installed:、有別的安裝在進行回 busy:。只有系統 app 可以呼叫，不經 Hub、離線也能做；回來只代表排上了，做完（成功或失敗）由 sys.apps 的 changed 資料點告訴前景的 app。"""
+  args   = { id = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.settings".methods.app_rollback]
+  summary = "換回上一版（設定 › App 的「換回上一版」）：App 和它的上一版對調（再換一次就回到新版）。沒有上一版回 no_previous:，內建的回 system:。只有系統 app 可以呼叫，不經 Hub；回來只代表排上了，做完由 sys.apps 的 changed 資料點告訴前景的 app。"
+  args   = { id = "text" }
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.settings".methods.open]

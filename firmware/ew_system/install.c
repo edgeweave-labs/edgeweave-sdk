@@ -922,25 +922,30 @@ static int find_external(ew_system *s, const char *id, int *src, int *has_prev)
     return ok ? 0 : -1;
 }
 
-static int m_queue(ew_system *s, int op, const uint8_t *args, size_t n, uint8_t *out, size_t cap, size_t *out_len)
+/* remove／rollback 的請求：Hub（sys.install）與設定頁（sys.settings.app_remove／app_rollback）走同一個入口，所以兩邊的規則、排隊、結果（status）與通知都是同一份。
+ * 內建 app 不能移除、沒有上一版不能退回、有別的安裝在進行回 busy；排上之後由 ui task 做（ew_install_step）。 */
+int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t err_cap)
 {
-    char id[EW_APP_ID_MAX];
     int src = 0, has_prev = 0;
-    ncbor_w w;
 
-    if (arg_id(args, n, id, sizeof(id)) != 0) {
-        return reply_error(out, cap, out_len, "bad_args: id");
+    err[0] = '\0';
+    if (!ew_app_id_ok(id)) {
+        snprintf(err, err_cap, "bad_args: id");
+        return -1;
     }
     if (find_external(s, id, &src, &has_prev) != 0) {
-        return reply_error(out, cap, out_len, ew_app_exists(s, id) ? "system: a built-in app cannot be removed" : "not_installed: no such app");
+        snprintf(err, err_cap, "%s", ew_app_exists(s, id) ? "system: a built-in app cannot be removed" : "not_installed: no such app");
+        return -1;
     }
     if (op == OP_ROLLBACK && !has_prev) {
-        return reply_error(out, cap, out_len, "no_previous: there is no previous version");
+        snprintf(err, err_cap, "no_previous: there is no previous version");
+        return -1;
     }
     ew_lock(s);
     if (s->inst.state == INST_QUEUED || s->inst.state == INST_RUNNING || s->inst.state == INST_STAGING) {
         ew_unlock(s);
-        return reply_error(out, cap, out_len, "busy: another install is in progress");
+        snprintf(err, err_cap, "busy: another install is in progress");
+        return -1;
     }
     snprintf(s->inst.id, sizeof(s->inst.id), "%s", id);
     s->inst.op = (uint8_t)op;
@@ -949,6 +954,20 @@ static int m_queue(ew_system *s, int op, const uint8_t *args, size_t n, uint8_t 
     ew_unlock(s);
     if (s->p.wake != NULL) {
         s->p.wake(s->p.ctx);
+    }
+    return 0;
+}
+
+static int m_queue(ew_system *s, int op, const uint8_t *args, size_t n, uint8_t *out, size_t cap, size_t *out_len)
+{
+    char id[EW_APP_ID_MAX], err[96];
+    ncbor_w w;
+
+    if (arg_id(args, n, id, sizeof(id)) != 0) {
+        return reply_error(out, cap, out_len, "bad_args: id");
+    }
+    if (ew_install_request(s, op, id, err, sizeof(err)) != 0) {
+        return reply_error(out, cap, out_len, err);
     }
     put_map_begin(&w, out, cap, 2);
     ncbor_w_text(&w, "ok");
@@ -1161,7 +1180,7 @@ void ew_install_step(ew_system *s)
 {
     ew_inst *in = &s->inst;
     char why[96] = "", name[40] = "", version[24] = "";
-    int rc = 0, was_update = 0, src = 0, has_prev = 0;
+    int rc = 0, was_update = 0, src = 0, has_prev = 0, was_front = 0;
     int op;
     const ew_app_def *d;
 
@@ -1199,12 +1218,22 @@ void ew_install_step(ew_system *s)
         if (op == OP_INSTALL) {
             drop_staging(s);
         }
+        ew_apps_notify_changed(s, k_op_name[op], in->id, 0);
         return;
     }
+    if (op == OP_REMOVE) {                                 /* 資料跟著 app 走：存放、設定、權限、小工具、通知。重掃與回首頁之前就清好，首頁畫的是沒有它的樣子 */
+        was_front = s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, in->id) == 0;
+        if (was_front) {
+            ew_fg_stop(s);                                 /* 先停：它的 weave.store 先存好，清資料才不會被它再寫回來 */
+        }
+        ew_app_data_drop(s, in->id);
+    }
     ew_appcat_rescan(s);                                   /* 目錄換成新的；前景的就是被換掉的 app 時，這裡把它停掉、回首頁 */
+    if (was_front) {
+        ew_fg_go_home(s, NULL);
+    }
     d = ew_app_find(s, in->id);
     if (op == OP_REMOVE) {
-        ew_system_app_removed(s, in->id);                  /* 資料跟著 app 走：存放、設定、權限、小工具、通知 */
         note(s, "已移除", name[0] != '\0' ? name : in->id, NULL);
     } else if (d != NULL) {
         snprintf(version, sizeof(version), "%s", d->version);
@@ -1230,4 +1259,5 @@ void ew_install_step(ew_system *s)
     in->error[0] = '\0';
     in->res_store = d != NULL && d->src != EW_SRC_BUILTIN ? d->src - 1 : -1;
     ew_unlock(s);
+    ew_apps_notify_changed(s, k_op_name[op], in->id, 1);    /* 結果（status）寫好了才告訴前景 app：它重讀清單看到的就是做完的樣子 */
 }

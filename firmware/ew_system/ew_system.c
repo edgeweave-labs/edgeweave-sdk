@@ -819,17 +819,28 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
     }
 }
 
-/* app 被移除：資料跟著 app 走（weave.store、App 設定、權限、小工具快照、發過的通知）。它正在前景就先停掉。 */
-void ew_system_app_removed(ew_system *s, const char *app_id)
+/* app 被移除：資料跟著 app 走（weave.store、App 設定、權限、小工具快照、發過的通知）。移除是 ui task 在做（install.c），回首頁之前就要清好：首頁畫的是沒有它的樣子。 */
+void ew_app_data_drop(ew_system *s, const char *app_id)
 {
-    if (s->fg_def != NULL && strcmp(s->fg_def->id, app_id) == 0) {
-        ew_fg_go_home(s, NULL);
-    }
     ew_store_drop(s, app_id);
     ew_settings_drop_app(s, app_id);
     ew_perm_drop(s, app_id);
     ew_widget_drop(s, app_id);
     ew_notify_drop_app(s, app_id);
+}
+
+/* 它正在前景就先停掉（停的時候它的 weave.store 先存好，清資料才不會被它再寫回來）、清資料、再回首頁。 */
+void ew_system_app_removed(ew_system *s, const char *app_id)
+{
+    const int in_front = s->fg_def != NULL && strcmp(s->fg_def->id, app_id) == 0;
+
+    if (in_front) {
+        ew_fg_stop(s);
+    }
+    ew_app_data_drop(s, app_id);
+    if (in_front) {
+        ew_fg_go_home(s, NULL);
+    }
 }
 
 void ew_system_launch(ew_system *s, const char *id)
