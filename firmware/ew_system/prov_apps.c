@@ -150,8 +150,8 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
     if (strcmp(method, "launch") == 0) {
         ncbor_r r;
         uint64_t pairs, i;
-        const char *id = NULL;
-        size_t idl = 0;
+        const char *id = NULL, *panel = NULL;
+        size_t idl = 0, panell = 0;
         ncbor_r_init(&r, args, n);
         if (ncbor_r_map(&r, &pairs) != 0) {
             return ew_result_error(s, "bad_args: need a map");
@@ -165,6 +165,10 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             if (kl == 2 && memcmp(k, "id", 2) == 0) {
                 if (ew_r_str(&r, &id, &idl) != 0) {
                     return ew_result_error(s, "bad_args: id");
+                }
+            } else if (kl == 5 && memcmp(k, "panel", 5) == 0) {
+                if (ew_r_str(&r, &panel, &panell) != 0) {
+                    return ew_result_error(s, "bad_args: panel");
                 }
             } else if (ncbor_r_skip(&r) != 0) {
                 return ew_result_error(s, "bad_args");
@@ -182,6 +186,20 @@ size_t ew_prov_apps(ew_system *s, const char *method, const uint8_t *args, size_
             }
         } else if (s->stash_len == 0) {
             return ew_result_error(s, "沒有遠端畫面");
+        }
+        if (panel != NULL) {                /* 首頁要停在哪一片（只對首頁有意義；開過一次就回到首頁那一片） */
+            const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
+            if (strlen(home) == idl && memcmp(home, id, idl) == 0) {
+                if (panell == 4 && memcmp(panel, "home", 4) == 0) {
+                    s->home_panel = 0;
+                } else if (panell == 6 && memcmp(panel, "notify", 6) == 0) {
+                    s->home_panel = 1;
+                } else if (panell == 4 && memcmp(panel, "apps", 4) == 0) {
+                    s->home_panel = 2;
+                } else {
+                    return ew_result_error(s, "bad_args: panel");
+                }
+            }
         }
         snprintf(s->pending_launch, sizeof(s->pending_launch), "%.*s", (int)idl, id);   /* 這一輪處理完才換 */
         {

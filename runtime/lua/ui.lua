@@ -608,6 +608,56 @@ function U:pivot_header(titles, cur, x, y)
   return regions, x - gap
 end
 
+-- ================================================================ 跳出選單與 App 的位置、能做什麼
+
+-- 跳出選單（長按一個 App 之類）：白底的圓角框（3 點粗）疊在畫面上，標題列（名稱，右邊一個標籤）下面一列一個選項。
+-- items＝{ { label =, id = }, ... }；回傳框的矩形 { x, y, w, h } 與每個選項的點擊範圍 { { x, y, w, h, id }, ... }（呼叫的人自己登記、自己判斷點到框外＝關掉）。
+-- 1 bit 的面板沒有半透明：不淡化背景，只畫這個框，所以刷新只在框那一塊。
+local MENU_HEAD, MENU_ROW, MENU_BORDER = 62, 56, 3
+function U.menu_h(n) return 2 * MENU_BORDER + MENU_HEAD + n * MENU_ROW end
+
+function U:menu(x, y, w, title, tag, items)
+  local h = U.menu_h(#items)
+  self:rect(x, y, w, h, { filled = true, color = "white", radius = 8 })
+  for k = 0, MENU_BORDER - 1 do self:rect(x + k, y + k, w - 2 * k, h - 2 * k, { radius = 8 - k }) end
+  local ix, iw = x + MENU_BORDER, w - 2 * MENU_BORDER
+  local tw = 0
+  local tm = (tag and tag ~= "") and self:mask(tag, 16) or nil
+  if tm then
+    tw = tm.w + 12
+    self:rect(ix + iw - 18 - tw, y + MENU_BORDER + (MENU_HEAD - 28) // 2, tw, 28, { radius = 4 })
+    self:text(ix + iw - 18 - tw + 6, y + MENU_BORDER + (MENU_HEAD - tm.h) // 2, tag, 16)
+  end
+  local nm = self:mask(title, 28, iw - 36 - tw - 12)
+  local ty = y + MENU_BORDER + (MENU_HEAD - (nm and nm.h or 28)) // 2
+  self:text(ix + 18, ty, title, 28, { max_width = iw - 36 - tw - 12 })
+  self:text(ix + 19, ty, title, 28, { max_width = iw - 36 - tw - 12 })        -- 疊兩次錯開 1 px：粗體
+  self:rect(ix, y + MENU_BORDER + MENU_HEAD - 2, iw, 2, { filled = true })
+  local regions = {}
+  local ry = y + MENU_BORDER + MENU_HEAD
+  for i, it in ipairs(items) do
+    local lm = self:mask(it.label, 20)
+    local ly = ry + (MENU_ROW - (lm and lm.h or 20)) // 2
+    self:text(ix + 18, ly, it.label, 20)
+    self:text(ix + 19, ly, it.label, 20)
+    if i < #items then self:rect(ix + 8, ry + MENU_ROW - 1, iw - 16, 1, { filled = true }) end
+    regions[#regions + 1] = { x = ix, y = ry, w = iw, h = MENU_ROW, id = it.id }
+    ry = ry + MENU_ROW
+  end
+  return { x = x, y = y, w = w, h = h }, regions
+end
+
+-- App 清單（sys.apps.list）一筆的位置標籤：內建、SD、內建儲存；遠端項目用它自己的角標。設定 › App 與首頁的長按選單讀同一份。
+local STORE_TAG = { builtin = "內建", sd = "SD", internal = "內建儲存" }
+function U.location_tag(a)
+  if a.id:sub(1, 1) == "~" then return a.tag end
+  return STORE_TAG[a.store] or ((a.tag ~= "" and a.tag) or "內建")
+end
+
+-- 這個 App 能不能移除（內建的不能）、能不能換回上一版（要有上一版）：設定 › App 與首頁的長按選單讀同一份；真正的規則在系統層（app_remove／app_rollback 會再擋一次）。
+function U.can_remove(a) return a ~= nil and a.store ~= nil and a.store ~= "builtin" end
+function U.can_rollback(a) return U.can_remove(a) and a.prev == true end
+
 -- ================================================================ 首頁小工具的格子（快照）
 
 local CELL_W = { small = 214, wide = 440 }
