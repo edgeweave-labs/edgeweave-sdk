@@ -25,6 +25,19 @@ int ew_net_link(ew_system *s)
     return s->borrow_up ? EW_LINK_BORROW : EW_LINK_NONE;
 }
 
+/* 狀態列的 Wi-Fi 圖示：事實（有沒有 IP、訊號強度、電源政策是不是刻意關著）都是平台的，這裡只留系統層讀到的那一份（和 4G、借網路同一個快取），規則在 wifi_level.c。
+ * 訊號等級要留上一次的答案（遲滯）：強度在門檻附近抖動時等級不變、狀態列不重畫；Wi-Fi 沒有 IP 時清掉，下一次連線用單純的門檻重新開始。 */
+void ew_net_note_status(ew_system *s, const ew_status *st)
+{
+    s->wifi_asleep = st->wifi_asleep != 0;
+    s->wifi_level = s->wifi ? (uint8_t)ew_wifi_level_next(s->p.shell != NULL ? &s->p.shell->wifi : NULL, s->wifi_level, st->wifi_rssi) : (uint8_t)EW_WIFI_LEVEL_NONE;
+}
+
+int ew_net_wifi_icon(ew_system *s)
+{
+    return ew_wifi_icon(s->wifi != 0, s->cell_up || s->borrow_up, s->wifi_asleep, s->wifi_level);
+}
+
 static const char *link_name(int l)
 {
     return l == EW_LINK_WIFI ? "wifi" : (l == EW_LINK_CELLULAR ? "cellular" : (l == EW_LINK_BORROW ? "borrow" : "none"));

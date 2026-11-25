@@ -85,6 +85,8 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
 
 typedef struct {
     int wifi;                     /* Wi-Fi 已拿到 IP */
+    int wifi_rssi;                /* Wi-Fi 訊號強度（dBm，負數；ESP-IDF：esp_wifi_sta_get_ap_info 的 rssi）；0＝這台量不到或還沒連上。狀態列分好／普通／弱用它，門檻在 shell（ew_shell.h 的 wifi） */
+    int wifi_asleep;              /* 1＝電源政策刻意把 Wi-Fi 關著（下次同步窗口會自己連上；電源迴圈是這件事的唯一主人，這裡只讀它）；0＝開著，或這台沒有這個概念。開著但連不上不算休眠 */
     int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
     int borrowed;                 /* 借別的節點的網路（NET-3 之前一律 0） */
     int battery;                  /* 百分比；讀不到＝-1 */

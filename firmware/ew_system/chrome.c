@@ -8,7 +8,7 @@
  * 場景最後一張（pre-compose）記在 s->lastshow：分鐘到了、未讀數或連線變了，系統拿它重畫外框（ew_chrome_refresh），不用 app 重畫。
  *
  * 版面（寬高是板子宣告的場景，1 bit；下面的 y 是由上往下的位置）：
- *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路、鈴鐺與未讀數；y＝36–37 一條粗線。
+ *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路（Wi-Fi 五張圖之一，或 4G）、鈴鐺與未讀數（有未讀才畫，沒有就沒有鈴鐺也點不到）；y＝36–37 一條粗線。
  *   標題列 y＝38–97（full）：28 px 標題（有返回箭頭時右移）、右邊的齒輪（app 有設定頁才有）、y＝96–97 一條線。
  *   軟鍵窄帶（有標籤時）：最下面 36 px。 */
 #include <stdio.h>
@@ -21,16 +21,30 @@
 #define MARGIN 16
 #define STATUS_CACHE_MS 30000u
 
-/* 小圖示：用字串畫的 1 bpp 點陣（# 是黑點） */
-static const char *const ART_BELL[] = {"......####......", "....########....", "...##########...", "...##########...", "..############..", "..############..", "..############..",
-                                        "..############..", ".##############.", ".##############.", "################", "................", "......####......", "......####......"};
-static const char *const ART_WIFI[] = {"..############..", ".##############.", "###..........###", "................", "....########....", "...##########...", "..###......###..",
-                                        "................", ".....######.....", "....########....", "................", "......####......", "......####......"};
+/* 小圖示：用字串畫的 1 bpp 點陣（# 是黑點）。鈴鐺與 Wi-Fi 的五張圖只有一份來源：runtime/icons 底下的 .art 檔，runtime/embed.py 同時把它編成這裡用的 C 陣列（rt_embed.c，NULL 結尾）
+ * 和 weave.ui 的 bell／wifi_* 遮罩，所以兩邊不可能不一樣；下面只有狀態列自己才有的圖示（閃電、齒輪）。 */
+extern const char *const rt_icon_bell_default[];
+extern const char *const rt_icon_wifi_good[];
+extern const char *const rt_icon_wifi_fair[];
+extern const char *const rt_icon_wifi_weak[];
+extern const char *const rt_icon_wifi_none[];
+extern const char *const rt_icon_wifi_sleep[];
+/* 順序就是 wifi_level.h 的 EW_WIFI_ICON_* */
+static const char *const *const ART_WIFI[EW_WIFI_ICON_COUNT] = {rt_icon_wifi_good, rt_icon_wifi_fair, rt_icon_wifi_weak, rt_icon_wifi_none, rt_icon_wifi_sleep};
 /* 實心小閃電（11×16）：有外部供電時畫在電池圖示的左邊 */
 static const char *const ART_BOLT[] = {"...........", "......###..", ".....###...", ".....###...", "....###....", "...###.....", "..####.....", "..########.", ".########..",
                                         ".....####..", "....####...", "....###....", "....###....", "....##.....", "...##......", "..........."};
 static const char *const ART_GEAR[] = {".......##.......", "..##...##...##..", ".####.####.####.", "..############..", "...####..####...", ".#####....#####.", "..####....####..",
                                         "####........####", "####........####", "..####....####..", ".#####....#####.", "...####..####...", "..############..", ".####.####.####.", "..##...##...##..", ".......##......."};
+
+static int art_rows(const char *const *art)
+{
+    int n = 0;
+    while (art[n] != NULL) {
+        ++n;
+    }
+    return n;
+}
 
 int ew_screen_w(const ew_system *s)
 {
@@ -82,6 +96,7 @@ static void apply_status(ew_system *s, const ew_status *st)
     s->bat_charging = st->charging;
     s->cell_up = st->cellular != 0;
     s->borrow_up = st->borrowed != 0;
+    ew_net_note_status(s, st);                      /* Wi-Fi：是不是被刻意關著、訊號等級（prov_net.c 擁有，帶遲滯） */
 }
 
 static void sample_status(ew_system *s, int force)
@@ -96,14 +111,16 @@ static void sample_status(ew_system *s, int force)
     s->bat_pct = -1;
     s->bat_charging = -1;
     s->cell_up = s->borrow_up = 0;
-    if (s->p.status != NULL) {
+    {
         ew_status st;
         memset(&st, 0, sizeof(st));
         st.battery = -1;
         st.charging = -1;
         st.heap_free_kb = -1;
-        s->p.status(s->p.ctx, &st);
-        apply_status(s, &st);
+        if (s->p.status != NULL) {
+            s->p.status(s->p.ctx, &st);
+        }
+        apply_status(s, &st);                       /* 平台不回報＝電量不知道、沒有 4G、Wi-Fi 圖示一律「好」 */
     }
 }
 
@@ -123,6 +140,7 @@ typedef struct {
     int have_time, h, mi;
     unsigned unread;
     int link;
+    int wifi_icon;                                  /* EW_WIFI_ICON_*（prov_net.c 的 ew_net_wifi_icon） */
     int battery;
     int charging;
 } bar_data;
@@ -140,6 +158,7 @@ static void bar_read(ew_system *s, bar_data *d)
     sample_status(s, 0);
     d->unread = ew_notify_unread(s);
     d->link = ew_net_link(s);
+    d->wifi_icon = ew_net_wifi_icon(s);
     d->battery = s->bat_pct;
     d->charging = s->bat_charging == 1;
 }
@@ -163,6 +182,7 @@ static uint32_t bar_sig(const ew_system *s, const bar_data *d)
     h = fnv(h, (uint32_t)(d->h * 60 + d->mi));
     h = fnv(h, d->unread);
     h = fnv(h, (uint32_t)d->link);
+    h = fnv(h, (uint32_t)d->wifi_icon);             /* 圖示本身（不是原始的 dBm）：訊號在等級之內抖動不會讓狀態列重畫 */
     h = fnv(h, (uint32_t)(d->battery + 1));
     h = fnv(h, (uint32_t)d->charging);
     h = fnv(h, s->chrome_mode);
@@ -225,20 +245,17 @@ static void build_bar(ew_items *c, const bar_data *d)
         w = ew_items_text(c, BAR_TEXT_PX, "4G", x, 8, 60, 1, NULL);
         x -= w + 12;
     } else {
-        w = ew_items_art(c, ART_WIFI, 13, x - 16, 11);
-        if (d->link == EW_LINK_NONE) {                                           /* 沒有網路：斜線劃掉 */
-            ew_items_line(c, x - 17, 27, x + 1, 9);
-        }
-        x -= w + 12;
+        const char *const *art = ART_WIFI[d->wifi_icon];                         /* 好、普通、弱、沒有網路（斜線）、網路休眠（z）：每一張就是一份完整的點陣，右緣對著 x */
+        const int aw = (int)strlen(art[0]);
+        (void)ew_items_art(c, art, art_rows(art), x - aw, 11);
+        x -= aw + 12;
     }
-    {
+    if (d->unread > 0) {                                                         /* 有未讀才畫鈴鐺（和數字）；沒有就什麼都沒有，點擊區也是空的（forget_hits） */
         const int bx = x;
-        if (d->unread > 0) {
-            snprintf(buf, sizeof(buf), "%u", d->unread);
-            w = ew_items_text(c, BAR_TEXT_PX, buf, x, 8, 60, 1, NULL);
-            x -= w + 4;
-        }
-        (void)ew_items_art(c, ART_BELL, 14, x - 16, 11);
+        snprintf(buf, sizeof(buf), "%u", d->unread);
+        w = ew_items_text(c, BAR_TEXT_PX, buf, x, 8, 60, 1, NULL);
+        x -= w + 4;
+        (void)ew_items_art(c, rt_icon_bell_default, art_rows(rt_icon_bell_default), x - 16, 11);
         set_hit(s->hit_bell, x - 24, 0, bx - x + 40, (int)EW_CHROME_BAR_H);
     }
     ew_items_rect(c, 0, 36, W, 2, "black", 1, 0);

@@ -363,6 +363,8 @@ struct ew_system {
     uint32_t bat_at;
     int bat_valid;
     uint8_t cell_up, borrow_up;          /* 最近一次讀 plat.status 時 4G、借網路的狀態（和電量同一份快取） */
+    uint8_t wifi_asleep;                 /* 同一份快取：ew_status.wifi_asleep（電源政策刻意關著 Wi-Fi）；擁有者與讀法在 prov_net.c（ew_net_note_status、ew_net_wifi_icon） */
+    uint8_t wifi_level;                  /* Wi-Fi 訊號等級（EW_WIFI_LEVEL_*，帶遲滯：上一次的答案要留著）；Wi-Fi 沒有 IP 時清掉，下一次連線重新開始 */
 
     /* 生命週期與時間（prov_app.c） */
     const char *fg_reason;               /* 這次前景的原因（launch、unlock）：foreground 資料點帶它 */
@@ -521,6 +523,8 @@ int ew_app_minute_wait_ms(ew_system *s);                                        
 /* prov_net.c：net.status、net.http */
 size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t call_id, const uint8_t *args, size_t n);
 int ew_net_link(ew_system *s);                                                    /* EW_LINK_* */
+void ew_net_note_status(ew_system *s, const ew_status *st);                       /* 讀過 plat.status：記下 Wi-Fi 是不是被刻意關著、算新的訊號等級（和電量同一份快取，chrome.c 的 apply_status 呼叫） */
+int ew_net_wifi_icon(ew_system *s);                                               /* EW_WIFI_ICON_*：狀態列的網路圖示現在畫哪一張（沒有網路／網路休眠／好／普通／弱） */
 void ew_net_run(ew_system *s);                                                    /* 同步窗口：把排著的請求一個一個送出去、回覆（ew_system_step 呼叫） */
 void ew_net_drop(ew_system *s);                                                   /* 換前景：排著的請求丟掉 */
 void ew_net_post_changed(ew_system *s);                                           /* 網路狀態可能變了：翻轉了就排一個 changed 給前景 app */

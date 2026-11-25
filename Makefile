@@ -12,12 +12,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/icons-embed-test $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -86,6 +86,7 @@ $(BUILD)/gen/contract_defs.py: contract/capabilities.toml contract/gen.py contra
 LUA_SRCS = $(wildcard deps/lua/src/*.c)
 LUA_OBJS = $(patsubst deps/lua/src/%.c,$(BUILD)/lua/%.o,$(LUA_SRCS))
 RT_LUA = $(sort $(wildcard runtime/lua/*.lua))
+RT_ICONS = $(sort $(wildcard runtime/icons/*.art))
 
 $(BUILD)/lua/%.o: deps/lua/src/%.c
 	@mkdir -p $(BUILD)/lua
@@ -96,13 +97,19 @@ $(BUILD)/luastrip: runtime/luastrip.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src runtime/luastrip.c $(LUA_OBJS) -lm -o $@
 
-$(BUILD)/rt_embed.c: runtime/embed.py $(BUILD)/luastrip $(RT_LUA)
+# The small icons (runtime/icons/*.art) are the one definition of each picture: the same step makes the C arrays the status bar draws (firmware/ew_system/chrome.c) and the marks weave.ui draws
+$(BUILD)/rt_embed.c: runtime/embed.py $(BUILD)/luastrip $(RT_LUA) $(RT_ICONS)
 	@mkdir -p $(BUILD)
-	$(PY) runtime/embed.py $@ $(BUILD)/luastrip $(RT_LUA)
+	$(PY) runtime/embed.py $@ $(BUILD)/luastrip $(RT_LUA) $(RT_ICONS)
 
 # The portable core rt_core.c + the Linux platform rt_linux.c (the device version is firmware/idf/common/ew_runtime)
 $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtime/wcbor.c runtime/wcbor.h $(BUILD)/rt_embed.c $(LUA_OBJS)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src -Iruntime runtime/rt_core.c runtime/rt_linux.c runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# ---- The small icons as each consumer sees them (the status bar's C arrays and weave.ui's Lua table), both made from runtime/icons/*.art (tests/test_icons_art.py)
+$(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic
