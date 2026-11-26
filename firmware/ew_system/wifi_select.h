@@ -21,6 +21,7 @@ extern "C" {
 #define EW_WIFI_PASSWORD_MAX 63      /* characters of a WPA passphrase */
 #define EW_WIFI_KNOWN_MAX 8          /* known networks the platform keeps */
 #define EW_WIFI_CLOSE_DB 10          /* signals within this many dB of the strongest one count as equally good */
+#define EW_WIFI_SCAN_MAX 32          /* raw scan entries kept from one scan (the same name can be there several times: one per access point; the merged list has one entry per name) */
 
 /* One scan entry (a platform may report the same name several times, once per access point). */
 typedef struct {

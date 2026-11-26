@@ -133,7 +133,6 @@ typedef struct {
  * 掃描要等無線電、加入要等連線結果，兩個都在 ui task 裡阻塞地呼叫（和 http 一樣；系統層讓 app 的呼叫晚一點才回覆）。密碼只經 join 的參數進平台，
  * 平台不寫 log、不經任何函式傳回。NULL＝這台沒有 Wi-Fi 可以選：net.wifi 能力不出現。 */
 enum { EW_WIFI_JOINED = 0, EW_WIFI_WRONG_PASSWORD, EW_WIFI_NOT_FOUND, EW_WIFI_TIMEOUT, EW_WIFI_BUSY, EW_WIFI_FAILED };   /* join 的結果，和契約 WifiResult 同順序 */
-#define EW_WIFI_SCAN_MAX 32          /* 一次掃描最多留幾筆原始結果（同名可以有好幾筆，系統層合併成每個名稱一筆） */
 typedef struct {
     void *ctx;
     /* 掃描：把附近的存取點（原始的，同名可重複）寫進 out（最多 max 筆），回傳筆數；回 -1＝做不到（無線電被電源政策關著、忙著）。阻塞到掃完（數秒）。 */
