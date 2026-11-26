@@ -23,6 +23,7 @@ static const char *const M_CHROME[] = {"set", "get"};
 static const char *const M_APP[] = {"get", "keep_awake"};
 static const char *const M_NETSTATUS[] = {"get"};
 static const char *const M_NETHTTP[] = {"request", "get"};
+static const char *const M_NETWIFI[] = {"scan", "saved", "join", "forget"};
 static const char *const M_HAPTIC[] = {"play"};
 static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
@@ -158,6 +159,9 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "netstatus", "net.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETSTATUS, 1);
     if (s->p.http != NULL) {                              /* 沒有網路提供者的平台：net.http 不出現（app 要它就是「這台裝置上沒有」） */
         add_cap(s, "http", "net.http", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETHTTP, 2);
+    }
+    if (s->p.wifi != NULL) {                              /* 沒有 Wi-Fi 可選的平台：net.wifi 不出現（只有系統 app 叫得動，一般 app 叫它回 denied） */
+        add_cap(s, "wifi", "net.wifi", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETWIFI, 4);
     }
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
         add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);
@@ -801,6 +805,9 @@ static int do_call(ew_system *s, ew_pending *c)
         break;
     case EW_PROV_NET:
         rlen = ew_prov_net(s, cap, c->method, c->id, c->args, c->args_len);
+        if (c->args != NULL && strcmp(cap->kind, "net.wifi") == 0) {
+            memset(c->args, 0, c->args_len);        /* a join's arguments carry the password: this buffer is freed by the pump, after it was wiped */
+        }
         if (rlen == EW_DEFERRED) {          /* 排進同步窗口，回覆晚一點才送（ew_net_run） */
             return 0;
         }

@@ -6,7 +6,11 @@
  * HOME 鍵會讓進行中的請求盡快放棄。每個窗口結束發 net.status 的 synced 資料點。
  *
  * 呼叫是非同步的：net.http.request 在 Lua 裡讓出（協程），請求送完才有回覆；這段時間 app 的其他回呼（按鍵、計時器）照常跑。換前景時排著的請求丟掉。
- * 權限：要有「連網路」權限（perm.c）；先問我時第一次呼叫回 ask 並排好詢問頁。 */
+ * 權限：要有「連網路」權限（perm.c）；先問我時第一次呼叫回 ask 並排好詢問頁。
+ *
+ * net.wifi（在裝置上選 Wi-Fi）也在這裡：只有系統 app 能用。已知網路清單與無線電是平台的（plat.wifi），這裡只做三件事：檢查參數、把慢的事（掃描、加入）排成一件、
+ * 把結果整理成契約的樣子（掃描：同名合併、標出已知與目前連著的；加入：結果代碼）。密碼只在 join 的 args 裡：進來就複製一份、原件馬上歸零，用完複本歸零再釋放；
+ * 不寫 log，不放進任何回覆。 */
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +71,15 @@ void ew_net_post_changed(ew_system *s)
     ew_push_event(s, &e);
 }
 
+static void wifiop_clear(ew_system *s)
+{
+    if (s->wifiop.args != NULL) {
+        memset(s->wifiop.args, 0, s->wifiop.args_len);      /* the arguments of a join carry the password */
+        ew_free(s, s->wifiop.args);
+    }
+    memset(&s->wifiop, 0, sizeof(s->wifiop));
+}
+
 void ew_net_drop(ew_system *s)
 {
     unsigned i;
@@ -75,6 +88,7 @@ void ew_net_drop(ew_system *s)
         s->httpq[i].args = NULL;
     }
     s->nhttpq = 0;
+    wifiop_clear(s);                                         /* a scan or a join nobody is waiting for any more */
 }
 
 /* ---- 請求的解析與檢查 */
@@ -222,9 +236,333 @@ static size_t status_get(ew_system *s)
     return w.len;
 }
 
+/* ---- net.wifi */
+
+typedef struct {
+    const char *ssid;
+    size_t ssid_len;
+    const char *password;
+    size_t password_len;
+    int hidden;
+    int has_password;
+} wjoin;
+
+/* NULL＝解析好了；否則是 bad_args 的說明（說明裡不放密碼） */
+static const char *parse_join(const uint8_t *args, size_t n, wjoin *j)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+
+    memset(j, 0, sizeof(*j));
+    ncbor_r_init(&r, args, n);
+    if (n == 0 || ncbor_r_map(&r, &pairs) != 0) {
+        return "bad_args: need a map";
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ew_r_str(&r, &k, &kl) != 0) {
+            return "bad_args";
+        }
+        if (kl == 4 && memcmp(k, "ssid", 4) == 0) {
+            if (ew_r_str(&r, &j->ssid, &j->ssid_len) != 0) {
+                return "bad_args: ssid must be text";
+            }
+        } else if (kl == 8 && memcmp(k, "password", 8) == 0) {
+            if (ew_r_str(&r, &j->password, &j->password_len) != 0) {
+                r.err = 0;
+                if (ncbor_r_skip(&r) != 0) {              /* nil: no password given */
+                    return "bad_args: password";
+                }
+            } else {
+                j->has_password = 1;
+            }
+        } else if (kl == 6 && memcmp(k, "hidden", 6) == 0) {
+            if (ncbor_r_bool(&r, &j->hidden) != 0) {
+                r.err = 0;
+                if (ncbor_r_skip(&r) != 0) {
+                    return "bad_args: hidden";
+                }
+            }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return "bad_args";
+        }
+    }
+    if (j->ssid == NULL || j->ssid_len == 0 || j->ssid_len > EW_WIFI_SSID_MAX) {
+        return "bad_args: ssid must be 1 to 32 bytes";
+    }
+    if (memchr(j->ssid, '\0', j->ssid_len) != NULL) {
+        return "bad_args: ssid has a control character";
+    }
+    if (j->password_len > EW_WIFI_PASSWORD_MAX || (j->password != NULL && memchr(j->password, '\0', j->password_len) != NULL)) {
+        return "bad_args: password must be 0 to 63 characters";
+    }
+    return NULL;
+}
+
+static void put_ap_list_head(ncbor_w *w, int n)
+{
+    ncbor_w_map(w, 2);
+    ncbor_w_text(w, "ok");
+    ncbor_w_bool(w, 1);
+    ncbor_w_text(w, "aps");
+    ncbor_w_array(w, (uint64_t)n);
+}
+
+static int is_known(const ew_wifi_known *k, int nk, const char *ssid)
+{
+    int i;
+    for (i = 0; i < nk; ++i) {
+        if (strncmp(k[i].ssid, ssid, EW_WIFI_SSID_MAX) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The network we are on: the name and the strength, only from the status the platform gives. */
+static void current_net(ew_system *s, char out[EW_WIFI_SSID_MAX + 1], int *rssi)
+{
+    ew_status st;
+
+    out[0] = '\0';
+    *rssi = 0;
+    if (s->p.status != NULL) {
+        memset(&st, 0, sizeof(st));
+        s->p.status(s->p.ctx, &st);
+        if (st.wifi) {
+            memcpy(out, st.wifi_ssid, EW_WIFI_SSID_MAX);
+            out[EW_WIFI_SSID_MAX] = '\0';
+            *rssi = st.wifi_rssi;
+        }
+    }
+}
+
+/* The three words of the signal; the thresholds are the shell's (the same ones the status bar uses). Without a strength (0) the answer is "good", like the status bar. */
+static const char *level_name(const ew_system *s, int rssi)
+{
+    const int lv = ew_wifi_level_next(s->p.shell != NULL ? &s->p.shell->wifi : NULL, EW_WIFI_LEVEL_NONE, rssi);
+    return lv == EW_WIFI_LEVEL_WEAK ? "weak" : (lv == EW_WIFI_LEVEL_FAIR ? "fair" : "good");
+}
+
+static size_t wifi_saved(ew_system *s)
+{
+    ew_wifi_known k[EW_WIFI_KNOWN_MAX];
+    char cur[EW_WIFI_SSID_MAX + 1];
+    ncbor_w w;
+    int n, i, cur_rssi;
+
+    memset(k, 0, sizeof(k));
+    n = s->p.wifi->saved(s->p.wifi->ctx, k, EW_WIFI_KNOWN_MAX);
+    if (n < 0 || n > EW_WIFI_KNOWN_MAX) {
+        n = 0;
+    }
+    current_net(s, cur, &cur_rssi);
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "networks");
+    ncbor_w_array(&w, (uint64_t)n);
+    for (i = 0; i < n; ++i) {
+        const int on = cur[0] != '\0' && strncmp(cur, k[i].ssid, EW_WIFI_SSID_MAX) == 0;
+        ncbor_w_map(&w, on ? (cur_rssi != 0 ? 5 : 3) : 3);
+        ncbor_w_text(&w, "ssid");
+        ncbor_w_text(&w, k[i].ssid);
+        ncbor_w_text(&w, "last_ok");
+        ncbor_w_int(&w, k[i].last_ok);
+        ncbor_w_text(&w, "connected");
+        ncbor_w_bool(&w, on);
+        if (on && cur_rssi != 0) {
+            ncbor_w_text(&w, "rssi");
+            ncbor_w_int(&w, cur_rssi);
+            ncbor_w_text(&w, "level");
+            ncbor_w_text(&w, level_name(s, cur_rssi));
+        }
+    }
+    return w.overflow ? 0 : w.len;
+}
+
+static size_t wifi_forget(ew_system *s, const uint8_t *args, size_t n)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    const char *ssid = NULL;
+    size_t ssid_len = 0;
+    char name[EW_WIFI_SSID_MAX + 1];
+    ncbor_w w;
+
+    ncbor_r_init(&r, args, n);
+    if (n == 0 || ncbor_r_map(&r, &pairs) != 0) {
+        return ew_result_error(s, "bad_args: need a map");
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ew_r_str(&r, &k, &kl) != 0) {
+            return ew_result_error(s, "bad_args");
+        }
+        if (kl == 4 && memcmp(k, "ssid", 4) == 0) {
+            if (ew_r_str(&r, &ssid, &ssid_len) != 0) {
+                return ew_result_error(s, "bad_args: ssid must be text");
+            }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return ew_result_error(s, "bad_args");
+        }
+    }
+    if (ssid == NULL || ssid_len == 0 || ssid_len > EW_WIFI_SSID_MAX) {
+        return ew_result_error(s, "bad_args: ssid must be 1 to 32 bytes");
+    }
+    memcpy(name, ssid, ssid_len);
+    name[ssid_len] = '\0';
+    if (s->p.wifi->forget(s->p.wifi->ctx, name) != 0) {
+        return ew_result_error(s, "not_found: this network is not in the list");
+    }
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    return w.len;
+}
+
+static size_t wifi_call(ew_system *s, const char *method, int64_t call_id, const uint8_t *args, size_t n)
+{
+    if (!ew_caller_is_system(s)) {
+        return ew_result_error(s, "denied: only the system apps may use net.wifi");
+    }
+    if (s->p.wifi == NULL) {
+        return ew_result_error(s, "not_supported: this device has no Wi-Fi to choose");
+    }
+    if (strcmp(method, "saved") == 0) {
+        return wifi_saved(s);
+    }
+    if (strcmp(method, "forget") == 0) {
+        return wifi_forget(s, args, n);
+    }
+    if (strcmp(method, "scan") == 0 || strcmp(method, "join") == 0) {
+        const int is_join = method[0] == 'j';
+        uint8_t *copy = NULL;
+
+        if (s->wifiop.op != EW_WOP_NONE) {
+            return ew_result_error(s, "busy: a scan or a join is already running");
+        }
+        if (is_join) {
+            wjoin j;
+            const char *bad = parse_join(args, n, &j);
+            if (bad != NULL) {
+                return ew_result_error(s, bad);
+            }
+            copy = (uint8_t *)ew_alloc(s, n);
+            if (copy == NULL) {
+                return ew_result_error(s, "busy: out of memory");
+            }
+            memcpy(copy, args, n);
+        }
+        s->wifiop.op = is_join ? EW_WOP_JOIN : EW_WOP_SCAN;
+        s->wifiop.id = call_id;
+        s->wifiop.args = copy;
+        s->wifiop.args_len = copy != NULL ? n : 0;
+        return EW_DEFERRED;
+    }
+    return ew_result_not_supported(s, "net.wifi", method);
+}
+
+static size_t wifi_scan_result(ew_system *s)
+{
+    ew_wifi_ap raw[EW_WIFI_SCAN_MAX], merged[EW_WIFI_SCAN_MAX];
+    ew_wifi_known k[EW_WIFI_KNOWN_MAX];
+    char cur[EW_WIFI_SSID_MAX + 1];
+    ncbor_w w;
+    int n, nk, m, i, cur_rssi;
+
+    memset(raw, 0, sizeof(raw));
+    n = s->p.wifi->scan(s->p.wifi->ctx, raw, EW_WIFI_SCAN_MAX);
+    if (n < 0) {
+        return ew_result_error(s, "busy: the radio cannot scan now");
+    }
+    m = ew_wifi_scan_merge(raw, n > EW_WIFI_SCAN_MAX ? EW_WIFI_SCAN_MAX : n, merged, EW_WIFI_SCAN_MAX);
+    memset(k, 0, sizeof(k));
+    nk = s->p.wifi->saved(s->p.wifi->ctx, k, EW_WIFI_KNOWN_MAX);
+    if (nk < 0 || nk > EW_WIFI_KNOWN_MAX) {
+        nk = 0;
+    }
+    current_net(s, cur, &cur_rssi);
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    put_ap_list_head(&w, m);
+    for (i = 0; i < m; ++i) {
+        ncbor_w_map(&w, 6);
+        ncbor_w_text(&w, "ssid");
+        ncbor_w_text(&w, merged[i].ssid);
+        ncbor_w_text(&w, "rssi");
+        ncbor_w_int(&w, merged[i].rssi);
+        ncbor_w_text(&w, "level");
+        ncbor_w_text(&w, level_name(s, merged[i].rssi));
+        ncbor_w_text(&w, "secure");
+        ncbor_w_bool(&w, merged[i].secure != 0);
+        ncbor_w_text(&w, "known");
+        ncbor_w_bool(&w, is_known(k, nk, merged[i].ssid));
+        ncbor_w_text(&w, "connected");
+        ncbor_w_bool(&w, cur[0] != '\0' && strncmp(cur, merged[i].ssid, EW_WIFI_SSID_MAX) == 0);
+    }
+    return w.overflow ? 0 : w.len;
+}
+
+static size_t wifi_join_result(ew_system *s)
+{
+    static const char *const names[] = WEAVE_WIFIRESULT_NAMES;
+    wjoin j;
+    char ssid[EW_WIFI_SSID_MAX + 1];
+    char pw[EW_WIFI_PASSWORD_MAX + 1];
+    int rc;
+    ncbor_w w;
+
+    if (parse_join(s->wifiop.args, s->wifiop.args_len, &j) != NULL) {
+        return ew_result_error(s, "bad_args");
+    }
+    memcpy(ssid, j.ssid, j.ssid_len);
+    ssid[j.ssid_len] = '\0';
+    memcpy(pw, j.password != NULL ? j.password : "", j.password_len);
+    pw[j.password_len] = '\0';
+    s->net_cancel = 0;
+    rc = s->p.wifi->join(s->p.wifi->ctx, ssid, j.has_password && j.password_len > 0 ? pw : NULL, j.hidden, &s->net_cancel);
+    memset(pw, 0, sizeof(pw));                              /* the platform has what it needs; this copy goes away */
+    if (rc < 0 || rc >= (int)(sizeof(names) / sizeof(names[0]))) {
+        rc = EW_WIFI_FAILED;
+    }
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, rc == EW_WIFI_JOINED);
+    ncbor_w_text(&w, "result");
+    ncbor_w_text(&w, names[rc]);
+    return w.len;
+}
+
+void ew_wifi_run(ew_system *s)
+{
+    size_t rlen;
+    const int64_t id = s->wifiop.id;
+    const int op = s->wifiop.op;
+
+    if (op == EW_WOP_NONE) {
+        return;
+    }
+    if (s->fg_kind != EW_FG_APP || s->rt == NULL || s->p.wifi == NULL || s->home_posted != s->home_taken) {
+        wifiop_clear(s);                                      /* HOME was pressed or the app is gone: nobody waits for the answer */
+        return;
+    }
+    rlen = op == EW_WOP_JOIN ? wifi_join_result(s) : wifi_scan_result(s);
+    wifiop_clear(s);
+    ew_apphost_reply(s, id, rlen);
+    ew_fg_after_turn(s);                                     /* the reply is in the app: its next step (a new call, a picture) is handled now */
+}
+
 size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t call_id, const uint8_t *args, size_t n)
 {
 
+    if (strcmp(cap->kind, "net.wifi") == 0) {
+        return wifi_call(s, method, call_id, args, n);
+    }
     if (strcmp(cap->kind, "net.status") == 0) {
         if (strcmp(method, "get") == 0) {
             return status_get(s);

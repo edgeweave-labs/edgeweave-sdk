@@ -24,6 +24,7 @@
 #include "ew_shell.h"
 #include "ew_font.h"
 #include "power_policy.h"   /* EW_BOOT_*、ew_boot_locked（開機鎖定的規則）*/
+#include "wifi_select.h"    /* ew_wifi_ap、ew_wifi_known、EW_WIFI_*：掃描合併與「先連哪一個已知網路」的純函式（板子層與系統層共用）*/
 #include "node_core.h"
 #include "rt_core.h"
 
@@ -85,6 +86,7 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
 
 typedef struct {
     int wifi;                     /* Wi-Fi 已拿到 IP */
+    char wifi_ssid[EW_WIFI_SSID_MAX + 1];   /* 目前連著的網路名稱（net.wifi 標出「目前連著的」用）；沒連上或這台沒有就是空字串。只有名稱，密碼永遠不在這裡 */
     int wifi_rssi;                /* Wi-Fi 訊號強度（dBm，負數；ESP-IDF：esp_wifi_sta_get_ap_info 的 rssi）；0＝這台量不到或還沒連上。狀態列分好／普通／弱用它，門檻在 shell（ew_shell.h 的 wifi） */
     int wifi_asleep;              /* 1＝電源政策刻意把 Wi-Fi 關著（下次同步窗口會自己連上；電源迴圈是這件事的唯一主人，這裡只讀它）；0＝開著，或這台沒有這個概念。開著但連不上不算休眠 */
     int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
@@ -125,6 +127,23 @@ typedef struct {
     char headers[512];            /* Content-Type、Content-Length、ETag、Last-Modified，一行一個 */
     char err[48];                 /* 失敗時（回 -1）：以代碼開頭，例如 "timeout: no answer in 10 s"（代碼：offline、timeout、dns、tls、too_large、cancelled、busy） */
 } ew_http_resp;
+
+/* ---------------------------------------------------------------- Wi-Fi 的選擇與加入（net.wifi）
+ * 平台層（板子）擁有已知網路的清單（最多 EW_WIFI_KNOWN_MAX 組：名稱、密碼、加密方式、最後成功時間）與無線電；系統層只是把它交給設定 app：
+ * 掃描要等無線電、加入要等連線結果，兩個都在 ui task 裡阻塞地呼叫（和 http 一樣；系統層讓 app 的呼叫晚一點才回覆）。密碼只經 join 的參數進平台，
+ * 平台不寫 log、不經任何函式傳回。NULL＝這台沒有 Wi-Fi 可以選：net.wifi 能力不出現。 */
+enum { EW_WIFI_JOINED = 0, EW_WIFI_WRONG_PASSWORD, EW_WIFI_NOT_FOUND, EW_WIFI_TIMEOUT, EW_WIFI_BUSY, EW_WIFI_FAILED };   /* join 的結果，和契約 WifiResult 同順序 */
+typedef struct {
+    void *ctx;
+    /* 掃描：把附近的存取點（原始的，同名可重複）寫進 out（最多 max 筆），回傳筆數；回 -1＝做不到（無線電被電源政策關著、忙著）。阻塞到掃完（數秒）。 */
+    int (*scan)(void *ctx, ew_wifi_ap *out, int max);
+    /* 已知網路：寫進 out（最多 max 筆），依最後成功時間新的在前，回傳組數。只有名稱、時間與是不是隱藏網路，沒有密碼。 */
+    int (*saved)(void *ctx, ew_wifi_known *out, int max);
+    /* 加入並連上：password 為 NULL 或 "" 且這個名稱在已知清單裡＝用存著的那一組。成功（EW_WIFI_JOINED）就存進清單並成為目前的網路；失敗不存。阻塞到有結果（最多十幾秒），cancel 變非 0＝使用者按了 HOME，盡快放棄（回 EW_WIFI_FAILED）。 */
+    int (*join)(void *ctx, const char *ssid, const char *password, int hidden, volatile const int *cancel);
+    /* 忘記：回 0＝刪了；-1＝清單裡沒有它。忘的是目前連著的就斷線，平台照規則找下一個已知網路。 */
+    int (*forget)(void *ctx, const char *ssid);
+} ew_wifi_ops;
 
 /* ---------------------------------------------------------------- 儲存（SD 卡、內建儲存）
  * app 放在 <根>/apps/<id>/。系統層只用相對於根的路徑（"apps/<id>/app.cbor"，斜線分隔、不以斜線開頭、沒有 ".."），根怎麼對到實際的
@@ -184,6 +203,8 @@ typedef struct {
      * 回 0＝量到了；1＝外部供電中（電池沒有在放電，沒有電流可量）；-1＝讀不到。NULL＝這台沒有電量計：沒有耗電占比。
      * 系統層沒鎖定時每秒讀一次、鎖著時每次醒來讀一次（ui task 呼叫，一次 I2C 讀取）；它不知道電量計是什麼，也不知道電池有多大。 */
     int (*discharge_ma)(void *ctx, int *ma);
+    /* ---- 在裝置上選 Wi-Fi（net.wifi）：NULL＝這台沒有，能力不出現（只有系統 app 能用，一般 app 看不到也叫不到）。 */
+    const ew_wifi_ops *wifi;
 } ew_sysplat;
 
 

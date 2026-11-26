@@ -7,7 +7,7 @@ import unittest
 
 from tests.support import build
 
-EW_INBOX = 48
+EW_INBOX = 96
 EV_KEY, EV_TOUCH, EV_DATA = 1, 2, 3
 TAP, DOWN, MOVE, UP = 1, 2, 3, 4
 

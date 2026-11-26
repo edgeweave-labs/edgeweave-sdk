@@ -167,6 +167,11 @@
 #   - hub.apps.catalog 多選用的 offset、limit（分頁取，一頁最多 limit 項，從第 offset 項起）與回覆的 total（篩過之後的總數）；每一項多 at（這一版的時間，Unix 秒）、bytes（套件大小）、icon（圖示的點陣，十六進位字串）。
 #   - 新增 hub.apps.progress（這台裝置正在進行的安裝：步驟、已送出與總共的位元組）與 hub.apps.cancel（取消還沒送出 commit 的安裝）；商店 App 在安裝呼叫等回覆的同時用 progress 畫進度。
 #   全部是新方法、新的選用參數與選用欄位：舊 app 與舊裝置照跑，所以 contract_version 不變。Hub 先於裝置更新。
+# 在裝置上選 Wi-Fi 與輸入密碼（2026-11-26，NET-WIFI；Metalio 設定 › 網路）：
+#   - 新增 net.wifi（裝置本機提供，只有系統 app 能用：掃描附近網路、已知網路清單、加入一個網路、忘記一個網路）與型別 WifiAp、WifiSaved、列舉 WifiResult。
+#     已知網路清單（SSID、密碼、最後成功時間）只有平台層一個主人；密碼只經 join 進去，永遠不從任何方法出來（不進 log、不進回覆）。沒有 Wi-Fi 的平台不宣告它（app 要它就是「這台裝置上沒有」）。
+#   - 通用的螢幕鍵盤是 weave.ui 的零件（ui:draw_keyboard），不是契約的一部分；weave.defer 是 runtime 的一個函式（先把已經排隊的輸入處理完再做事），也不是契約。
+#   - 全部是新的能力種類與型別（本機，不送給 Hub）：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
 contract_version = 2
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -213,6 +218,8 @@ ScreenWhy   = ["touch", "button", "idle", "off", "boot", "app"]
 # 互動延遲（PowerRecord.lat）：互動的種類，與一次互動要經過的三個階段。
 # 種類：tap＝輕點；key＝實體鍵（點擊或長按）；swipe＝滑動（move 與滑動後的放開）；unlock＝鎖定畫面的滑桿解鎖。
 # 階段（時間點都是裝置的毫秒）：draw＝輸入 → app 的畫面畫進 framebuffer；queue＝畫完 → 面板開始刷新；epd＝面板刷新開始 → 結束。
+# net.wifi.join 的結果：joined 已連上、wrong_password 密碼不對、not_found 附近沒有這個網路、timeout 逾時、busy 有別的加入或掃描在做、failed 其他原因
+WifiResult  = ["joined", "wrong_password", "not_found", "timeout", "busy", "failed"]
 LatKind     = ["tap", "key", "swipe", "unlock"]
 LatPhase    = ["draw", "queue", "epd"]
 # 互動造成的刷新為什麼是這一種（PowerRecord.lat_why）：partial＝局部；整頁的三種：debt＝小更新碰到的格子債太高（使用中多出來的一次閃）、piggyback＝清殘影搭大更新（使用者本來就在看內容換掉）、
@@ -516,6 +523,53 @@ hub    = "bool"
 at       = "int"               # 結束的 Unix 秒（時鐘還沒校準＝0）
 requests = "int"               # 這個窗口送出了幾個 net.http 請求
 failed   = "int"               # 其中失敗（ok＝false）的幾個
+
+# ---------------------------------------------------------------- Wi-Fi 的選擇與加入（只有裝置上的系統 app）
+
+[capability."net.wifi"]
+summary = """在裝置上選 Wi-Fi：掃描附近的網路、看已知網路、加入一個（輸入密碼）、忘記一個。只有裝置上的系統 app（設定）能用，其他 app 一律回 denied；沒有 Wi-Fi 的平台不宣告這個種類。
+已知網路清單由平台層（板子）保存，最多 8 組，每組有名稱、密碼、加密方式與最後成功的時間；開機與斷線重連時平台自己依訊號挑一個已知網路（規則在 SDK 的 wifi_select.c，一個地方）。
+密碼只經 join 的參數進去：不寫 log、不經任何方法回傳、不進 health 或遙測；清單的方法（saved、scan）只給名稱。
+scan 與 join 要等無線電（數秒到十幾秒）：呼叫在 Lua 裡讓出，回覆晚一點才有，這段時間 app 的其他回呼照常跑（HOME 鍵會讓 join 盡快放棄）；同一時間只做一件，另一個回 busy。"""
+permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）
+  [capability."net.wifi".methods.scan]
+  summary = """掃描附近的網路：同名合併、取訊號最強的那一筆，依訊號由強到弱排。每筆：ssid、rssi（dBm，負數）、level（good、fair、weak）、secure（要密碼）、known（在已知清單裡）、connected（目前連著的）。
+隱藏網路（沒有名稱）不列。無線電被電源政策關著、平台量不到時回 ok＝false 與 error（以 busy 或 offline 開頭）。"""
+  args   = {}
+  result = { ok = "bool", error = "text?", aps = "list<WifiAp>?" }
+
+  [capability."net.wifi".methods.saved]
+  summary = "已知網路清單（最多 8 組），最近成功的在前：只有名稱與最後成功的時間（Unix 秒，時鐘還沒校準＝0）、是不是目前連著的（連著的那一個多帶 rssi 與 level）；沒有密碼。"
+  args   = {}
+  result = { ok = "bool", error = "text?", networks = "list<WifiSaved>?" }
+
+  [capability."net.wifi".methods.join]
+  summary = """加入一個網路並連上：ssid（1–32 位元組）、password（0–63 個字元；開放網路給空字串或省略）、hidden（隱藏網路，直接用名稱去連；省略＝false）。
+成功（result＝joined）就存進已知清單（同名的換掉密碼）並成為目前的網路；清單滿了（8 組）時最舊的那一組被擠掉。失敗不存：wrong_password（密碼不對）、not_found（附近沒有這個網路）、timeout（逾時）、busy（有別的加入或掃描在做）、failed（其他原因）。
+已知網路的重新連線（密碼已存）也走這裡：password 省略時用清單裡存的那一組，沒有存過又沒給密碼的加密網路回 bad_args。"""
+  args   = { ssid = "text", password = "text?", hidden = "bool?" }
+  result = { ok = "bool", result = "WifiResult?", error = "text?" }
+
+  [capability."net.wifi".methods.forget]
+  summary = "忘記一個已知網路（從清單刪掉，密碼一起刪）。忘的是目前連著的就斷線，平台照規則找下一個已知網路。清單裡沒有它回 ok＝false、error 以 not_found 開頭。"
+  args   = { ssid = "text" }
+  result = { ok = "bool", error = "text?" }
+
+[types.WifiAp]
+ssid      = "text"
+rssi      = "int"              # dBm，負數；越接近 0 越強
+level     = "text"             # 訊號好壞：good、fair、weak（門檻是這台裝置的 shell 的，和狀態列的 Wi-Fi 圖示同一組；App 不用自己換算 dBm）
+secure    = "bool"             # 要密碼
+known     = "bool"             # 在已知清單裡
+connected = "bool"             # 目前連著的
+
+[types.WifiSaved]
+ssid      = "text"
+last_ok   = "int"              # 最後一次成功連上的 Unix 秒；時鐘還沒校準＝0
+connected = "bool"
+rssi      = "int?"             # 目前連著的那一個才有：訊號強度（dBm；量不到就省略）
+level     = "text?"            # 目前連著的那一個才有：good、fair、weak（和 WifiAp.level 同一組門檻）
 
 # ---------------------------------------------------------------- 通用：睡眠
 
