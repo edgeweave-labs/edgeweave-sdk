@@ -231,7 +231,7 @@ static size_t status_get(ew_system *s)
     const int link = ew_net_link(s);
 
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 4);
+    ncbor_w_map(&w, s->p.borrow != NULL ? 5 : 4);
     ncbor_w_text(&w, "link");
     ncbor_w_text(&w, link_name(link));
     ncbor_w_text(&w, "online");
@@ -240,6 +240,10 @@ static size_t status_get(ew_system *s)
     ncbor_w_bool(&w, s->hub != 0);
     ncbor_w_text(&w, "last_sync");
     ncbor_w_int(&w, s->last_sync);
+    if (s->p.borrow != NULL) {                       /* 只有能借主機網路的裝置才有這個欄位；狀態從系統層已有的兩個事實來：借網路的線起來了、有沒有配過對（平台的 bond） */
+        ncbor_w_text(&w, "borrow");
+        ncbor_w_text(&w, link == EW_LINK_BORROW ? "using" : (s->borrow_paired ? "ready" : "unpaired"));
+    }
     return w.len;
 }
 

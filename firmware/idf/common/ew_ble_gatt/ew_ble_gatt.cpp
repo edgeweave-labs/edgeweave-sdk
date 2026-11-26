@@ -427,6 +427,14 @@ void ew_ble_deinit(void) {
 
 // ---- 對 node 平台層的介面（跑在 node task） --------------------------------
 
+int ew_ble_bond_count(void) {
+  int n = 0;
+  if (!g_up || ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &n) != 0) {
+    return -1;
+  }
+  return n;
+}
+
 bool ew_ble_wait_link(int timeout_ms) {
   int waited = 0;
   while (waited < timeout_ms) {

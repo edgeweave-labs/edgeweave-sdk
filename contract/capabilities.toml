@@ -175,7 +175,8 @@
 # 借網路與 BLE 橋的裝置清單（2026-11-26，NET-2、NET-3；docs/reference/borrow-http-auth.md）：
 #   - 新增 hub.devices.ble（登記或清掉一台裝置的藍牙位址：經主機的 BLE 橋連上 Hub 的裝置，橋讀 Hub 的裝置清單決定要為誰連線）；hub.devices.list 的每台裝置多一個 ble 欄位（list<any>，沒有型別變動）。
 #   - 借網路走 BorrowLink 的 HTTP profile，不經契約：沒有新的能力種類或欄位；net.status 的 link 本來就有 borrow。
-#   全部是 Hub 這一端的新方法：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
+#   - net.status.get 多選用的 borrow（列舉 BorrowState：unpaired、ready、using；只有能借主機網路的裝置才回，設定 › 網路的「借網路」那一列讀它）：net.status 是裝置本機能力、不送給 Hub，所以 contract_version 不變。
+#   全部是 Hub 這一端的新方法與本機的選用欄位：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
 contract_version = 2
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -204,6 +205,8 @@ ElementKind = ["text", "rect", "polyline", "mask", "image"]
 ChromeMode  = ["full", "bare", "fullscreen"]
 # 現在用哪條網路出去（net.status）：優先順序 wifi → cellular（4G）→ borrow（借別的節點的網路）；none＝出不去。
 NetLink     = ["none", "wifi", "cellular", "borrow"]
+# 借主機的網路的狀態（net.status.get 的 borrow；沒有借網路能力的裝置不回這個欄位）：unpaired＝還沒和主機配對；ready＝配過對、可以借；using＝現在正在借（link 是 borrow）。
+BorrowState = ["unpaired", "ready", "using"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 # show 的 refresh 參數：auto（預設）＝節點自己決定（畫面完全沒變就不刷、改變的範圍小就只刷那一塊、殘影債高了就搭大更新或在債最高的格子上整頁）；
@@ -509,9 +512,9 @@ summary = """網路現在的狀態（唯讀）：從哪條網路出去、上不�
 permission = "read"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."net.status".methods.get]
-  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）。"
+  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）；borrow（只有能借主機網路的裝置才有）是借網路的狀態：unpaired、ready、using。"
   args   = {}
-  result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int" }
+  result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int", borrow = "BorrowState?" }
 
   [capability."net.status".data.changed]
   type = "NetState"              # link、online 或 hub 翻轉的那一刻（只在真的變了才發；前景 app 用 net:on("changed", fn) 訂閱，不用輪詢）

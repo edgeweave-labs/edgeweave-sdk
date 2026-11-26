@@ -42,6 +42,9 @@ bool ew_ble_init(const ew_ble_cfg *cfg);
 /* Stops everything (advertising, the connection, the host task, the controller): the radio is quiet and the RAM is back. ew_ble_init() starts it again; the bond stays in NVS. */
 void ew_ble_deinit(void);
 
+/* How many bonds are stored (the devices this one is paired with); < 0 when it cannot be read (NimBLE is not running). The bond is the pairing: it lives in the NVS, this only counts it. */
+int ew_ble_bond_count(void);
+
 /* Waits until a central is connected and has subscribed to Control and Reliable Data (seconds' worth of timeout). true = the link is ready. */
 bool ew_ble_wait_link(int timeout_ms);
 
