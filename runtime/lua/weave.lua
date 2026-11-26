@@ -73,6 +73,17 @@ function weave.sleep(seconds)
   co_yield({ kind = "sleep", at = P.now() + seconds })
 end
 
+-- 先把已經排隊的輸入都處理完，再做 fn。電子紙上每一次畫面更新都要等面板刷新，輸入在這段時間排在佇列裡：一串輸入各自只改自己的狀態、把重畫交給 defer，
+-- 系統處理完這一串（同一輪）才呼叫 fn 一次，所以一串按鍵只畫一次、一個字都不掉。fn 是一般的回呼（可以呼叫能力、可以睡）；Hub 上的 app 也能用（沒有排隊的輸入時，等於馬上做）。
+function weave.defer(fn)
+  if type(fn) ~= "function" then error("weave.defer 的參數要是函式", 2) end
+  spawn(function()
+    weave.sleep(0)
+    local ok, err = pcall(fn)
+    if not ok then report("defer", err) end
+  end, "defer")
+end
+
 function weave.every(period, fn)
   if type(period) ~= "number" or period <= 0 then error("weave.every 要一個正的秒數", 2) end
   if type(fn) ~= "function" then error("weave.every 的第二個參數要是函式", 2) end

@@ -778,9 +778,34 @@ static int interaction_kind(const ew_ev *e, int was_locked, int now_locked)
     return e->kind == 1 ? WEAVE_LATKIND_TAP : WEAVE_LATKIND_SWIPE;
 }
 
-static void handle_event_measured(ew_system *s, const ew_ev *e)
+/* One interaction that ended in a picture: the log line and the histogram (ew_latency.c). t_in is when the input was queued, t_pop when the UI task took it off the queue. */
+static void lat_record(ew_system *s, int kind, uint32_t t_in, uint32_t t_pop, const node_present_stat *after)
 {
     static const char *const kind_names[] = WEAVE_LATKIND_NAMES;
+    const int why_class = ew_latency_why_class(after->partial, after->why);
+
+    ++s->lat.inputs;
+    ++s->lat.painted;
+    if (after->partial) {
+        ++s->lat.partial;
+    } else {
+        ++s->lat.full;
+        if (why_class == WEAVE_LATWHY_DEBT) {     /* a full refresh that is neither the page's own nor a ride on a big update: a flash in the middle of use */
+            ++s->lat.full_in_use;
+        }
+    }
+    ew_lock(s);
+    ew_latency_add_interaction(&s->latency, kind, t_in, after->t_draw, after->t_start, after->t_end);
+    ew_latency_add_why(&s->latency, kind, why_class);
+    ew_unlock(s);
+    ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u pop=%u wait=%u render=%u queue=%u epd=%u", kind_names[kind], (unsigned)t_in,
+            (unsigned)after->t_draw, (unsigned)after->t_start, (unsigned)after->t_end, (unsigned)(after->t_end - t_in), after->partial ? "partial" : (after->fast ? "full_fast" : "full"),
+            node_refresh_why_name(after->why), after->area_pct, after->ghost, (unsigned)t_pop, (unsigned)(t_pop - t_in), (unsigned)(after->t_draw - t_pop), (unsigned)(after->t_start - after->t_draw),
+            (unsigned)(after->t_end - after->t_start));
+}
+
+static void handle_event_measured(ew_system *s, const ew_ev *e)
+{
     node_present_stat before, after;
     const int was_locked = s->standby;
     const uint32_t t_pop = s->p.now_ms(s->p.ctx);     /* the UI task takes the event off the queue: e->t .. t_pop is the time it waited, t_pop .. after.t_draw the time to turn it into a picture */
@@ -793,30 +818,33 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
     handle_event(s, e);
     node_last_present(s->node, &after);
     if (after.seq == before.seq) {
-        return;                          /* 這個輸入沒有造成面板刷新（點在空白處、吃掉的觸控、鎖著時的拖曳、move 還沒到門檻） */
-    }
-    {
-        const int kind = interaction_kind(e, was_locked, s->standby);
-        const int why_class = ew_latency_why_class(after.partial, after.why);
-
-        ++s->lat.inputs;
-        ++s->lat.painted;
-        if (after.partial) {
-            ++s->lat.partial;
-        } else {
-            ++s->lat.full;
-            if (why_class == WEAVE_LATWHY_DEBT) {     /* a full refresh that is neither the page's own nor a ride on a big update: a flash in the middle of use */
-                ++s->lat.full_in_use;
-            }
+        /* No picture came out of this input yet. An app may keep its redraw for the end of the step (weave.defer: a burst of inputs becomes one picture): the oldest such input then
+         * owns the picture that follows (ew_system_step, lat_settle). An input that no picture follows (a tap on empty paper) is dropped there. */
+        if (!s->lat_pend) {
+            s->lat_pend = 1;
+            s->lat_pend_t = e->t;
+            s->lat_pend_pop = t_pop;
+            s->lat_pend_kind = interaction_kind(e, was_locked, s->standby);
+            s->lat_pend_seq = before.seq;
         }
-        ew_lock(s);
-        ew_latency_add_interaction(&s->latency, kind, e->t, after.t_draw, after.t_start, after.t_end);
-        ew_latency_add_why(&s->latency, kind, why_class);
-        ew_unlock(s);
-        ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u pop=%u wait=%u render=%u queue=%u epd=%u", kind_names[kind], (unsigned)e->t,
-                (unsigned)after.t_draw, (unsigned)after.t_start, (unsigned)after.t_end, (unsigned)(after.t_end - e->t), after.partial ? "partial" : (after.fast ? "full_fast" : "full"),
-                node_refresh_why_name(after.why), after.area_pct, after.ghost, (unsigned)t_pop, (unsigned)(t_pop - e->t), (unsigned)(after.t_draw - t_pop), (unsigned)(after.t_start - after.t_draw),
-                (unsigned)(after.t_end - after.t_start));
+        return;
+    }
+    s->lat_pend = 0;                     /* a picture came out of this input: it carries every input that came before it, too */
+    lat_record(s, interaction_kind(e, was_locked, s->standby), e->t, t_pop, &after);
+}
+
+/* The end of a step: an input whose picture was drawn after the event loop (a deferred redraw) is counted now; otherwise it is forgotten. */
+static void lat_settle(ew_system *s)
+{
+    node_present_stat after;
+
+    if (!s->lat_pend) {
+        return;
+    }
+    s->lat_pend = 0;
+    node_last_present(s->node, &after);
+    if (after.seq != s->lat_pend_seq) {
+        lat_record(s, s->lat_pend_kind, s->lat_pend_t, s->lat_pend_pop, &after);
     }
 }
 
@@ -868,7 +896,9 @@ void ew_system_step(ew_system *s)
         rt_tick(s->rt);
         ew_fg_after_turn(s);
     }
+    lat_settle(s);                          /* 這一輪的輸入若是留到最後才畫（weave.defer），這時才算互動延遲 */
     ew_net_run(s);                          /* 同步窗口：排著的網路請求在這裡送 */
+    ew_wifi_run(s);                         /* net.wifi：排著的掃描或加入在這裡做（阻塞到平台回來） */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
     ew_update_step(s);                      /* 更新的進度記下來、結果還沒給人看就帶出來 */
@@ -914,7 +944,7 @@ int ew_system_wait_ms(ew_system *s)
     w = min_wait(w, ew_res_wait_ms(s));
     w = min_wait(w, ew_res_power_wait_ms(s));
     w = min_wait(w, ew_app_minute_wait_ms(s));
-    if (s->nhttpq > 0 || s->inst.state == INST_QUEUED || s->apps_dirty) {
+    if (s->nhttpq > 0 || s->wifiop.op != EW_WOP_NONE || s->inst.state == INST_QUEUED || s->apps_dirty) {
         w = 0;
     }
     w = min_wait(w, ew_rescue_wait_ms(s, now));

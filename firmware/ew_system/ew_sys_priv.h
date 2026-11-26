@@ -220,6 +220,16 @@ typedef struct {
     size_t args_len;
 } ew_httpq_item;
 
+/* net.wifi 的一件慢事（prov_net.c）：掃描與加入要等無線電，和 net.http 一樣讓 app 的呼叫晚一點才回覆；同一時間只做一件（另一個回 busy）。
+ * join 的 args 帶著密碼：放在這裡的複本用完就歸零再釋放，不留在任何佇列裡。 */
+enum { EW_WOP_NONE = 0, EW_WOP_SCAN, EW_WOP_JOIN };
+typedef struct {
+    uint8_t op;                          /* EW_WOP_* */
+    int64_t id;                          /* 等回覆的呼叫編號 */
+    uint8_t *args;                       /* join 的 args（CBOR map，plat.alloc 配的）；scan 沒有 */
+    size_t args_len;
+} ew_wifiop;
+
 /* 互動的次數（只給 ew_system_info 與測試看；延遲本身的分佈在 ew_latency.c 的累計器）：每次輸入造成一次面板刷新就累計一次 */
 typedef struct {
     unsigned inputs;                     /* 互動輸入的次數（輕點、放開、按鍵點擊／長按、滑動） */
@@ -378,6 +388,7 @@ struct ew_system {
     unsigned nhttpq;
     int64_t last_sync;                   /* 最後一次同步（連上 Hub 的時刻：同步窗口結束、鎖定開始、即時模式的每分鐘）的 Unix 秒；0＝沒有。唯一的主人是 ew_net_mark_synced */
     volatile int net_cancel;             /* HOME 按下：進行中的請求盡快放棄 */
+    ew_wifiop wifiop;                    /* net.wifi 排著的一件事（掃描或加入）；op＝EW_WOP_NONE 就是沒有 */
 
     /* 權限（perm.c）與第一次使用的詢問 */
     uint8_t fg_perm[EW_PERM_COUNT];      /* 前景 app 的權限（EW_PERM_*），啟動時讀進來 */
@@ -414,6 +425,9 @@ struct ew_system {
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
     ew_lat lat;                          /* 互動的次數（ew_system.c） */
+    uint8_t lat_pend;                    /* 有一個輸入（點擊、按鍵）還沒有畫面：app 把重畫留到這一輪最後（weave.defer）；畫面出來才算它的延遲（ew_system.c 的 lat_settle） */
+    int lat_pend_kind;
+    uint32_t lat_pend_t, lat_pend_pop, lat_pend_seq;
     ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
@@ -525,6 +539,7 @@ size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t 
 int ew_net_link(ew_system *s);                                                    /* EW_LINK_* */
 void ew_net_note_status(ew_system *s, const ew_status *st);                       /* 讀過 plat.status：記下 Wi-Fi 是不是被刻意關著、算新的訊號等級（和電量同一份快取，chrome.c 的 apply_status 呼叫） */
 int ew_net_wifi_icon(ew_system *s);                                               /* EW_WIFI_ICON_*：狀態列的網路圖示現在畫哪一張（沒有網路／網路休眠／好／普通／弱） */
+void ew_wifi_run(ew_system *s);                                                   /* net.wifi 排著的掃描或加入在這裡做（ew_system_step 呼叫；阻塞到平台回來） */
 void ew_net_run(ew_system *s);                                                    /* 同步窗口：把排著的請求一個一個送出去、回覆（ew_system_step 呼叫） */
 void ew_net_drop(ew_system *s);                                                   /* 換前景：排著的請求丟掉 */
 void ew_net_post_changed(ew_system *s);                                           /* 網路狀態可能變了：翻轉了就排一個 changed 給前景 app */
