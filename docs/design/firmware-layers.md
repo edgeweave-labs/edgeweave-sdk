@@ -62,6 +62,20 @@ An app on the device may use capabilities of other nodes and of the Hub ([apps t
 
 The wire format is not changed here: `RpcRequest` gains one optional field in `contract/capabilities.toml`, and BorrowLink's `SUBSCRIBE` is used as it is.
 
+## Borrowing the host's network
+
+A device with no network of its own sends its `net.http` requests through the host over BorrowLink's HTTP profile (PROTOCOL.md section 9) and the host makes them. The layers split it like this:
+
+| Layer | Does | Does not |
+|---|---|---|
+| **BorrowLink** (`deps/borrowlink`) | The HTTP profile's codec and streaming receive parser (`bl_http_rx`, either direction), the driver's `on_data` hook for non-Message profiles, `bl_http_client` (send a request, read a response, limits checked before anything is buffered), the golden vectors | Know who may borrow, the Hub, apps or permissions; authenticate (PROTOCOL.md 5.1: on GATT the bond does) |
+| **GATT carriage** (`firmware/idf/common/ew_ble_gatt`, ESP-IDF only) | The NimBLE GATT server of PROTOCOL.md section 6: bonding, one value one frame, the stream binding's records on top, advertising on request | Run a session, know a board (the board gives `ew_ble_cfg`), touch OTA. It is not in BorrowLink because it is ESP-IDF code and the library's core stays free of platform headers |
+| **System layer** (`firmware/ew_system`) | `net_route.c`: the order Wi-Fi, 4G, borrowed, in one pure function used for what `net.status` reports and for where a request goes; `borrow_net.c`: one request as one to three HTTP sessions over a link the platform gives (`ew_borrow_link`), the proof of [borrow-http-auth.md](../reference/borrow-http-auth.md), the answer in the same `ew_http_resp` and the same error codes as the Wi-Fi route; the status bar's picture | Open a radio, own the link, know a board |
+| **Board layer** | The link: bring the GATT link up when a request or a sync window needs it, hand it to the one session that owns it (node_core's or a borrowed request's, never both), and the device's name, node_id and key | Format or sign anything, decide the order of the networks |
+| **Hub** (the platform) | The HTTP executor behind the LAN listener: verify the proof, check the node's policy and the app's permission, apply the same ceilings as the Wi-Fi route, make the request, answer | Put HTTP semantics into the BLE bridge, which only moves bytes |
+
+The wire format is not changed: the proof is carried in a standard `Proxy-Authorization` header of the request and the challenge in the `407` answer, so BorrowLink needs no extension.
+
 ## Where does a new feature go
 
 Ask in this order.
