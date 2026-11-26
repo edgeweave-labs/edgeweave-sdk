@@ -87,6 +87,30 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(await c.recv_message(), big)
         run(go())
 
+    def test_http_profile_message_ends_the_stream_with_its_last_frame(self):
+        """HTTP profile (PROTOCOL.md 9): DATA_END_STREAM is the only end marker, so the last frame is DATA_END_MESSAGE_STREAM and close() adds nothing."""
+        async def go():
+            async with Pair(profiles=(wire.PROFILE_MESSAGE, wire.PROFILE_HTTP)) as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5, profile=wire.PROFILE_HTTP, max_rx=14)
+                s = await p.server_session
+                self.assertEqual((c.profile, s.profile), (wire.PROFILE_HTTP, wire.PROFILE_HTTP))
+                sent = []
+                orig = s.writer.write
+                s.writer.write = lambda b: (sent.append(bytes(b)), orig(b))[1]
+                body = bytes(range(40))
+                await c.send_message(b"request", end_stream=True)
+                self.assertEqual(await s.recv_message(), b"request")
+                await s.send_message(body, end_stream=True)
+                await s.close()
+                self.assertEqual(await c.recv_message(), body)
+                frames = [wire.frame_decode(b[3:]) for b in sent]
+                self.assertEqual([f["opcode"] for f in frames], [wire.OP_DATA, wire.OP_DATA, wire.OP_DATA_END_MESSAGE_STREAM])
+                with self.assertRaises(session.LinkClosed):       # the peer's direction is over
+                    await c.recv_message()
+                await c.close()
+        run(go())
+
     def test_realtime_is_downgraded(self):
         async def go():
             async with Pair() as p:

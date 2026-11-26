@@ -100,20 +100,25 @@ class Session:
 
     # -------------------------------------------------------- 邏輯訊息
 
-    async def send_message(self, payload):
-        """把一則邏輯訊息切成 DATA…DATA_END_MESSAGE 送出（每個 frame ≤ 對方的 max_rx_payload）。"""
+    async def send_message(self, payload, end_stream=False):
+        """把一則邏輯訊息切成 DATA…DATA_END_MESSAGE 送出（每個 frame ≤ 對方的 max_rx_payload）。
+        end_stream＝True：最後一個 frame 是 DATA_END_MESSAGE_STREAM，本方向同時結束（HTTP profile 的 request 與 response 都是這樣收尾：
+        DATA_END_STREAM 是唯一的結束標記）；之後 close() 不會再送一個 DATA_END_STREAM。"""
         if self.closed:
             raise LinkClosed("session 已結束")
         payload = bytes(payload)
         step = self.peer_max_rx
+        end_op = wire.OP_DATA_END_MESSAGE_STREAM if end_stream else wire.OP_DATA_END_MESSAGE
         async with self._wlock:
             if not payload:
-                await self._send_frame(wire.OP_DATA_END_MESSAGE, b"")
-                return
-            for i in range(0, len(payload), step):
-                chunk = payload[i:i + step]
-                last = i + step >= len(payload)
-                await self._send_frame(wire.OP_DATA_END_MESSAGE if last else wire.OP_DATA, chunk)
+                await self._send_frame(end_op, b"")
+            else:
+                for i in range(0, len(payload), step):
+                    chunk = payload[i:i + step]
+                    last = i + step >= len(payload)
+                    await self._send_frame(end_op if last else wire.OP_DATA, chunk)
+            if end_stream:
+                self._sent_end = True
 
     async def recv_message(self):
         """回傳下一則完整邏輯訊息；對方正常結束時丟 LinkClosed，被 RESET 時丟 LinkReset。"""

@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/icons-embed-test $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/icons-embed-test $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -41,6 +41,11 @@ clean:
 
 # ---- Transport: compile BorrowLink's wire.c into a .so so that tests can compare the Python and C encodings through ctypes
 $(BUILD)/libborrowlink_wire.so: deps/borrowlink/src/wire.c deps/borrowlink/include/borrowlink/borrowlink.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fPIC -shared -Ideps/borrowlink/include $< -o $@
+
+# ---- The HTTP profile's codec (profiles/http.c, which needs no other BorrowLink source): the same, for link/http.py
+$(BUILD)/libborrowlink_http.so: deps/borrowlink/profiles/http.c deps/borrowlink/include/borrowlink/http.h deps/borrowlink/include/borrowlink/borrowlink.h
 	@mkdir -p $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fPIC -shared -Ideps/borrowlink/include $< -o $@
 
