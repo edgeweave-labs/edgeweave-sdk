@@ -76,6 +76,7 @@ struct Frame {
 ew_ble_mem g_mem = {};          // the numbers of the last start (ew_ble_mem_report)
 ew_ble_cfg g_cfg = {};          // what the board asked for (a copy; the name string is the board's and must stay valid)
 bool g_up = false;              // NimBLE is running
+volatile bool g_host_left_run = true;  // the host task is out of nimble_port_run and is deleting itself (NimBLE task writes, ew_ble_deinit reads)
 uint16_t g_conn = kNoConn;
 bool g_sub_ctrl = false;
 bool g_sub_rel = false;
@@ -334,8 +335,9 @@ void on_reset(int reason) { ESP_LOGW(kTag, "nimble reset: %d", reason); }
 
 void host_task(void *) {
   ESP_LOGI(kTag, "nimble host up");
-  nimble_port_run();
-  vTaskDelete(nullptr);
+  nimble_port_run();                            // returns only after nimble_port_stop
+  g_host_left_run = true;
+  nimble_port_freertos_deinit();                // the one place that deletes this task (esp_nimble_disable -> vTaskDelete of its own handle); it does not return
 }
 
 // The host's pools, from the build's own NimBLE options: the plan (ew_ble_budget.h) moves with them.
@@ -497,6 +499,7 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
     return fail(EW_BLE_ERR_STACK, "gap name");
   }
   g_up = true;
+  g_host_left_run = false;
   nimble_port_freertos_init(host_task);
   const size_t fi = free_internal(), fe = free_external();
   g_mem.used_internal = g_mem.free_internal_before > fi ? g_mem.free_internal_before - fi : 0;
@@ -531,7 +534,9 @@ void ew_ble_deinit(void) {
   if (rc != 0) {
     ESP_LOGW(kTag, "nimble_port_stop: %d", rc);
   }
-  nimble_port_freertos_deinit();
+  if (rc != 0 && !g_host_left_run) {             // the stop never started, so the host task is still inside nimble_port_run and will not delete itself: delete it here, once
+    nimble_port_freertos_deinit();
+  }                                             // otherwise the host task deletes itself; a second vTaskDelete of its dead handle reads a freed TCB (LoadProhibited at 0x4)
   nimble_port_deinit();
   g_up = false;
   g_conn = kNoConn;

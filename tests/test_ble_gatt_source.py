@@ -92,6 +92,26 @@ class Guards(unittest.TestCase):
         self.assertIn("xQueueReset(g_rx)", init)               # a new window starts from empty queues
         self.assertIn("if (g_rx == nullptr)", init)           # and the queues and the mutex are made only once
 
+    def test_the_host_task_has_one_owner_that_deletes_it(self):
+        # esp_nimble_disable (what nimble_port_freertos_deinit calls) does vTaskDelete(host_task_h); the host task deleting itself as well, or ew_ble_deinit calling it after the task is gone,
+        # is a second delete of a freed TCB (hardware: LoadProhibited at 0x4 in uxListRemove when the radio was switched off)
+        host = code(re.search(r"void host_task\(void \*\) \{(.*?)\n\}", SRC, re.S).group(1))
+        stop = code(re.search(r"void ew_ble_deinit\(void\) \{(.*?)\n\}", SRC, re.S).group(1))
+        self.assertNotIn("vTaskDelete", code(SRC))                                       # nothing in the component deletes a task by hand
+        self.assertEqual(host.count("nimble_port_freertos_deinit"), 1)                    # the host task removes itself, once, after nimble_port_run returned
+        self.assertLess(host.index("nimble_port_run"), host.index("nimble_port_freertos_deinit"))
+        self.assertEqual(stop.count("nimble_port_freertos_deinit"), 1)                    # ew_ble_deinit only as the guarded fallback when the host never left nimble_port_run
+        guard = stop[:stop.index("nimble_port_freertos_deinit")].rsplit("if (", 1)[1]
+        self.assertIn("rc != 0", guard)
+        self.assertIn("!g_host_left_run", guard)
+
+    def test_init_failure_paths_leave_no_host_task_to_delete(self):
+        init = code(re.search(r"bool ew_ble_init\(const ew_ble_cfg \*cfg\) \{(.*?)\n\}", SRC, re.S).group(1))
+        self.assertNotIn("nimble_port_freertos_deinit", init)                             # the host task is made last, after every path that can fail and calls only nimble_port_deinit
+        made = init.index("nimble_port_freertos_init")
+        self.assertEqual(init[made:].count("return fail("), 0)
+        self.assertLess(init.index("g_host_left_run = false"), made)
+
 
 class Contract(unittest.TestCase):
     def test_every_function_of_the_header_is_defined(self):
