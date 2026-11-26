@@ -23,6 +23,8 @@
 #include "ew_apps.h"
 #include "ew_shell.h"
 #include "ew_font.h"
+#include "ew_http.h"         /* net.http 的請求與回覆（Wi-Fi 與借網路的提供者共用）*/
+#include "borrow_net.h"      /* ew_borrow_cfg：借網路的提供者（net.http 的第三條路）*/
 #include "power_policy.h"   /* EW_BOOT_*、ew_boot_locked（開機鎖定的規則）*/
 #include "wifi_select.h"    /* ew_wifi_ap、ew_wifi_known、EW_WIFI_*：掃描合併與「先連哪一個已知網路」的純函式（板子層與系統層共用）*/
 #include "node_core.h"
@@ -90,7 +92,7 @@ typedef struct {
     int wifi_rssi;                /* Wi-Fi 訊號強度（dBm，負數；ESP-IDF：esp_wifi_sta_get_ap_info 的 rssi）；0＝這台量不到或還沒連上。狀態列分好／普通／弱用它，門檻在 shell（ew_shell.h 的 wifi） */
     int wifi_asleep;              /* 1＝電源政策刻意把 Wi-Fi 關著（下次同步窗口會自己連上；電源迴圈是這件事的唯一主人，這裡只讀它）；0＝開著，或這台沒有這個概念。開著但連不上不算休眠 */
     int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
-    int borrowed;                 /* 借別的節點的網路（NET-3 之前一律 0） */
+    int borrowed;                 /* 借主機的網路：連到主機的那條線現在起來了（NET-3；平台自己知道，沒有借網路的平台一律 0） */
     int battery;                  /* 百分比；讀不到＝-1 */
     int charging;                 /* 有外部供電（充電中，或充滿了還插著）＝1；沒有＝0；這台沒有偵測＝-1。只填平台已經在用的那個判斷，系統層不另算（狀態列的充電線、sys.status.get 的 charging 讀的都是它） */
     unsigned boots;               /* 第幾次開機；不知道＝0 */
@@ -102,31 +104,6 @@ typedef struct {
 
 /* 現在用哪條網路出去（net.status 的 link）：優先順序 Wi-Fi → 4G → 借網路；都沒有＝NONE */
 enum { EW_LINK_NONE = 0, EW_LINK_WIFI, EW_LINK_CELLULAR, EW_LINK_BORROW };
-
-/* net.http 的一個請求（系統層檢查過、排進同步窗口之後才交給平台；字串都以 \0 結尾） */
-#define EW_HTTP_HEADERS_MAX 1024u
-#define EW_HTTP_BODY_MAX 8192u
-#define EW_HTTP_RESP_DEFAULT 8192u
-#define EW_HTTP_RESP_MAX 32768u
-#define EW_HTTP_TIMEOUT_DEFAULT_S 10u
-#define EW_HTTP_TIMEOUT_MAX_S 30u
-typedef struct {
-    const char *method;           /* GET、POST、PUT、PATCH、DELETE、HEAD */
-    const char *url;              /* http:// 或 https:// */
-    const char *headers;          /* 一行一個 "Name: value"（換行分隔）；可為 ""  */
-    const uint8_t *body;          /* 可為 NULL */
-    size_t body_len;
-    uint32_t timeout_ms;          /* 整個請求最多這麼久 */
-    size_t max_bytes;             /* 回覆內容最多收這麼多（body_buf 的容量）；超過的丟掉並標 truncated */
-    volatile const int *cancel;   /* 變成非 0＝使用者按了 HOME，盡快放棄（回 "cancelled"） */
-} ew_http_req;
-typedef struct {
-    int status;                   /* HTTP 狀態碼 */
-    size_t body_len;
-    int truncated;
-    char headers[512];            /* Content-Type、Content-Length、ETag、Last-Modified，一行一個 */
-    char err[48];                 /* 失敗時（回 -1）：以代碼開頭，例如 "timeout: no answer in 10 s"（代碼：offline、timeout、dns、tls、too_large、cancelled、busy） */
-} ew_http_resp;
 
 /* ---------------------------------------------------------------- Wi-Fi 的選擇與加入（net.wifi）
  * 平台層（板子）擁有已知網路的清單（最多 EW_WIFI_KNOWN_MAX 組：名稱、密碼、加密方式、最後成功時間）與無線電；系統層只是把它交給設定 app：
@@ -192,6 +169,11 @@ typedef struct {
      * 阻塞（在 ui task 裡呼叫）：呼叫端保證 rq 的欄位合法；平台負責把網路帶起來（Wi-Fi 沒開就開、必要時 4G、借網路），收到回覆或超時才回。
      * 成功回 0（rs->status、rs->body_len、rs->truncated、rs->headers 有值，內容寫進 body_buf，最多 rq->max_bytes）；失敗回 -1（rs->err 以代碼開頭）。 */
     int (*http)(void *ctx, const ew_http_req *rq, uint8_t *body_buf, ew_http_resp *rs);
+    /* ---- 借網路（net.http 的第三個提供者，順序 Wi-Fi → 4G → 借網路只在 net_route.c 一處）：NULL＝這台不能借（沒有藍牙之類）。
+     * 沒有 Wi-Fi（也沒有 4G）時系統層自己呼叫 ew_borrow_http（borrow_net.c）：請求經 BorrowLink 的 HTTP profile 交給主機代送，回覆與錯誤和 Wi-Fi 的路一樣。
+     * 平台只給「連到主機的那條線」（ew_borrow_link）和這台裝置的名字與金鑰；窗口怎麼開、線什麼時候起來是平台的事（link->open）。
+     * http 和 borrow 兩個都是 NULL＝沒有網路提供者，net.http 能力不出現。 */
+    const ew_borrow_cfg *borrow;
     /* 震動一下 ms 毫秒（haptic.pulse）；NULL＝這台板子沒有馬達，能力不出現。回 0＝成功 */
     int (*haptic)(void *ctx, int ms);
     /* ---- 儲存（下標是 EW_STORE_*）：NULL＝這個儲存不存在（沒有 SD 插槽的板子）。app 從這裡載入、安裝到這裡。 */
@@ -206,7 +188,6 @@ typedef struct {
     /* ---- 在裝置上選 Wi-Fi（net.wifi）：NULL＝這台沒有，能力不出現（只有系統 app 能用，一般 app 看不到也叫不到）。 */
     const ew_wifi_ops *wifi;
 } ew_sysplat;
-
 
 #define EW_KV_MAX 1024u
 

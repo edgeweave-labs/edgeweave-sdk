@@ -60,10 +60,20 @@ def wifi(outer_dotted, middle_dotted, inner_dotted=False, diagonal=False, sleep=
     return rows(g)
 
 
+# ---- the borrowed-network picture: NOT from the owner's canvas (NET-2/NET-3 proposed it, the owner confirms or redraws it): the good fan and a 5 x 5 arrow, one blank column to its right
+ARROW = ["..#..", "...#.", "#####", "...#.", "..#.."]
+
+
+def wifi_borrow():
+    g = [list(r + "." + (ARROW[y] if y < 5 else "." * 5)) for y, r in enumerate(wifi(False, False))]
+    return rows(g)
+
+
 class WifiPictures(unittest.TestCase):
-    def test_the_five_states_are_what_the_owner_drew(self):
+    def test_the_states_are_what_the_owner_drew_and_the_proposed_borrow_picture(self):
         a = art("wifi")
-        self.assertEqual(list(a), ["good", "fair", "weak", "none", "sleep"])
+        self.assertEqual(list(a), ["good", "fair", "weak", "none", "sleep", "borrow"])
+        self.assertEqual(a["borrow"], wifi_borrow())                            # three solid arcs and an arrow on the right (proposed, see above)
         self.assertEqual(a["good"], wifi(False, False))                         # three solid arcs
         self.assertEqual(a["fair"], wifi(True, False))                          # the outer arc dotted
         self.assertEqual(a["weak"], wifi(True, True))                           # the outer and the middle arc dotted
@@ -74,6 +84,8 @@ class WifiPictures(unittest.TestCase):
         a = art("wifi")
         self.assertNotEqual(a["sleep"], a["none"])
         self.assertEqual((len(a["sleep"][0]), len(a["sleep"])), (22, 13))
+        self.assertEqual((len(a["borrow"][0]), len(a["borrow"])), (22, 13))
+        self.assertNotEqual(a["borrow"], a["sleep"])
         self.assertEqual((len(a["none"][0]), len(a["none"])), (16, 13))
 
     def test_the_dot_is_solid_in_every_state(self):

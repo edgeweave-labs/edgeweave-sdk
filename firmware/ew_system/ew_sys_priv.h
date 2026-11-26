@@ -388,6 +388,7 @@ struct ew_system {
     unsigned nhttpq;
     int64_t last_sync;                   /* 最後一次同步（連上 Hub 的時刻：同步窗口結束、鎖定開始、即時模式的每分鐘）的 Unix 秒；0＝沒有。唯一的主人是 ew_net_mark_synced */
     volatile int net_cancel;             /* HOME 按下：進行中的請求盡快放棄 */
+    ew_borrow_state borrow_state;        /* 借網路時上一次回覆給的 nonce（borrow_net.c；零＝沒有，下一個請求先去拿） */
     ew_wifiop wifiop;                    /* net.wifi 排著的一件事（掃描或加入）；op＝EW_WOP_NONE 就是沒有 */
 
     /* 權限（perm.c）與第一次使用的詢問 */

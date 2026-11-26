@@ -15,18 +15,25 @@
 #include <string.h>
 
 #include "ew_sys_priv.h"
+#include "net_route.h"
 
 #define URL_MAX 512u
 
+/* 現在從哪條網路出去（net.status 的 link）：哪一條「現在是起來的」；順序在 ew_net_pick（net_route.c，唯一的一處）。 */
 int ew_net_link(ew_system *s)
 {
-    if (s->wifi) {
-        return EW_LINK_WIFI;
-    }
-    if (s->cell_up) {
-        return EW_LINK_CELLULAR;
-    }
-    return s->borrow_up ? EW_LINK_BORROW : EW_LINK_NONE;
+    return ew_net_pick(s->wifi != 0, s->cell_up != 0, s->borrow_up != 0);
+}
+
+/* 下一個 net.http 請求走哪一條：哪一條「送得了」。順序同一個函式；借網路在這一刻還沒起來也算送得了（連到主機的線是 borrow 的 open 帶起來的），只要這台能借。 */
+static int net_route(const ew_system *s)
+{
+    return ew_net_pick(s->wifi != 0, s->cell_up != 0, s->p.borrow != NULL);
+}
+
+static int net_has_provider(const ew_system *s)
+{
+    return s->p.http != NULL || s->p.borrow != NULL;
 }
 
 /* 狀態列的 Wi-Fi 圖示：事實（有沒有 IP、訊號強度、電源政策是不是刻意關著）都是平台的，這裡只留系統層讀到的那一份（和 4G、借網路同一個快取），規則在 wifi_level.c。
@@ -39,7 +46,7 @@ void ew_net_note_status(ew_system *s, const ew_status *st)
 
 int ew_net_wifi_icon(ew_system *s)
 {
-    return ew_wifi_icon(s->wifi != 0, s->cell_up || s->borrow_up, s->wifi_asleep, s->wifi_level);
+    return ew_wifi_icon(s->wifi != 0, s->borrow_up, s->wifi_asleep, s->wifi_level);
 }
 
 static const char *link_name(int l)
@@ -654,9 +661,18 @@ static void run_one(ew_system *s, const ew_httpq_item *it, int *failed)
     rq.timeout_ms = (uint32_t)q.timeout_s * 1000u;
     rq.max_bytes = (size_t)q.max_bytes;
     rq.cancel = &s->net_cancel;
+    rq.app = s->fg_def != NULL ? s->fg_def->id : "";
     memset(&rs, 0, sizeof(rs));
     s->net_cancel = 0;
-    rc = s->p.http(s->p.ctx, &rq, body_buf, &rs);
+    if (net_route(s) == EW_LINK_BORROW) {                                    /* 沒有 Wi-Fi、沒有 4G：借主機的網路（borrow_net.c） */
+        const ew_borrow_env env = {s->p.ctx, s->p.now_ms, s->p.alloc};
+        rc = ew_borrow_http(s->p.borrow, &s->borrow_state, &env, &rq, body_buf, &rs);
+    } else if (s->p.http != NULL) {                                          /* Wi-Fi（4G 也會經這個：netif 是平台的）；都沒有時平台自己回 offline */
+        rc = s->p.http(s->p.ctx, &rq, body_buf, &rs);
+    } else {
+        snprintf(rs.err, sizeof(rs.err), "offline: no network");
+        rc = -1;
+    }
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     if (rc == 0) {
         ncbor_w_map(&w, rs.truncated ? 5 : 4);
@@ -693,7 +709,7 @@ void ew_net_run(ew_system *s)
 {
     unsigned done = 0, failed = 0, guard;
 
-    for (guard = 0; guard < 16 && s->fg_kind == EW_FG_APP && s->rt != NULL && window_open(s) && s->p.http != NULL; ++guard) {
+    for (guard = 0; guard < 16 && s->fg_kind == EW_FG_APP && s->rt != NULL && window_open(s) && net_has_provider(s); ++guard) {
         ew_httpq_item it = s->httpq[0];
         unsigned i;
         if (s->home_posted != s->home_taken) {

@@ -171,7 +171,7 @@ local ICONS = {
            "..############..", ".####.####.####.", "..##...##...##..", ".......##......." },
 }
 -- 狀態列的圖示（鈴鐺、Wi-Fi 的各個狀態）只有一份點陣：runtime/icons/*.art（runtime/embed.py 編進 weave.icon_art，系統畫狀態列的 C 用同一份來源）。
--- 名稱：只有一個狀態的圖示（bell）就是圖示名；有好幾個狀態的是 <圖示>_<狀態>（wifi_good、wifi_fair、wifi_weak、wifi_none、wifi_sleep），wifi 等於 wifi_good。
+-- 名稱：只有一個狀態的圖示（bell）就是圖示名；有好幾個狀態的是 <圖示>_<狀態>（wifi_good、wifi_fair、wifi_weak、wifi_none、wifi_sleep、wifi_borrow），wifi 等於 wifi_good。
 for name, states in pairs(weave.icon_art) do
   for state, art in pairs(states) do ICONS[state == "default" and name or (name .. "_" .. state)] = art end
 end
@@ -219,7 +219,7 @@ local function icon_mask(name)
   return m
 end
 
--- 畫一個小圖示（bell、wifi 與它的 wifi_fair／wifi_weak／wifi_none／wifi_sleep、chevron_right、gear、lock），左上角在 x, y；回傳寬、高
+-- 畫一個小圖示（bell、wifi 與它的 wifi_fair／wifi_weak／wifi_none／wifi_sleep／wifi_borrow、chevron_right、gear、lock），左上角在 x, y；回傳寬、高
 function U:icon(name, x, y, color)
   local m = icon_mask(name)
   self.els[#self.els + 1] = { kind = "mask", x = x, y = y, w = m.w, h = m.h, color = color or "black", bits = m.bits }

@@ -22,13 +22,13 @@ int ew_wifi_level_next(const ew_wifi_profile *p, int prev, int rssi_dbm)
     return level;
 }
 
-int ew_wifi_icon(int link_wifi, int link_other, int asleep, int level)
+int ew_wifi_icon(int link_wifi, int link_borrow, int asleep, int level)
 {
     if (link_wifi) {
         return level == EW_WIFI_LEVEL_WEAK ? EW_WIFI_ICON_WEAK : (level == EW_WIFI_LEVEL_FAIR ? EW_WIFI_ICON_FAIR : EW_WIFI_ICON_GOOD);
     }
-    if (link_other) {
-        return EW_WIFI_ICON_GOOD;
+    if (link_borrow) {
+        return EW_WIFI_ICON_BORROW;
     }
     return asleep ? EW_WIFI_ICON_SLEEP : EW_WIFI_ICON_NONE;
 }

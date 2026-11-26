@@ -9,7 +9,7 @@
 extern const char rt_icons_bc[];
 extern const size_t rt_icons_len;
 extern const char *const rt_icon_bell_default[];
-extern const char *const rt_icon_wifi_good[], *const rt_icon_wifi_fair[], *const rt_icon_wifi_weak[], *const rt_icon_wifi_none[], *const rt_icon_wifi_sleep[];
+extern const char *const rt_icon_wifi_good[], *const rt_icon_wifi_fair[], *const rt_icon_wifi_weak[], *const rt_icon_wifi_none[], *const rt_icon_wifi_sleep[], *const rt_icon_wifi_borrow[];
 
 static void print_c(const char *icon, const char *state, const char *const *rows)
 {
@@ -29,6 +29,7 @@ int main(void)
     print_c("wifi", "weak", rt_icon_wifi_weak);
     print_c("wifi", "none", rt_icon_wifi_none);
     print_c("wifi", "sleep", rt_icon_wifi_sleep);
+    print_c("wifi", "borrow", rt_icon_wifi_borrow);
     lua_newtable(L);                                                     /* weave */
     if (luaL_loadbufferx(L, rt_icons_bc, rt_icons_len, "=icons", "b") != LUA_OK) {
         fprintf(stderr, "%s\n", lua_tostring(L, -1));

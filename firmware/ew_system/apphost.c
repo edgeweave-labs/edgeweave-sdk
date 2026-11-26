@@ -157,7 +157,7 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "chrome", "ui.chrome", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CHROME, EW_ROLE_NONE, M_CHROME, 2);
     add_cap(s, "app", "sys.app", k_empty_spec, sizeof(k_empty_spec), EW_PROV_APP, EW_ROLE_NONE, M_APP, 2);
     add_cap(s, "netstatus", "net.status", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETSTATUS, 1);
-    if (s->p.http != NULL) {                              /* 沒有網路提供者的平台：net.http 不出現（app 要它就是「這台裝置上沒有」） */
+    if (s->p.http != NULL || s->p.borrow != NULL) {      /* 沒有網路提供者（Wi-Fi 的 http、借網路的 borrow 都沒有）的平台：net.http 不出現（app 要它就是「這台裝置上沒有」） */
         add_cap(s, "http", "net.http", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETHTTP, 2);
     }
     if (s->p.wifi != NULL) {                              /* 沒有 Wi-Fi 可選的平台：net.wifi 不出現（只有系統 app 叫得動，一般 app 叫它回 denied） */

@@ -12,12 +12,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/icons-embed-test $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -69,6 +69,18 @@ $(BUILD)/fw/node-persist-test: tests/c/node_persist_test.c $(FW_CORE_SRC) scene/
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_persist_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# ---- Borrowing the host's network (firmware/ew_system/borrow_net.c, portable C): the HTTP-profile client of net.http against BorrowLink's scripted fake host (tests/c/borrow_net_test.c),
+# and the proof as a .so so that tests (ctypes) compare it with link/borrow_auth.py. The system layer's other files are not needed: the client includes only ew_http.h.
+BL_BORROW_SRC = deps/borrowlink/src/wire.c deps/borrowlink/src/session.c deps/borrowlink/src/binding.c deps/borrowlink/profiles/message.c deps/borrowlink/profiles/http.c deps/borrowlink/adapters/common/bl_driver.c deps/borrowlink/adapters/common/bl_http_client.c
+BORROW_INC = -Ifirmware/ew_system -Ifirmware/node_core -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common
+$(BUILD)/fw/borrow-net-test: tests/c/borrow_net_test.c firmware/ew_system/borrow_net.c firmware/ew_system/borrow_net.h firmware/ew_system/ew_http.h firmware/node_core/node_sha256.c $(BL_BORROW_SRC) deps/borrowlink/tests/fake_adapter/fake_host.c
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic $(BORROW_INC) -Ideps/borrowlink/tests/fake_adapter tests/c/borrow_net_test.c firmware/ew_system/borrow_net.c firmware/node_core/node_sha256.c $(BL_BORROW_SRC) \
+	  deps/borrowlink/tests/fake_adapter/fake_host.c -o $@
+$(BUILD)/libew_borrow.so: firmware/ew_system/borrow_net.c firmware/ew_system/borrow_net.h firmware/ew_system/ew_http.h firmware/node_core/node_sha256.c $(BL_BORROW_SRC)
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared $(BORROW_INC) firmware/ew_system/borrow_net.c firmware/node_core/node_sha256.c $(BL_BORROW_SRC) -o $@
 
 # ---- Offline Chinese: parsing the bitmap font file, line breaking and rasterising (firmware/ew_font, portable C; the firmware and the tests use the same source)
 $(BUILD)/libew_font.so: firmware/ew_font/ew_font.c firmware/ew_font/ew_font.h

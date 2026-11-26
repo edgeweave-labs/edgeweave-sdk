@@ -1,4 +1,4 @@
-"""The status bar Wi-Fi mark's two rules (firmware/ew_system/wifi_level.c, pure, driven through ctypes): the signal level with a hysteresis, and which of the five pictures to draw.
+"""The status bar Wi-Fi mark's two rules (firmware/ew_system/wifi_level.c, pure, driven through ctypes): the signal level with a hysteresis, and which of the six pictures to draw.
 
 The thresholds are the shell's numbers (ew_shell.h), so the tests use their own: good at -67 dBm or stronger, fair at -75 or stronger, a hysteresis of 5 dB."""
 import ctypes
@@ -7,7 +7,7 @@ import unittest
 from tests.support import build
 
 NONE, WEAK, FAIR, GOOD = 0, 1, 2, 3
-ICON_GOOD, ICON_FAIR, ICON_WEAK, ICON_NONE, ICON_SLEEP = range(5)
+ICON_GOOD, ICON_FAIR, ICON_WEAK, ICON_NONE, ICON_SLEEP, ICON_BORROW = range(6)
 
 
 class Profile(ctypes.Structure):
@@ -20,7 +20,7 @@ P = Profile(-67, -75, 5)
 def lib():
     L = ctypes.CDLL(str(build("build/libew_wifi.so")))
     L.ew_wifi_level_next.argtypes = [ctypes.POINTER(Profile), ctypes.c_int, ctypes.c_int]
-    L.ew_wifi_icon.argtypes = [ctypes.c_int] * 4
+    L.ew_wifi_icon.argtypes = [ctypes.c_int] * 4          # link_wifi, link_borrow, asleep, level
     return L
 
 
@@ -69,8 +69,8 @@ class Picture(unittest.TestCase):
     def setUp(self):
         self.L = lib()
 
-    def icon(self, wifi, other, asleep, level):
-        return self.L.ew_wifi_icon(wifi, other, asleep, level)
+    def icon(self, wifi, borrow, asleep, level):
+        return self.L.ew_wifi_icon(wifi, borrow, asleep, level)
 
     def test_wifi_up_draws_its_level(self):
         self.assertEqual([self.icon(1, 0, 0, lv) for lv in (GOOD, FAIR, WEAK)], [ICON_GOOD, ICON_FAIR, ICON_WEAK])
@@ -81,9 +81,10 @@ class Picture(unittest.TestCase):
         self.assertEqual(self.icon(0, 0, 0, NONE), ICON_NONE)                         # on but not connected
         self.assertNotEqual(ICON_SLEEP, ICON_NONE)
 
-    def test_another_link_draws_a_good_mark_and_wifi_with_an_ip_beats_the_flag(self):
-        self.assertEqual(self.icon(0, 1, 0, NONE), ICON_GOOD)
-        self.assertEqual(self.icon(0, 1, 1, NONE), ICON_GOOD)
+    def test_a_borrowed_network_has_its_own_picture_and_wifi_with_an_ip_beats_it(self):
+        self.assertEqual(self.icon(0, 1, 0, NONE), ICON_BORROW)
+        self.assertEqual(self.icon(0, 1, 1, NONE), ICON_BORROW)                       # the radio is off on purpose and the network is the host's: the host's wins over "sleep"
+        self.assertEqual(self.icon(1, 1, 0, FAIR), ICON_FAIR)                         # an IP of its own beats borrowing
         self.assertEqual(self.icon(1, 0, 1, WEAK), ICON_WEAK)
 
 

@@ -29,8 +29,9 @@ extern const char *const rt_icon_wifi_fair[];
 extern const char *const rt_icon_wifi_weak[];
 extern const char *const rt_icon_wifi_none[];
 extern const char *const rt_icon_wifi_sleep[];
+extern const char *const rt_icon_wifi_borrow[];
 /* 順序就是 wifi_level.h 的 EW_WIFI_ICON_* */
-static const char *const *const ART_WIFI[EW_WIFI_ICON_COUNT] = {rt_icon_wifi_good, rt_icon_wifi_fair, rt_icon_wifi_weak, rt_icon_wifi_none, rt_icon_wifi_sleep};
+static const char *const *const ART_WIFI[EW_WIFI_ICON_COUNT] = {rt_icon_wifi_good, rt_icon_wifi_fair, rt_icon_wifi_weak, rt_icon_wifi_none, rt_icon_wifi_sleep, rt_icon_wifi_borrow};
 /* 實心小閃電（11×16）：有外部供電時畫在電池圖示的左邊 */
 static const char *const ART_BOLT[] = {"...........", "......###..", ".....###...", ".....###...", "....###....", "...###.....", "..####.....", "..########.", ".########..",
                                         ".....####..", "....####...", "....###....", "....###....", "....##.....", "...##......", "..........."};
@@ -245,7 +246,7 @@ static void build_bar(ew_items *c, const bar_data *d)
         w = ew_items_text(c, BAR_TEXT_PX, "4G", x, 8, 60, 1, NULL);
         x -= w + 12;
     } else {
-        const char *const *art = ART_WIFI[d->wifi_icon];                         /* 好、普通、弱、沒有網路（斜線）、網路休眠（z）：每一張就是一份完整的點陣，右緣對著 x */
+        const char *const *art = ART_WIFI[d->wifi_icon];                         /* 好、普通、弱、沒有網路（斜線）、網路休眠（z）、借網路（箭頭）：每一張就是一份完整的點陣，右緣對著 x */
         const int aw = (int)strlen(art[0]);
         (void)ew_items_art(c, art, art_rows(art), x - aw, 11);
         x -= aw + 12;

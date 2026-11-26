@@ -14,9 +14,12 @@
 [files]
 "firmware/ew_system/apphost.c" = "sdk"
 "firmware/ew_system/appcat.c" = "sdk"          # the app catalogue (built-in, SD, internal storage); the mounts come from the platform (ew_fs), the SD pins stay in the board layer
+"firmware/ew_system/borrow_net.c" = "sdk"          # net.http through the host: one HTTP-profile exchange over a link the platform gives (portable; the proof of docs/reference/borrow-http-auth.md)
+"firmware/ew_system/borrow_net.h" = "sdk"
 "firmware/ew_system/chrome.c" = "sdk"
 "firmware/ew_system/ew_apps.h" = "sdk"
 "firmware/ew_system/ew_cbor.c" = "sdk"
+"firmware/ew_system/ew_http.h" = "sdk"          # the request and the reply of net.http, shared by the Wi-Fi provider and the borrowed one
 "firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
 "firmware/ew_system/ew_inbox.h" = "sdk"
 "firmware/ew_system/ew_latency.c" = "sdk"
@@ -41,6 +44,8 @@
 "firmware/ew_system/metalio/shutdown_screen.h" = "metalio"
 "firmware/ew_system/panic_record.c" = "sdk"
 "firmware/ew_system/panic_record.h" = "sdk"
+"firmware/ew_system/net_route.c" = "sdk"          # which network a request goes out on: the order of the providers in one pure function
+"firmware/ew_system/net_route.h" = "sdk"
 "firmware/ew_system/perm.c" = "sdk"
 "firmware/ew_system/power_policy.c" = "sdk"
 "firmware/ew_system/power_policy.h" = "sdk"
