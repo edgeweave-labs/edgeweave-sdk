@@ -268,6 +268,22 @@ def check(graph, config, sdkconfig=None, require_optional=False):
         raise Problem("the configuration has no [task.<name>] table: there is nothing to check")
     for tname, t in tasks.items():
         stack = resolve_stack(t.get("stack"), sdkconfig)
+        callbacks = list(t.get("callbacks", []))
+        optional = [] if require_optional else list(t.get("optional", []))
+        callbacks += list(t.get("optional", [])) if require_optional else []
+        if not callbacks and not optional:
+            raise Problem("task %s lists no callbacks" % tname)
+        present = []
+        for cb in callbacks + optional:
+            found = graph.find(cb)
+            if found:
+                present.append((cb, found))
+            elif cb in optional:
+                notes.append("task %s: %s is not in this image (optional)" % (tname, cb))
+            else:
+                raise Problem("task %s: the callback %r is not in the image (renamed, removed, or optimised away? the configuration must follow the code)" % (tname, cb))
+        if not present:   # nothing of this task is in the image (the component is not linked): there is no stack to check, and its base functions are not there either
+            continue
         base = 0
         for b in t.get("base", []):
             found = graph.find(b)
@@ -275,18 +291,7 @@ def check(graph, config, sdkconfig=None, require_optional=False):
                 raise Problem("task %s: the base function %r is not in the image" % (tname, b))
             base += max(graph.frame(n) for n in found)
         base += int(t.get("base_extra", 0))
-        callbacks = list(t.get("callbacks", []))
-        optional = [] if require_optional else list(t.get("optional", []))
-        callbacks += list(t.get("optional", [])) if require_optional else []
-        if not callbacks and not optional:
-            raise Problem("task %s lists no callbacks" % tname)
-        for cb in callbacks + optional:
-            found = graph.find(cb)
-            if not found:
-                if cb in optional:
-                    notes.append("task %s: %s is not in this image (optional)" % (tname, cb))
-                    continue
-                raise Problem("task %s: the callback %r is not in the image (renamed, removed, or optimised away? the configuration must follow the code)" % (tname, cb))
+        for cb, found in present:
             for fn in found:
                 d = graph.depth(fn)
                 need = base + d[0] + margin

@@ -94,6 +94,13 @@ class StackBudget(unittest.TestCase):
         r = Run(self, FIXED, CONFIG.replace('callbacks', 'base_extra = 300\ncallbacks'))
         self.assertEqual(r.out["rows"][0]["base"], 112 + 300)
 
+    def test_a_task_whose_callbacks_are_all_absent_is_skipped_with_its_base(self):
+        cfg = CONFIG + '[task.ble]\nstack = 100\nbase = ["host_task"]\noptional = ["gap_event"]\n'
+        r = Run(self, FIXED, cfg)
+        self.assertEqual(r.code, 0, r.err)                                        # the image has no BLE host: its base function is not there either
+        self.assertEqual([row["task"] for row in r.out["rows"]], ["sys_evt"])
+        self.assertEqual(Run(self, FIXED, cfg, "--require-optional").code, 2)     # the full image must have it
+
     def test_an_optional_callback_is_required_when_the_image_has_every_component(self):
         r = Run(self, FIXED, CONFIG + 'optional = ["borrow_cb"]\n', "--require-optional")
         self.assertEqual(r.code, 2)
