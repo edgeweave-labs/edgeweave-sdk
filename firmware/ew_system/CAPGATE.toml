@@ -1,0 +1,16 @@
+# Capability gating (docs/design/capability-gating.md): the system-layer source files that exist only for a capability. A board that does not declare the kind
+# in its profile does not compile these files, and the `#if EW_CAP_<KIND>` parts of the other files are left out too (the macro comes from the generated
+# board_<key>_caps.h, firmware/tools/gen_board.py). Every file of firmware/ew_system that is not listed here is compiled for every board.
+# The contract says `local = true` for every kind in this file (the system layer provides them; the Hub never sees them).
+#
+# A new capability follows the same rule from its first commit: its provider, its Lua-visible methods (the contract) and its permission class are added here, never as an
+# always-compiled file with a runtime switch.
+
+[capability."sys.overlay"]
+sources = ["overlay.c"]
+
+[capability."sys.inspect"]
+sources = ["inspect.c"]
+
+[capability."sys.capture"]
+sources = ["capture.c"]
