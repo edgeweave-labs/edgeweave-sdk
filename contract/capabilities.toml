@@ -172,6 +172,10 @@
 #     已知網路清單（SSID、密碼、最後成功時間）只有平台層一個主人；密碼只經 join 進去，永遠不從任何方法出來（不進 log、不進回覆）。沒有 Wi-Fi 的平台不宣告它（app 要它就是「這台裝置上沒有」）。
 #   - 通用的螢幕鍵盤是 weave.ui 的零件（ui:draw_keyboard），不是契約的一部分；weave.defer 是 runtime 的一個函式（先把已經排隊的輸入處理完再做事），也不是契約。
 #   - 全部是新的能力種類與型別（本機，不送給 Hub）：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
+# 借網路與 BLE 橋的裝置清單（2026-11-26，NET-2、NET-3；docs/reference/borrow-http-auth.md）：
+#   - 新增 hub.devices.ble（登記或清掉一台裝置的藍牙位址：經主機的 BLE 橋連上 Hub 的裝置，橋讀 Hub 的裝置清單決定要為誰連線）；hub.devices.list 的每台裝置多一個 ble 欄位（list<any>，沒有型別變動）。
+#   - 借網路走 BorrowLink 的 HTTP profile，不經契約：沒有新的能力種類或欄位；net.status 的 link 本來就有 borrow。
+#   全部是 Hub 這一端的新方法：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
 contract_version = 2
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -1501,6 +1505,11 @@ permission = "control"
   summary = "收回 pair 做的金鑰（裝置還沒連上過才行）。"
   args   = { node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
+
+  [capability."hub.devices".methods.ble]
+  summary = "登記（或清掉）一台裝置的藍牙位址：這台裝置經主機的 BLE 橋連上 Hub（藍牙位址 AA:BB:CC:DD:EE:FF，要先用 bluetoothctl 配對，docs/reference/ble-bridge.md）。address 留空＝清掉，橋不再為它連線。位址存在這台裝置的紀錄裡；list 回的每台裝置有 ble（位址或 null）。橋讀的就是這一份。"
+  args   = { node = "text", address = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
 # ---------------------------------------------------------------- 裝置上的 app：目錄與安裝（hub/appinstall.py）
 
