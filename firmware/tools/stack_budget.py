@@ -45,6 +45,10 @@ Configuration (TOML), owned by the product, because only the product knows which
     from = "some_dispatcher"
     to = ["handler_a", "handler_b"]
 
+`--check-sources DIR...` is the other half: it reads the source folders for the callbacks that are registered with the services above (`esp_event_handler_register`,
+`callback = fn` of an esp_timer, the NimBLE `sync_cb` / `reset_cb` / `access_cb` / the callback of `ble_gap_adv_start`) and fails when a function that is defined there
+is not in the configuration, so a new callback cannot slip in without being checked. (A registered function that is not defined in these folders belongs to a library.)
+
 A name matches a function by its demangled name without the parameter list; `ns::name` and `name` both match `ns::(anonymous namespace)::name(int)`. A name
 that matches several functions checks all of them. The exit code is 0 when everything fits, 1 when a callback does not, 2 when the input is not usable.
 """
@@ -291,6 +295,56 @@ def check(graph, config, sdkconfig=None, require_optional=False):
     return rows, notes
 
 
+REGISTRATIONS = (
+    re.compile(r"esp_event_handler(?:_instance)?_register(?:_with)?\s*\(\s*[^,;]+,\s*[^,;]+,\s*&?\s*(\w+)\s*,"),   # the default event loop
+    re.compile(r"\bcallback\s*=\s*&?\s*(\w+)\s*[,;}]"),                                                           # esp_timer_create_args_t
+    re.compile(r"\b(?:sync_cb|reset_cb|access_cb)\s*=\s*&?\s*(\w+)\s*[,;}]"),                                         # NimBLE host and GATT
+    re.compile(r"ble_gap_(?:adv_start|connect|disc|ext_adv_start)\s*\([^;]*?,\s*&?(\w+)\s*,\s*[\w:]+\s*\)\s*;"),    # NimBLE GAP events
+)
+
+
+def source_files(dirs):
+    for d in dirs:
+        for root, subdirs, files in os.walk(d):
+            subdirs[:] = [x for x in subdirs if x not in ("build", ".git", "managed_components")]
+            for f in sorted(files):
+                if f.endswith((".c", ".cpp", ".cc", ".h", ".hpp")):
+                    yield os.path.join(root, f)
+
+
+def registered_callbacks(dirs):
+    """{name: [files]} of the functions that are registered as callbacks in these source folders and defined in them (a library's function is not our frame)."""
+    texts = {}
+    for path in source_files(dirs):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            texts[path] = f.read()
+    found = {}
+    for path, text in texts.items():
+        for pat in REGISTRATIONS:
+            for m in pat.finditer(text):
+                found.setdefault(m.group(1), set()).add(path)
+    out = {}
+    for name, paths in found.items():
+        define = re.compile(r"(?m)^[^\n;]*\b%s\s*\([^;{}]*\)\s*(?:const\s*|noexcept\s*)*\{" % re.escape(name))
+        if any(define.search(t) for t in texts.values()):
+            out[name] = sorted(paths)
+    return out
+
+
+def listed_names(config):
+    """The plain names (no namespace, no parameter list) the configuration checks."""
+    names = set()
+    for t in (config.get("task") or {}).values():
+        for n in list(t.get("callbacks", [])) + list(t.get("optional", [])):
+            names.add(re.sub(r"\(.*\)\s*$", "", n).split("::")[-1].strip())
+    return names
+
+
+def unlisted_callbacks(config, dirs):
+    listed = listed_names(config)
+    return {n: p for n, p in sorted(registered_callbacks(dirs).items()) if n not in listed}
+
+
 def tool_beside(objdump, name):
     """binutils' `objcopy`/`nm` that sit next to the given objdump (the toolchain's own: same prefix)."""
     base = os.path.basename(objdump)
@@ -381,6 +435,7 @@ def analyse(lines, config, sdkconfig=None, sizes=None, require_optional=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Check that callbacks running on a small shared task's stack fit in it (see the module docstring).")
+    ap.add_argument("--check-sources", nargs="+", metavar="DIR", help="fail when a callback registered in these source folders is not in the configuration (no image needed)")
     ap.add_argument("--elf", help="the linked firmware image")
     ap.add_argument("--disasm", help="the text of `objdump -C -d --no-show-raw-insn` instead of --elf (tests)")
     ap.add_argument("--config", required=True, help="the product's stack budget file (TOML)")
@@ -393,6 +448,14 @@ def main(argv=None):
     sys.setrecursionlimit(20000)
     try:
         config = load_config(a.config)
+        if a.check_sources:
+            missing = unlisted_callbacks(config, a.check_sources)
+            for name, paths in missing.items():
+                print("stack_budget: the callback %s is registered in %s and is not in %s: say which task's stack it runs on" % (name, ", ".join(paths), a.config), file=sys.stderr)
+            if not (a.elf or a.disasm):
+                if not missing:
+                    print("stack_budget: every registered callback is in the configuration")
+                return 1 if missing else 0
         sizes = None
         if a.disasm:
             with open(a.disasm, encoding="utf-8", errors="replace") as f:
@@ -400,7 +463,7 @@ def main(argv=None):
         elif a.elf:
             lines, sizes = disassemble(find_objdump(a.objdump), a.elf)
         else:
-            raise Problem("pass --elf (or --disasm)")
+            raise Problem("pass --elf (or --disasm, or --check-sources)")
         rows, notes = analyse(lines, config, a.sdkconfig, sizes, a.require_optional)
     except Problem as e:
         print("stack_budget: %s" % e, file=sys.stderr)
@@ -411,7 +474,7 @@ def main(argv=None):
     else:
         print(render(rows, notes, a.verbose))
         print("stack_budget: %d callback(s) checked, %d over budget" % (len(rows), len(bad)))
-    return 1 if bad else 0
+    return 1 if (bad or (a.check_sources and missing)) else 0
 
 
 if __name__ == "__main__":

@@ -12,4 +12,4 @@
 
 建置、燒錄與驗收一律經 `bin/weave device`（見 `.agents/skills/weave-device/SKILL.md`）。
 
-建置時檢查 callback 的堆疊：`tools/stack_budget.py`（板子包或裝置產品在自己的 `idf/stack_budget.toml` 列出它登記的 callback 與各自跑在哪個 task）。ESP-IDF 的服務（預設事件迴圈 2304 bytes、esp_timer、NimBLE host）呼叫的 callback 跑在那個服務的小堆疊上，不在自己的 task 上；在框裡放大陣列的 callback 第一次被叫到就溢位，而主機模擬器不模擬 task 堆疊。檢查量的是連結好的映像（`objdump` 反組譯，`entry a1, N` 的框相加、沿最深的呼叫路徑、加上服務自己的框與一份餘裕），所以編譯器的 inline 已經算在內；超過就建置失敗並印出最深的那條路徑。限制與設定格式寫在檔案開頭。
+建置時檢查 callback 的堆疊：`tools/stack_budget.py`（板子包或裝置產品在自己的 `idf/stack_budget.toml` 列出它登記的 callback 與各自跑在哪個 task）。ESP-IDF 的服務（預設事件迴圈 2304 bytes、esp_timer、NimBLE host）呼叫的 callback 跑在那個服務的小堆疊上，不在自己的 task 上；在框裡放大陣列的 callback 第一次被叫到就溢位，而主機模擬器不模擬 task 堆疊。檢查量的是連結好的映像（`objdump` 反組譯，`entry a1, N` 的框相加、沿最深的呼叫路徑、加上服務自己的框與一份餘裕），所以編譯器的 inline 已經算在內；超過就建置失敗並印出最深的那條路徑。`--check-sources` 另外讀原始碼，登記了（`esp_event_handler_register`、esp_timer 的 `callback =`、NimBLE 的 `sync_cb`／`access_cb`／GAP callback）卻沒列進設定檔的 callback 一律擋下，新 callback 不會沒人量。限制與設定格式寫在檔案開頭。

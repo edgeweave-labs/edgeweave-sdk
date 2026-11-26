@@ -174,5 +174,57 @@ class StackBudget(unittest.TestCase):
         self.assertEqual(r.code, 2)
 
 
+SOURCES = {
+    "main/app.cpp": """
+void wifi_event(void *, esp_event_base_t base, int32_t id, void *data) {}
+void late_cb(void *arg) {
+}
+static int not_ours(int x);
+void setup() {
+  esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, nullptr);
+  esp_timer_create_args_t a = {.callback = late_cb, .arg = nullptr, .name = "late"};
+  ble_hs_cfg.store_status_cb = ble_store_util_status_rr;   // a library's function: not ours, not checked
+  ble_hs_cfg.sync_cb = on_sync_somewhere_else;               // registered but not defined in these folders
+}
+""",
+    "main/ble.cpp": """
+int gap_event(struct ble_gap_event *event, void *) { return 0; }
+void go() { ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, BLE_HS_FOREVER, &adv_params, gap_event, nullptr); }
+""",
+}
+
+
+class Sources(unittest.TestCase):
+    def run_check(self, listed, files=SOURCES):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, text in files.items():
+            path = os.path.join(tmp.name, "src", name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        cfg = os.path.join(tmp.name, "stack_budget.toml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write('[task.t]\nstack = 1000\ncallbacks = [%s]\n' % ", ".join('"%s"' % n for n in listed))
+        return subprocess.run([sys.executable, str(TOOL), "--config", cfg, "--check-sources", os.path.join(tmp.name, "src")], capture_output=True, text=True)
+
+    def test_a_registered_callback_that_is_not_listed_fails(self):
+        r = self.run_check(["wifi_event", "gap_event"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("late_cb", r.stderr)
+        self.assertNotIn("wifi_event", r.stderr)
+        self.assertNotIn("ble_store_util_status_rr", r.stderr)     # a library's function is not ours
+        self.assertNotIn("on_sync_somewhere_else", r.stderr)
+
+    def test_everything_listed_passes_and_the_names_may_carry_a_namespace_and_parameters(self):
+        r = self.run_check(["wifi_event", "late_cb(void*)", "ns::gap_event"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_gap_callback_of_an_advertising_start_is_found(self):
+        r = self.run_check(["wifi_event", "late_cb"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("gap_event", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
