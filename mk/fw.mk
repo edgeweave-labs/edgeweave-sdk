@@ -17,7 +17,8 @@ SDK_BL = $(SDK)/deps/borrowlink
 SDK_FW_CORE_SRC = $(wildcard $(SDK)/firmware/node_core/*.c)
 SDK_FW_MOLT_SRC = $(SDK)/deps/molt/src/logring.c
 SDK_SCENE_SRC = $(SDK)/scene/weave_scene.c $(SDK)/scene/font_data.c
-SDK_FW_BL_SRC = $(SDK_BL)/src/wire.c $(SDK_BL)/src/session.c $(SDK_BL)/src/binding.c $(SDK_BL)/profiles/message.c $(SDK_BL)/adapters/common/bl_driver.c
+SDK_FW_BL_SRC = $(SDK_BL)/src/wire.c $(SDK_BL)/src/session.c $(SDK_BL)/src/binding.c $(SDK_BL)/profiles/message.c $(SDK_BL)/adapters/common/bl_driver.c \
+  $(SDK_BL)/profiles/http.c $(SDK_BL)/adapters/common/bl_http_client.c   # the HTTP profile too: the system layer's borrowed net.http (firmware/ew_system/borrow_net.c) uses it
 SDK_FW_INC = -I$(SDK)/firmware/node_core -I$(SDK)/scene -I$(BUILD)/gen -I$(SDK_BL)/include -I$(SDK_BL)/adapters/common -I$(SDK)/deps/molt/include
 SDK_LUA_SRCS = $(wildcard $(SDK)/deps/lua/src/*.c)
 SDK_LUA_OBJS = $(patsubst $(SDK)/deps/lua/src/%.c,$(BUILD)/lua/%.o,$(SDK_LUA_SRCS))
