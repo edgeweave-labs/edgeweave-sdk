@@ -826,6 +826,8 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
             s->lat_pend_pop = t_pop;
             s->lat_pend_kind = interaction_kind(e, was_locked, s->standby);
             s->lat_pend_seq = before.seq;
+        } else if (e->type == EW_EV_TOUCH && e->kind == 1) {
+            s->lat_pend_kind = WEAVE_LATKIND_TAP;        /* a tap is down, up and tap: the group is a tap, whichever event came first */
         }
         return;
     }
