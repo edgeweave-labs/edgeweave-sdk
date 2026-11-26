@@ -192,7 +192,13 @@
 #   - sys.app gets a method `page` (the app says which page it is showing) and sys.app.get an optional `launch` (the arguments the system started the app with).
 #   - A board declares a local kind in its profile like any other capability; a kind it does not declare is not compiled into its system layer (docs/design/capability-gating.md).
 #   All new names and optional fields, nothing a device sends to the Hub: contract_version does not change.
-contract_version = 2
+# 背景同步失敗要說出原因、試用中的新映像太久沒確認就自己退回（2026-11-27，v0.2.33）：
+#   - woke（Wake）加選用的 fail_log（list<FailEntry>?）：自上一次成功回報以來最近幾次沒連上的原因（列舉 FailCode）與那一輪花了多久（毫秒），最舊的在前、最多 8 筆；只在 RAM，不寫 flash，成功送出 woke 之後清掉。
+#     failures 的意思不變：連續連線失敗幾輪（node_run_cycle 一輪＝一次完整的連線嘗試，持久）。新增列舉 FailCode 與型別 FailEntry。
+#     這是裝置送給 Hub 的選用欄位：依 docs/capability-contract.md 的演進規則，contract_version 2 → 3，舊 Hub（有這條規則的）因為看到節點宣告的版本較新而容忍它、略過這個欄位。
+#   - sys.app.get 加選用的 from（text?）：系統開這個 app 之前在前景的 app 的 id；系統自己開的（開機、通知）省略。「從哪裡進來就回哪裡」的 app 讀它。這是裝置本機的能力，不送給 Hub。
+#   - 試用中的新映像太久沒確認就退回（node_config.trial_min_failures／trial_min_s）是裝置自己的行為：沒有新的方法或欄位。
+contract_version = 3
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
@@ -244,6 +250,10 @@ ScreenWhy   = ["touch", "button", "idle", "off", "boot", "app"]
 # 階段（時間點都是裝置的毫秒）：draw＝輸入 → app 的畫面畫進 framebuffer；queue＝畫完 → 面板開始刷新；epd＝面板刷新開始 → 結束。
 # net.wifi.join 的結果：joined 已連上、wrong_password 密碼不對、not_found 附近沒有這個網路、timeout 逾時、busy 有別的加入或掃描在做、failed 其他原因
 WifiResult  = ["joined", "wrong_password", "not_found", "timeout", "busy", "failed"]
+# 一輪連線為什麼沒成功（Wake.fail_log 的 code）：wifi_no_ap＝附近找不到已知的網路；wifi_auth＝密碼不對或認證沒過；no_ip＝連上了基地台但沒拿到 IP（或等到逾時還在連）；hub_dns＝解不出 Hub 的位址；
+# hub_refused＝連得到網路、Hub 拒絕或不可達；hub_timeout＝Hub 沒回應；window_timeout＝同步窗口到了、電源政策把無線電關了；session＝到 Hub 的連線建不起來；hub_auth＝Hub 的認證沒過；
+# hub_nak＝Hub 沒接受節點的宣告；link_lost＝連上之後中途斷了；other＝不知道（平台沒說）。
+FailCode    = ["other", "wifi_no_ap", "wifi_auth", "no_ip", "hub_dns", "hub_refused", "hub_timeout", "window_timeout", "session", "hub_auth", "hub_nak", "link_lost"]
 LatKind     = ["tap", "key", "swipe", "unlock"]
 LatPhase    = ["draw", "queue", "epd"]
 # 互動造成的刷新為什麼是這一種（PowerRecord.lat_why）：partial＝局部；整頁的三種：debt＝小更新碰到的格子債太高（使用中多出來的一次閃）、piggyback＝清殘影搭大更新（使用者本來就在看內容換掉）、
@@ -677,6 +687,11 @@ offline  = "bool"         # 畫面上目前有沒有離線標記
 reset    = "ResetReason?" # 這次「開機」的原因；每一輪都帶（同一次開機裡的待命 check-in 都是同一個值）。省略＝這台韌體不回報（舊版）或不知道
 boot     = "int?"         # 第幾次開機：裝置上有保存 log 的記憶體斷電後歸 1，之後每開機一次加 1；兩輪之間跳號＝中間重開機過。省略＝不回報
 power    = "PowerRecord?" # 電源紀錄（累計值，同一次開機裡相鄰兩筆相減得到這段時間的用量）；省略＝這台韌體不回報
+fail_log = "list<FailEntry>?" # 自上一次成功回報以來，最近幾輪沒連上的原因，最舊的在前、最多 8 筆（只在 RAM：重開機就沒了；failures 是持久的連續失敗輪數，所以兩者的數目可以不同）；沒有失敗或這台韌體不回報就省略
+
+[types.FailEntry]
+code = "FailCode"          # 為什麼這一輪沒成功
+ms   = "int"               # 這一輪從開始到失敗花了幾毫秒（連不上時就是那次連線嘗試等了多久）
 
 # ---------------------------------------------------------------- host 提供：主機動作目錄
 
@@ -1355,9 +1370,9 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   type = "AppLife"
 
   [capability."sys.app".methods.get]
-  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）；lua_kb、lua_peak_kb、lua_limit_kb（這個 app 現在的 Lua 記憶體用量、這一次執行的最高用量與上限，KB）。launch: the arguments the system started this app with (a map; for example `mode = \"overlay\"` when the app runs as an overlay, see sys.overlay); left out when it was started without any."
+  summary = "這個 app 自己的資訊：id、顯示名稱、是不是內建的系統 app、app.toml 的 [ui] chrome 預設值、[refresh] 宣告的 min_seconds／max_seconds（沒宣告就省略；系統排程之後才用它，現在只記下）；version（app.toml 的 version，沒寫是空字串）、rev（安裝來源的版本識別，內建與手動複製的是空字串）、store（這個 app 裝在哪裡：builtin＝韌體映像、sd＝SD 卡、internal＝內建儲存）；lua_kb、lua_peak_kb、lua_limit_kb（這個 app 現在的 Lua 記憶體用量、這一次執行的最高用量與上限，KB）。launch: the arguments the system started this app with (a map; for example `mode = \"overlay\"` when the app runs as an overlay, see sys.overlay); left out when it was started without any. from: the id of the app that was in front when the system started this one (for an app that returns to where it came from; an app that starts itself again and an unlock keep the old value; left out when the system started it itself, for example at boot)."
   args   = {}
-  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?", lua_kb = "int?", lua_peak_kb = "int?", lua_limit_kb = "int?", launch = "any?" }
+  result = { id = "text", name = "text", system = "bool", chrome = "ChromeMode", refresh_min_seconds = "int?", refresh_max_seconds = "int?", version = "text?", rev = "text?", store = "text?", lua_kb = "int?", lua_peak_kb = "int?", lua_limit_kb = "int?", launch = "any?", from = "text?" }
 
   [capability."sys.app".methods.keep_awake]
   summary = "請系統先不要進待機：seconds 秒內（1–600，超過 600 當 600）螢幕與系統保持清醒；seconds＝0 取消。每次呼叫重新計時（不累加），app 離開前景就自動取消；USB 插著本來就不待機。回覆的 seconds 是實際答應的秒數。只拿來做「正在做事」的時候（例如倒數、同步中），不要永遠開著。"

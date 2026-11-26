@@ -940,7 +940,7 @@ static int publish_woke(node *n, int reason)
     ncbor_w_init(&w, n->out, sizeof(n->out));
     have_power = n->plat.power_record != NULL && n->plat.power_record(n->plat.ctx, &pw) == 0;
 
-    ncbor_w_map(&w, 4 + (reset != NULL ? 1 : 0) + (boot != 0u ? 1 : 0) + (have_power ? 1 : 0));
+    ncbor_w_map(&w, 4 + (reset != NULL ? 1 : 0) + (boot != 0u ? 1 : 0) + (have_power ? 1 : 0) + (n->fail_n > 0u ? 1 : 0));
     ncbor_w_text(&w, "reason");
     ncbor_w_text(&w, WAKE_NAMES[reason >= 0 && reason < 4 ? reason : 3]);
     ncbor_w_text(&w, "missed");
@@ -956,6 +956,19 @@ static int publish_woke(node *n, int reason)
     if (boot != 0u) {
         ncbor_w_text(&w, "boot");
         ncbor_w_uint(&w, boot);
+    }
+    if (n->fail_n > 0u) {                 /* why the rounds since the last report did not connect (RAM only; cleared once this report is out) */
+        static const char *const codes[] = WEAVE_FAILCODE_NAMES;
+
+        ncbor_w_text(&w, "fail_log");
+        ncbor_w_array(&w, n->fail_n);
+        for (i = 0; i < n->fail_n; ++i) {
+            ncbor_w_map(&w, 2);
+            ncbor_w_text(&w, "code");
+            ncbor_w_text(&w, codes[n->fail_log[i].code < WEAVE_FAILCODE__COUNT ? n->fail_log[i].code : WEAVE_FAILCODE_OTHER]);
+            ncbor_w_text(&w, "ms");
+            ncbor_w_uint(&w, n->fail_log[i].ms);
+        }
     }
     if (have_power) {
         ncbor_w_text(&w, "power");
@@ -997,6 +1010,7 @@ static int publish_woke(node *n, int reason)
     if (publish_data(n, "node.sleep", "woke", n->out, w.len) != 0) {
         return -1;
     }
+    n->fail_n = 0u;                       /* the Hub has them now */
     if (have_power && n->plat.power_record_sent != NULL) {
         n->plat.power_record_sent(n->plat.ctx);
     }
@@ -3082,6 +3096,64 @@ int node_persist_flush(node *n)
     return rc == 0 ? 0 : -1;
 }
 
+/* ---- Why a round did not connect (woke.fail_log), and the trial image that never confirms
+ *
+ * A round that fails is noted with its reason and how long it ran: RAM only (a flash write per failure would be a stall for everybody who reads flash, for a number the Hub needs once), the oldest is
+ * dropped when the table is full, and the table is cleared when a woke has carried it to the Hub. `failures` (persistent) counts rounds; this says what each of the last few was.
+ *
+ * The trial state has one owner here: node_core is the only place that marks an image valid (ota_mark_valid, after the Hub accepted the first announcement), so it is also the only place that can say
+ * "this image has not managed to, for long enough". The platform gives the numbers (node_config.trial_*) and the clock and the permission to restart; it does not decide.
+ */
+static uint32_t uptime_ms(node *n)
+{
+    return n->plat.uptime_ms != NULL ? n->plat.uptime_ms(n->plat.ctx) : now(n);
+}
+
+static void fail_note(node *n)
+{
+    int code = n->fail_code;
+
+    if (code < 0 || code >= (int)WEAVE_FAILCODE__COUNT) {
+        code = WEAVE_FAILCODE_OTHER;
+    }
+    n->fail_code = WEAVE_FAILCODE_OTHER;
+    if (n->fail_n == NODE_FAIL_LOG) {
+        memmove(&n->fail_log[0], &n->fail_log[1], (NODE_FAIL_LOG - 1u) * sizeof(n->fail_log[0]));
+        --n->fail_n;
+    }
+    n->fail_log[n->fail_n].code = (uint8_t)code;
+    n->fail_log[n->fail_n].ms = (uint32_t)(now(n) - n->t_start);
+    ++n->fail_n;
+    if (n->fw_pending) {
+        ++n->trial_failed;
+    }
+}
+
+/* A round failed while the image is still on trial: when enough rounds have failed and enough time has passed, restart (planned) so that the bootloader goes back to the old image. */
+static void trial_check(node *n)
+{
+    const uint32_t need_n = n->cfg.trial_min_failures;
+    uint64_t up_ms;
+
+    if (need_n == 0u || !n->fw_pending || n->plat.restart == NULL || n->trial_failed < need_n) {
+        return;
+    }
+    up_ms = (uint64_t)uptime_ms(n);
+    if (up_ms < (uint64_t)n->cfg.trial_min_s * 1000u) {
+        return;
+    }
+    if (n->plat.trial_busy != NULL && n->plat.trial_busy(n->plat.ctx) != 0) {
+        return;                              /* the owner is using the device: not under his finger; the next failed round asks again */
+    }
+    lock_(n);
+    logf_(n, "trial: %u rounds failed to connect in %lu s and this image was never marked valid, restarting so the bootloader goes back to the old one",
+          (unsigned)n->trial_failed, (unsigned long)(up_ms / 1000u));
+    state_save(n);
+    unlock_(n);
+    (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
+    n->plat.restart(n->plat.ctx);            /* planned: the trial boot log writes what is left (plat.restart is wrapped by it); does not return on a device */
+}
+
 static void link_down(node *n)
 {
     /* 連線沒了就沒有人會再送下一塊：半份 OTA 要在這裡放掉（abort＝關掉平台端開著的寫入）。
@@ -3103,6 +3175,7 @@ static void link_down(node *n)
 static void finish_failed_locked(node *n)
 {
     link_down(n);
+    fail_note(n);
     n->failures = n->failures < 65535u ? n->failures + 1u : 65535u;
     if (n->failures >= n->cfg.offline_after && !n->offline) {
         n->offline = 1;
@@ -3118,6 +3191,7 @@ static void finish_failed(node *n)
     lock_(n);
     finish_failed_locked(n);
     unlock_(n);
+    trial_check(n);                          /* outside the lock: a restart that returns (the Linux build, the tests) must not hold it */
 }
 
 static int session_start(node *n)
@@ -3256,6 +3330,9 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         int pending, rejected;
 
         fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+        n->trial_failed = 0u;                      /* a trial image counts its failed rounds from this boot */
+        n->fail_n = 0u;
+        n->fail_code = WEAVE_FAILCODE_OTHER;
         n->fw_pending = pending != 0;              /* until ota_mark_valid: the update is not confirmed (node_ota_view.pending_verify) */
         logf_(n, "firmware: fw_version=%s slot=%s image=%s pending_verify=%d previous_update_rejected=%d",
               cfg->fw_version != NULL ? cfg->fw_version : "unknown", slot, image, pending, rejected);
@@ -3296,16 +3373,19 @@ static int node_cycle_once(node *n)
     unlock_(n);
 
     if (n->plat.net_connect(n->plat.ctx) != 0) {
+        n->fail_code = n->plat.net_fail != NULL ? n->plat.net_fail(n->plat.ctx) : WEAVE_FAILCODE_OTHER;
         logf_(n, "cycle: cannot reach the hub (failure %u)", (unsigned)(n->failures + 1u));
         finish_failed(n);
         goto sleep_now;
     }
     if (session_start(n) != 0) {
+        n->fail_code = WEAVE_FAILCODE_SESSION;
         logf_(n, "cycle: BorrowLink session did not open");
         finish_failed(n);
         goto sleep_now;
     }
     if (n->cfg.key != NULL && do_auth(n) != 0) {
+        n->fail_code = WEAVE_FAILCODE_HUB_AUTH;
         finish_failed(n);
         goto sleep_now;
     }
@@ -3314,6 +3394,7 @@ static int node_cycle_once(node *n)
     mrc = mlen == 0u ? -1 : publish_begin(n, WEAVE_TOPIC_MANIFEST, n->out, mlen);
     unlock_(n);
     if (mrc != 0 || publish_finish(n, 5000) != 0) {
+        n->fail_code = WEAVE_FAILCODE_HUB_NAK;
         logf_(n, "cycle: manifest was not accepted");
         finish_failed(n);
         goto sleep_now;
@@ -3331,6 +3412,7 @@ static int node_cycle_once(node *n)
     }
     lock_(n);
     if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
+        n->fail_code = WEAVE_FAILCODE_LINK_LOST;
         unlock_(n);
         finish_failed(n);
         goto sleep_now;
@@ -3338,6 +3420,7 @@ static int node_cycle_once(node *n)
     n->failures = 0u;                        /* 連上了 */
     if (publish_sensors(n) != 0 ||
         (reason == NODE_WAKE_BUTTON && publish_wake_button(n))) {
+        n->fail_code = WEAVE_FAILCODE_LINK_LOST;
         unlock_(n);
         finish_failed(n);
         goto sleep_now;
@@ -3483,6 +3566,7 @@ static int node_cycle_once(node *n)
         n->result.sleep_seconds = n->last_interval;
         close_session(n);
     } else if (!n->answered) {                  /* 連線中途斷了、還沒有人答覆 */
+        n->fail_code = WEAVE_FAILCODE_LINK_LOST;
         finish_failed(n);
         goto sleep_now;
     } else {

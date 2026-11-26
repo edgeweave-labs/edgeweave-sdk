@@ -175,6 +175,14 @@ typedef struct {
     node_lat_record lat;              /* 互動延遲（契約 PowerRecord.lat）：不是累計值，是自上一次成功回報以來的量；全 0＝這段期間沒有互動，woke 不帶 lat */
 } node_power_record;
 
+/* ---- 一輪連線沒成功的原因（woke 的 fail_log，契約 FailCode／FailEntry）：RAM 裡最近幾筆，不寫 flash；成功送出 woke 之後清掉（Hub 已經收到）。
+ * code 是 WEAVE_FAILCODE_*，ms 是那一輪從開始到失敗花了幾毫秒。failures（持久）數的是失敗的輪數，這裡是「這一次開機、自上次回報以來」的原因，所以兩者的數目可以不同。 */
+#define NODE_FAIL_LOG 8u
+typedef struct {
+    uint8_t code;
+    uint32_t ms;
+} node_fail;
+
 /* ---- 平台函式表 */
 /* ---- 向別的節點與 Hub 借能力（裝置上的 app 用的）
  * node_core 是裝置上唯一和 Hub 說話的地方：app 要呼叫別的節點（或 Hub 自己）的能力、訂閱別的節點的數據點，系統層（firmware/ew_system/remote.c）把請求交給 node_core，
@@ -201,6 +209,14 @@ typedef struct {
     void *ctx;
     /* 網路：net_connect 做完「連上區網＋連上 Hub 的 TCP」；0 成功。 */
     int (*net_connect)(void *ctx);
+    /* net_fail（可為 NULL＝原因不明，記成 WEAVE_FAILCODE_OTHER）：net_connect 回非 0 之後問一次，回 WEAVE_FAILCODE_*（為什麼連不上：沒有網路、密碼不對、沒拿到 IP、Hub 拒絕或沒回應、同步窗口到了…）。
+     * 連線之後的失敗（session、認證、宣告、中途斷線）node_core 自己知道，不問平台。node_core 只記下來隨 woke 送出，不依它做任何決定。 */
+    int (*net_fail)(void *ctx);
+    /* uptime_ms（可為 NULL＝用 now_ms）：開機以來經過的毫秒，**包含睡著的時間**。試用中的新映像要等多久才退回（node_config.trial_min_s）用它量；
+     * 平台的 now_ms 在 light sleep 時前不前進就必須給這個（node_core 在睡眠期間醒不來，不能自己補）。 */
+    uint32_t (*uptime_ms)(void *ctx);
+    /* trial_busy（可為 NULL＝隨時可以）：試用中的新映像要退回時，先問平台現在可不可以重開機：0＝可以；非 0＝使用者正在用，這一輪先不動（下一次失敗再問）。 */
+    int (*trial_busy)(void *ctx);
     int (*net_send)(void *ctx, const uint8_t *bytes, size_t n);                       /* 0 成功 */
     int (*net_recv)(void *ctx, uint8_t *buf, size_t cap, int timeout_ms);             /* >0 位元組、0 對方關閉、<0 錯誤、NODE_RECV_TIMEOUT */
     void (*net_close)(void *ctx);
@@ -371,6 +387,12 @@ typedef struct {
     uint32_t present_settle_ms;       /* 會睡的螢幕在 hold 生效中（連線確定還會開著）收到 show：等這麼久沒有新的請求進來才上屏（預設 NODE_PRESENT_SETTLE_MS）。
                                        * 上屏會阻塞主迴圈（電子紙約 20 秒、這段時間不回 RPC），所以要讓緊接著 show 之後的 hold 等請求先處理完、
                                        * 連續的幾張 show 也合併成最後一張，不是每張都刷。0＝收到就刷 */
+    /* 試用中的新映像太久沒被標成有效就自己退回（誰擁有試用狀態、為什麼是這兩個條件：docs/design/firmware-layers.md「The trial state」）：新映像開機後處於 pending verify，連上 Hub 並宣告成功才標成有效；
+     * 沒當機、沒重開機的話會一直停在試用，永遠不會退回舊版。這個映像開機以來至少失敗了 trial_min_failures 輪連線，**而且**已過了 trial_min_s 秒（uptime_ms），就做一次計畫內的重開機
+     * （plat.restart，會經過試開機 log 的收尾），bootloader 就退回舊版。兩個條件都要：只數次數，使用者開著螢幕時每分鐘一輪，幾分鐘就退回；只數時間，沒有失敗的證據（沒有嘗試）也退回。
+     * trial_min_failures＝0 （預設）＝不退回，行為和以前一樣。平台沒有 ota_info／ota_mark_valid（沒有回滾機制）也不會生效。 */
+    uint32_t trial_min_failures;
+    uint32_t trial_min_s;
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -501,6 +523,10 @@ struct node {
     int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
     uint32_t ota_size, ota_received, ota_last, ota_progress, ota_t0;
     int ota_finished, ota_failed, ota_cancelled;     /* finish 驗過、等著重開機／最近一次推送沒成功（node_ota_view 的狀態；下一次 begin 或 node_ota_ack 清掉）／使用者在裝置上取消了（下一塊 chunk 回 ota_cancelled，下一次 begin 清掉） */
+    node_fail fail_log[NODE_FAIL_LOG];                /* 最近幾輪沒連上的原因（最舊的在前；滿了擠掉最舊的）：woke 的 fail_log；RAM，不持久 */
+    unsigned fail_n;
+    int fail_code;                                    /* 下一次 finish_failed 要記的原因（WEAVE_FAILCODE_*）；記完設回 OTHER */
+    uint32_t trial_failed;                            /* 這一次開機、映像還在試用的期間，失敗了幾輪連線（RAM；開機歸零） */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
     node_sha256 ota_sha;

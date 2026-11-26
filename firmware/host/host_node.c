@@ -73,6 +73,8 @@ typedef struct {
     int sleeping_cmd_quit;
     int usb;                    /* --usb：假裝 USB host 接著（有線待命測試） */
     int standby_announced;
+    int fail_code;              /* WEAVE_FAILCODE_*：最近一次 h_connect 為什麼沒連上（h_net_fail 回它；woke 的 fail_log 帶它） */
+    uint32_t trial_min_failures, trial_min_s;   /* --trial-min-failures N、--trial-min-s S：試用中的映像失敗幾輪、過幾秒就自己退回（node_config.trial_*；0＝不退回） */
     unsigned connects;          /* h_connect 被呼叫幾次＝跑過幾輪（有線待命的定時 check-in 測試數這個） */
     int ota_switched, ota_validated;
     int rescue_delay_ms;        /* --rescue-delay-ms N：sys.firmware.rescue 切 factory 前先等 N 毫秒（證明回覆比切換先送出） */
@@ -126,7 +128,9 @@ static int h_connect(void *ctx)
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     snprintf(service, sizeof(service), "%d", h->port);
+    h->fail_code = WEAVE_FAILCODE_OTHER;
     if (getaddrinfo(h->host, service, &hints, &res) != 0) {
+        h->fail_code = WEAVE_FAILCODE_HUB_DNS;
         return -1;
     }
     for (it = res; it != NULL; it = it->ai_next) {
@@ -140,6 +144,7 @@ static int h_connect(void *ctx)
             (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             break;
         }
+        h->fail_code = errno == ETIMEDOUT ? WEAVE_FAILCODE_HUB_TIMEOUT : WEAVE_FAILCODE_HUB_REFUSED;   /* the TCP connect says refused or unreachable, or nothing answered */
         close(fd);
         fd = -1;
     }
@@ -147,6 +152,8 @@ static int h_connect(void *ctx)
     h->fd = fd;
     return fd < 0 ? -1 : 0;
 }
+
+static int h_net_fail(void *ctx) { return ((host_ctx *)ctx)->fail_code; }
 
 static int h_send(void *ctx, const uint8_t *b, size_t n)
 {
@@ -1201,7 +1208,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--rescue-delay-ms MS] [--crash-file PATH] [--trial-file PATH] [--trial-pending 0|1] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
+            "          [--trial-min-failures N] [--trial-min-s S] [--rescue-delay-ms MS] [--crash-file PATH] [--trial-file PATH] [--trial-pending 0|1] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1287,6 +1294,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--crash-file") == 0) { G.crash_file = v; ++i; }
         else if (strcmp(a, "--trial-file") == 0) { G.trial_file = v; ++i; }
         else if (strcmp(a, "--trial-pending") == 0) { G.trial_pending = atoi(v); G.ota_switched = G.trial_pending != 0; ++i; }
+        else if (strcmp(a, "--trial-min-failures") == 0) { G.trial_min_failures = (uint32_t)atoi(v); ++i; }
+        else if (strcmp(a, "--trial-min-s") == 0) { G.trial_min_s = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
@@ -1326,6 +1335,8 @@ int main(int argc, char **argv)
     cfg.awake_forever = !G.deep;
     cfg.battery_mode = G.battery_mode;
     cfg.battery_idle_cap_s = G.idle_cap_s;
+    cfg.trial_min_failures = G.trial_min_failures;
+    cfg.trial_min_s = G.trial_min_s;
     cfg.touch_calibration = 1;       /* h_touch 給的是原始座標（見 h_touch）；板子沒有 input.touch 時三個方法根本不會被宣告 */
     if (key_len != 0u) {
         cfg.key = key;
@@ -1333,7 +1344,7 @@ int main(int argc, char **argv)
     }
     memset(&plat, 0, sizeof(plat));
     plat.ctx = &G;
-    plat.net_connect = h_connect; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
+    plat.net_connect = h_connect; plat.net_fail = h_net_fail; plat.net_send = h_send; plat.net_recv = h_recv; plat.net_close = h_close;
     plat.now_ms = h_now; plat.random = h_random; plat.display_present = h_present; plat.display_present_ex = h_present_ex;
     plat.store_get = h_get; plat.store_put = h_put; plat.read_sensor = h_sensor; plat.wake_reason = h_wake;
     plat.poll_button = h_button; plat.poll_key = h_key; plat.wake_key = h_wake_key; plat.led_set = h_led; plat.tone_play = h_tone;

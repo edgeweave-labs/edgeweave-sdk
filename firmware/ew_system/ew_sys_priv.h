@@ -448,6 +448,10 @@ struct ew_system {
     uint8_t wifi_level;                  /* Wi-Fi 訊號等級（EW_WIFI_LEVEL_*，帶遲滯：上一次的答案要留著）；Wi-Fi 沒有 IP 時清掉，下一次連線重新開始 */
 
     /* 生命週期與時間（prov_app.c） */
+    char fg_from[40];                    /* sys.app.get 的 from：開這個 app 之前在前景的 app（空＝系統自己開的，例如開機）；同一個 app 自己重開、待機解鎖回來都保留（fgapp.c launch_ex） */
+    char standby_from[40];               /* 進待機之前前景 app 的 fg_from：解鎖時把它還回去 */
+    char from_next[40];                  /* 下一次 launch_ex 要用的 fg_from（解鎖回來用；from_next_set＝有） */
+    int from_next_set;
     volatile uint32_t keep_until_ms;     /* sys.app.keep_awake 到期的 now_ms */
     volatile uint8_t keep_on;
 

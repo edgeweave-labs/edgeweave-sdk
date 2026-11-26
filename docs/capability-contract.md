@@ -173,7 +173,7 @@ in the same change, so that an older Hub that has this rule tolerates it. The fi
 that is hardest to update). Hubs that predate this rule still need updating first, as before. The unknown field is only ignored; the runtime meets an unknown *method* the same way
 (it answers "not supported", it never crashes).
 
-Versions so far: **0** (everything before 2026-11-25), **1** (`woke.power.lat_why`, the classes of the panel refreshes of each kind of interaction; the first optional field a device sends since the rule exists), **2** (`sys.firmware.begin`'s result gets the optional `defer`, why the device does not take the pushed update now; a device sends it to the Hub). A new `error` prefix (`ota_cancelled:`, the owner cancelled on the device) is no field and needs no bump: an older Hub treats it as any failed chunk.
+Versions so far: **0** (everything before 2026-11-25), **1** (`woke.power.lat_why`, the classes of the panel refreshes of each kind of interaction; the first optional field a device sends since the rule exists), **2** (`sys.firmware.begin`'s result gets the optional `defer`, why the device does not take the pushed update now; a device sends it to the Hub). **3** (`woke.fail_log`, the reasons of the last rounds that did not connect, with the enum `FailCode`). A new `error` prefix (`ota_cancelled:`, the owner cancelled on the device) is no field and needs no bump: an older Hub treats it as any failed chunk.
 
 Strictness is unchanged for known fields and for app and CI checks. It was only ever there to catch mistakes: authentication is the HMAC layer's job.
 

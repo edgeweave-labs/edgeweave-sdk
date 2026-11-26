@@ -49,6 +49,21 @@ The Linux platform layer `firmware/host` sits at the same level as the glue laye
 | **node_core** | The portable core: send and receive through BorrowLink's `bl_driver`, authentication, capability declaration, the RPC protocol surface (the encoding of `sys.firmware` and `sys.log`), `display.scene`, the sleep cycle. | Know Molt: no Molt header, no `ota::`, `molt_` or `remote_log::`. No ring buffers or file writing. No wire formats of its own. | In the platform repository; the contract is only in `contract/capabilities.toml`. |
 | **Hub / CLI** | The capability pool, RPC routing, permissions, version comparison and the *semantics* of pushing firmware (which board gets which image, chunk size, timeouts, resume, log cursors), and `weave`. | Put semantics into BorrowLink or Molt. | In the platform repository. |
 
+## The trial state
+
+A newly installed image runs *pending verify*: the bootloader goes back to the old image at the next restart until somebody marks the new one valid. The owners:
+
+| What | Owner | Why |
+|---|---|---|
+| Whether the image is valid, and the rollback itself | Molt and the bootloader | `ota_mark_valid`, the restart that rolls back |
+| When to mark it valid | node_core | The one condition is "the Hub accepted this image's announcement" (the first successful round), and node_core is the only place that talks to the Hub |
+| When to give up and go back | node_core, with the numbers from the board (`node_config.trial_min_failures`, `trial_min_s`) | An image that neither crashes nor restarts would stay on trial for ever; the evidence ("this image could not connect") is node_core's rounds, so the decision is too |
+| The log of the trial boot | The board layer (`ew_trial_log.hpp`, `ew_triallog.c`) | Evidence belongs to the device until the Hub has stored it; the planned restart goes through the same `plat.restart` wrapper, so the reason is in the log it leaves |
+
+The rule is two conditions at once: **at least N rounds failed since this boot and at least T seconds of uptime (including sleep)**. Counting failures alone would send a device in use, which retries every minute, back after a few minutes of a router restart; counting time alone would
+send it back although nothing was ever tried. The restart is planned (it flushes the picture and the trial log first), waits while the owner is using the device (`plat.trial_busy`), and asks again at the next failed round. A board that does not count its sleep in `now_ms` gives
+`plat.uptime_ms`; node_core cannot measure a sleep it does not wake in. The default is 0 = never: a board opts in by giving numbers and writes the reason for them next to the numbers.
+
 ## Borrowing capabilities from the Hub
 
 An app on the device may use capabilities of other nodes and of the Hub ([apps that use the Hub](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-remote.md)). The layers split it like this:

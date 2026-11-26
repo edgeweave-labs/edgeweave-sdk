@@ -263,6 +263,7 @@ void ew_fg_standby(ew_system *s, int on)
             ew_net_mark_synced(s);                 /* the device was online until now: the lock screen shows this moment as its last sync (before the lock screen is drawn) */
         }
         s->standby_prev_kind = s->fg_kind;
+        snprintf(s->standby_from, sizeof(s->standby_from), "%s", s->fg_from);
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
         launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
@@ -274,7 +275,10 @@ void ew_fg_standby(ew_system *s, int on)
         ew_fg_open_remote(s);
     } else {
         s->fg_reason = "unlock";
+        snprintf(s->from_next, sizeof(s->from_next), "%s", s->standby_from);
+        s->from_next_set = 1;
         ew_fg_launch(s, s->standby_prev[0] != '\0' ? s->standby_prev : home_id(s), NULL);
+        s->from_next_set = 0;
     }
     s->ambient_once = 0;                           /* what the app draws after this is the user's own doing */
 }
@@ -292,7 +296,7 @@ void ew_fg_standby_refresh(ew_system *s)
 static void launch_ex(ew_system *s, const char *id, const char *notice, int pass)
 {
     const ew_app_def *def;
-    char why[160], nbuf[sizeof(s->notice)];
+    char why[160], nbuf[sizeof(s->notice)], prev[sizeof(s->fg_from)];
 
     ew_overlay_close(s, "switch");           /* another app is going to the front: an overlay over the old one goes first */
     if (strcmp(id, "~remote") == 0) {
@@ -304,6 +308,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         lock_set(s, 0);
     }
     def = ew_app_find(s, id);
+    snprintf(prev, sizeof(prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_kind == EW_FG_APP && s->fg_def != NULL ? s->fg_def->id : ""));   /* who was in front: sys.app.get from */
     ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
     ew_fg_stop(s);
     if (def == NULL) {
@@ -316,6 +321,12 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         return;
     }
     ++s->launches;
+    if (s->from_next_set) {                 /* the unlock gives the app back the place it came from */
+        snprintf(s->fg_from, sizeof(s->fg_from), "%s", s->from_next);
+        s->from_next_set = 0;
+    } else if (strcmp(prev, id) != 0) {     /* an app that starts itself again (the update page does, to show its result) came from where it came from */
+        snprintf(s->fg_from, sizeof(s->fg_from), "%s", prev);
+    }
     snprintf(nbuf, sizeof(nbuf), "%s", notice != NULL ? notice : "");
     snprintf(s->notice, sizeof(s->notice), "%s", nbuf);
     notice = nbuf[0] != '\0' ? nbuf : NULL;

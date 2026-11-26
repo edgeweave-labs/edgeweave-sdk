@@ -19,7 +19,7 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
     if (strcmp(method, "get") == 0) {
         const ew_app_def *d = s->fg_def;
         rt_stats st;
-        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u) + (d != NULL && s->rt != NULL ? 3u : 0u) + (s->launch_len > 0 ? 1u : 0u);
+        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u) + (d != NULL && s->rt != NULL ? 3u : 0u) + (s->launch_len > 0 ? 1u : 0u) + (s->fg_from[0] != '\0' ? 1u : 0u);
 
         memset(&st, 0, sizeof(st));
         if (s->rt != NULL) {
@@ -61,6 +61,10 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         if (s->launch_len > 0) {                             /* the arguments the system started this run with (a map, for example mode) */
             ncbor_w_text(&w, "launch");
             ncbor_w_raw(&w, s->launch, s->launch_len);
+        }
+        if (s->fg_from[0] != '\0') {                         /* the app that was in front when this one was started (see fgapp.c launch_ex) */
+            ncbor_w_text(&w, "from");
+            ncbor_w_text(&w, s->fg_from);
         }
         ncbor_w_text(&w, "ok");
         ncbor_w_bool(&w, 1);

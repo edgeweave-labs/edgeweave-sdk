@@ -13,6 +13,14 @@
  *   manifest                   the methods the manifest declares for sys.firmware
  *   flash                      what the flash was asked to do so far (programs, erases, bytes) and a checksum of its content
  *   fail read|write|none       make the flash fail
+ * The trial deadline and the reasons a round did not connect (tests/test_node_trial_deadline.py): the node's own settings and clocks are scripted here, the store is the real one.
+ *   trialcfg <min_failures> <min_s> <busy 0|1>   the settings of the next "boot" (node_config.trial_min_failures, trial_min_s; the platform's trial_busy answer); the node's log goes into the remote log from now on
+ *   busy <0|1>                 what trial_busy answers from now on (the owner is using the device)
+ *   pending <0|1>              the next boot starts as a trial image (ota_info says pending) and the store begins a log
+ *   now <ms>, uptime <ms|off>  the platform's now_ms; the uptime hook (off: the hook is not given and the node uses now_ms)
+ *   reason <code>              what net_fail answers (a contract FailCode name)
+ *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were and the counters
+ *   woke                       publish_woke: the payload that went to the local subscribers, as hex
  *   quit
  */
 #include <stdio.h>
@@ -45,11 +53,20 @@ static uint32_t lognext = 1u;
 static void jbegin(const char *ev) { printf("{\"event\":\"%s\"", ev); }
 static void jend(void) { printf("}\n"); fflush(stdout); }
 
+static uint32_t now_t = 1u, up_t;
+static int up_on, conn_reason, cfg_busy, cfg_pending, capture_log;
+static uint32_t cfg_min_failures, cfg_min_s;
+static unsigned restarts;
+static char woke_hex[2048];
+
 static int p_connect(void *c) { (void)c; return -1; }
+static int p_net_fail(void *c) { (void)c; return conn_reason; }
+static uint32_t p_uptime(void *c) { (void)c; return up_t; }
+static int p_trial_busy(void *c) { (void)c; return cfg_busy; }
 static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
 static int p_recv(void *c, uint8_t *b, size_t cap, int t) { (void)c; (void)b; (void)cap; (void)t; return -1; }
 static void p_close(void *c) { (void)c; }
-static uint32_t p_now(void *c) { (void)c; return 1u; }
+static uint32_t p_now(void *c) { (void)c; return now_t; }
 static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); return 0; }
 static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
 static int p_sensor(void *c, int which, double *v) { (void)c; (void)which; (void)v; return -1; }
@@ -125,6 +142,32 @@ static int p_log_tail(void *c, int has_after, uint32_t after, uint32_t epoch, ui
 static int h_trial_read(void *c, uint32_t offset, char *text, size_t cap, node_trial *o) { (void)c; return ew_tl_node_read(&TL, offset, text, cap, o); }
 static int h_trial_ack(void *c, uint32_t id) { (void)c; return ew_tl_node_ack(&TL, id); }
 
+static void p_log(void *c, const char *line)
+{
+    (void)c;
+    if (capture_log && nlog < 512u) { snprintf(LOG[nlog].text, sizeof(LOG[nlog].text), "%s", line); LOG[nlog++].seq = lognext++; }
+}
+
+/* what the board layer wraps around plat.restart (ew_trial_log.hpp): the log that is still in RAM is written first, whatever the budget says */
+static void p_restart(void *c) { (void)c; ++restarts; (void)ew_tl_pump(&TL, now_t, ew_tl_node_source_read, &SRC, 1); }
+static void p_ota_info(void *c, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected)
+{
+    (void)c;
+    snprintf(slot, slot_cap, "ota_1");
+    snprintf(image, image_cap, "trial-test");
+    *pending = cfg_pending;
+    *rejected = 0;
+}
+static void p_mark_valid(void *c) { (void)c; }
+static void p_on_publish(void *c, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
+{
+    size_t i;
+
+    (void)c; (void)cap_id;
+    if (strcmp(data_name, "woke") != 0 || len * 2u + 1u > sizeof(woke_hex)) { return; }
+    for (i = 0; i < len; ++i) { snprintf(woke_hex + i * 2u, 3u, "%02x", cbor[i]); }
+}
+
 /* crash hooks of the version before this one: they must keep working next to the new methods */
 static int p_crash_last(void *c, node_crash *o) { (void)c; (void)o; return 0; }
 static int p_crash_ack(void *c, uint32_t id) { (void)c; (void)id; return 0; }
@@ -142,12 +185,24 @@ static void boot(int mode, const char *reset)
     cfg.token = "";
     cfg.awake_forever = 1;
     cfg.fw_version = "trial-test";
+    cfg.trial_min_failures = cfg_min_failures;
+    cfg.trial_min_s = cfg_min_s;
     memset(&plat, 0, sizeof(plat));
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake;
     plat.deep_sleep = p_sleep;
     plat.log_tail = p_log_tail;
+    if (capture_log) {
+        plat.log = p_log;
+        plat.net_fail = p_net_fail;
+        plat.trial_busy = p_trial_busy;
+        plat.restart = p_restart;
+        plat.ota_info = p_ota_info;
+        plat.ota_mark_valid = p_mark_valid;
+        plat.on_publish = p_on_publish;
+        if (up_on) { plat.uptime_ms = p_uptime; }
+    }
     if (mode == 1 || mode == 3) { plat.crash_last = p_crash_last; plat.crash_ack = p_crash_ack; }
     if (mode == 1) { plat.trial_read = h_trial_read; plat.trial_ack = h_trial_ack; }
     free(FB);
@@ -161,8 +216,15 @@ static void boot(int mode, const char *reset)
     if (ew_tl_init(&TL, &fl) != 0) { exit(4); }
     SRC.log_tail = p_log_tail;
     SRC.ctx = NULL;
+    restarts = 0u;
+    woke_hex[0] = '\0';
     nlog = 0u;                                                 /* a boot starts a new remote log (the real one keeps the old lines; the marker line tells them apart, tests/test_ew_triallog.py) */
     if (mode == 1) { (void)ew_tl_end_previous(&TL, reset); }
+    if (mode == 1 && cfg_pending) {
+        nlog = 0u;
+        snprintf(LOG[nlog].text, sizeof(LOG[nlog].text), "=== boot #7 reset=software kept=0 ==="); LOG[nlog++].seq = lognext++;
+        (void)ew_tl_begin(&TL, "v0.2.33", "1a2b3c4d", now_t);
+    }
 }
 
 static void print_hex(const uint8_t *p, size_t n)
@@ -193,7 +255,7 @@ int main(void)
     boot(1, "power_on");
     while (getline(&line, &cap, stdin) > 0) {
         unsigned n;
-        unsigned long v;
+        unsigned long v, w2;
         char a[64], b[64];
         int force;
 
@@ -254,6 +316,38 @@ int main(void)
             jbegin("flash");
             printf(",\"programs\":%u,\"erases\":%u,\"bytes\":%lu,\"sum\":%lu", programs, erases, program_bytes, sum);
             jend();
+        } else if (sscanf(line, "trialcfg %lu %lu %d", &v, &w2, &force) == 3) {
+            cfg_min_failures = (uint32_t)v; cfg_min_s = (uint32_t)w2; cfg_busy = force; capture_log = 1;
+            jbegin("trialcfg"); jend();
+        } else if (sscanf(line, "busy %d", &force) == 1) {
+            cfg_busy = force;
+            jbegin("busy"); jend();
+        } else if (sscanf(line, "pending %d", &force) == 1) {
+            cfg_pending = force;
+            jbegin("pending"); jend();
+        } else if (sscanf(line, "now %lu", &v) == 1) {
+            now_t = (uint32_t)v;
+            jbegin("now"); jend();
+        } else if (strcmp(line, "uptime off") == 0) {
+            up_on = 0;
+            jbegin("uptime"); jend();
+        } else if (sscanf(line, "uptime %lu", &v) == 1) {
+            up_t = (uint32_t)v; up_on = 1;
+            jbegin("uptime"); jend();
+        } else if (sscanf(line, "reason %63s", a) == 1) {
+            static const char *const names[] = WEAVE_FAILCODE_NAMES;
+            unsigned k;
+            conn_reason = 0;
+            for (k = 0; k < WEAVE_FAILCODE__COUNT; ++k) { if (strcmp(names[k], a) == 0) { conn_reason = (int)k; } }
+            jbegin("reason"); printf(",\"code\":%d", conn_reason); jend();
+        } else if (strcmp(line, "cycle") == 0) {
+            int rc = node_run_cycle(&N);
+            jbegin("cycle"); printf(",\"rc\":%d,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", rc, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
+        } else if (strcmp(line, "woke") == 0) {
+            int rc;
+            woke_hex[0] = '\0';
+            rc = publish_woke(&N, NODE_WAKE_TIMER);
+            jbegin("woke"); printf(",\"rc\":%d,\"hex\":\"%s\",\"fail_n\":%u", rc, woke_hex, N.fail_n); jend();
         } else if (sscanf(line, "fail %63s", a) == 1) {
             fail_mode = strcmp(a, "read") == 0 ? 1 : strcmp(a, "write") == 0 ? 2 : 0;
             jbegin("fail"); jend();
