@@ -65,8 +65,10 @@ class ContractShape(unittest.TestCase):
         self.assertIn("launch", caps["sys.app"]["methods"]["get"]["result"])
         self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]) , {"ok", "error", "w", "h", "bits"})
 
-    def test_the_contract_version_did_not_change(self):
-        self.assertEqual(self.c["version"], 2)                       # all new names and optional fields; nothing a device sends to the Hub
+    def test_the_assistant_names_do_not_move_the_contract_version(self):
+        # all new names and optional fields of the assistant; nothing a device sends to the Hub. The one rise since is the optional woke.fail_log (version 3), which a device does send.
+        self.assertEqual(self.c["version"], 3)
+        self.assertIn("fail_log", self.c["types"]["Wake"])
 
 
 class Generator(unittest.TestCase):
