@@ -1514,6 +1514,7 @@ void node_ota_view_get(node *n, node_ota_view *out)
 {
     lock_(n);
     memset(out, 0, sizeof(*out));
+    out->pending_verify = n->fw_pending;
     out->received = n->ota_received;
     out->size = n->ota_size;
     snprintf(out->to, sizeof(out->to), "%s", n->ota_to);
@@ -3134,6 +3135,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         int pending, rejected;
 
         fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+        n->fw_pending = pending != 0;              /* until ota_mark_valid: the update is not confirmed (node_ota_view.pending_verify) */
         logf_(n, "firmware: fw_version=%s slot=%s image=%s pending_verify=%d previous_update_rejected=%d",
               cfg->fw_version != NULL ? cfg->fw_version : "unknown", slot, image, pending, rejected);
     }
@@ -3202,6 +3204,9 @@ static int node_cycle_once(node *n)
     }
     if (n->plat.ota_mark_valid != NULL) {
         n->plat.ota_mark_valid(n->plat.ctx);   /* 新版第一次連上並宣告成功：取消 bootloader 回滾 */
+        lock_(n);
+        n->fw_pending = 0;                     /* 現在才說得出「更新成功」（node_ota_view.pending_verify） */
+        unlock_(n);
     }
     lock_(n);
     if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */

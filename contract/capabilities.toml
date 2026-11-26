@@ -179,7 +179,7 @@
 # 借網路與 BLE 橋的裝置清單（2026-11-26，NET-2、NET-3；docs/reference/borrow-http-auth.md）：
 #   - 新增 hub.devices.ble（登記或清掉一台裝置的藍牙位址：經主機的 BLE 橋連上 Hub 的裝置，橋讀 Hub 的裝置清單決定要為誰連線）；hub.devices.list 的每台裝置多一個 ble 欄位（list<any>，沒有型別變動）。
 #   - 借網路走 BorrowLink 的 HTTP profile，不經契約：沒有新的能力種類或欄位；net.status 的 link 本來就有 borrow。
-#   - net.status.get 多選用的 borrow（列舉 BorrowState：unpaired、ready、using；只有能借主機網路的裝置才回，設定 › 網路的「借網路」那一列讀它）：net.status 是裝置本機能力、不送給 Hub，所以 contract_version 不變。
+#   - net.status.get 多選用的 borrow（列舉 BorrowState：unpaired、ready、using、unavailable；只有能借主機網路的裝置才回，設定 › 網路的「借網路」那一列讀它）：net.status 是裝置本機能力、不送給 Hub，所以 contract_version 不變。
 #   全部是 Hub 這一端的新方法與本機的選用欄位：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
 contract_version = 2
 
@@ -209,8 +209,8 @@ ElementKind = ["text", "rect", "polyline", "mask", "image"]
 ChromeMode  = ["full", "bare", "fullscreen"]
 # 現在用哪條網路出去（net.status）：優先順序 wifi → cellular（4G）→ borrow（借別的節點的網路）；none＝出不去。
 NetLink     = ["none", "wifi", "cellular", "borrow"]
-# 借主機的網路的狀態（net.status.get 的 borrow；沒有借網路能力的裝置不回這個欄位）：unpaired＝還沒和主機配對；ready＝配過對、可以借；using＝現在正在借（link 是 borrow）。
-BorrowState = ["unpaired", "ready", "using"]
+# 借主機的網路的狀態（net.status.get 的 borrow；沒有借網路能力的裝置不回這個欄位）：unpaired＝還沒和主機配對；ready＝配過對、可以借；using＝現在正在借（link 是 borrow）；unavailable＝這台借不了（BLE 起不來：記憶體不夠或藍牙堆疊失敗；平台告訴系統層）。
+BorrowState = ["unpaired", "ready", "using", "unavailable"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
 Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁刷新需數秒
 # show 的 refresh 參數：auto（預設）＝節點自己決定（畫面完全沒變就不刷、改變的範圍小就只刷那一塊、殘影債高了就搭大更新或在債最高的格子上整頁）；
@@ -516,7 +516,7 @@ summary = """網路現在的狀態（唯讀）：從哪條網路出去、上不�
 permission = "read"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."net.status".methods.get]
-  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）；borrow（只有能借主機網路的裝置才有）是借網路的狀態：unpaired、ready、using。"
+  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）；borrow（只有能借主機網路的裝置才有）是借網路的狀態：unpaired、ready、using、unavailable。"
   args   = {}
   result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int", borrow = "BorrowState?" }
 
@@ -1216,7 +1216,7 @@ permission = "control"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）
   [capability."sys.update".methods.state]
   summary = """state：idle（沒有更新）、downloading（下載，received／size 位元組）、checking（收完、檢查）、rebooting（檢查過、重新開機）、
-failed（沒更新成功：下載中斷、驗證失敗，或新版開不起來回滾；看過 ack 之後變回 idle；使用者自己取消不算）、done（重開機之後第一次：已更新，看過 ack 之後變回 idle）。
+failed（沒更新成功：下載中斷、驗證失敗，或新版開不起來回滾；看過 ack 之後變回 idle；使用者自己取消不算）、confirming（重開機之後，新映像在跑、但還沒被標成有效：要等第一次連上 Hub 並宣告成功；這時重開機會退回舊版，不能說更新成功；ack 不清它）、done（新映像被標成有效之後：已更新，看過 ack 之後變回 idle）。
 from 是現在跑的版本；to 是更新的目標版本（idle 時沒有）；eta_s 是約剩幾秒（收到一段時間之後才有）；can_cancel 只有下載中是真的（檢查之後不能取消）；
 can_start 是現在的電量夠不夠開始更新（和 OTA 閘門同一條規則 ew_power_ota_allowed）；mode 是系統設定「更新方式」（自動、先問我）；installed_at 是這個版本裝好的時間（Unix 秒，不知道就沒有）。"""
   args   = {}

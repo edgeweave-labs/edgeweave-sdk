@@ -372,7 +372,7 @@ struct ew_system {
     int bat_charging;                    /* 同一份快取：ew_status.charging（1＝有外部供電、0＝沒有、-1＝不知道） */
     uint32_t bat_at;
     int bat_valid;
-    uint8_t cell_up, borrow_up, borrow_paired;          /* 最近一次讀 plat.status 時 4G、借網路的狀態（和電量同一份快取） */
+    uint8_t cell_up, borrow_up, borrow_paired, borrow_fault;          /* 最近一次讀 plat.status 時 4G、借網路的狀態（和電量同一份快取） */
     uint8_t wifi_asleep;                 /* 同一份快取：ew_status.wifi_asleep（電源政策刻意關著 Wi-Fi）；擁有者與讀法在 prov_net.c（ew_net_note_status、ew_net_wifi_icon） */
     uint8_t wifi_level;                  /* Wi-Fi 訊號等級（EW_WIFI_LEVEL_*，帶遲滯：上一次的答案要留著）；Wi-Fi 沒有 IP 時清掉，下一次連線重新開始 */
 

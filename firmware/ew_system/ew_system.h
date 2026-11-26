@@ -92,6 +92,7 @@ typedef struct {
     int wifi_rssi;                /* Wi-Fi 訊號強度（dBm，負數；ESP-IDF：esp_wifi_sta_get_ap_info 的 rssi）；0＝這台量不到或還沒連上。狀態列分好／普通／弱用它，門檻在 shell（ew_shell.h 的 wifi） */
     int wifi_asleep;              /* 1＝電源政策刻意把 Wi-Fi 關著（下次同步窗口會自己連上；電源迴圈是這件事的唯一主人，這裡只讀它）；0＝開著，或這台沒有這個概念。開著但連不上不算休眠 */
     int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
+    int borrow_fault;             /* 借網路的 BLE 起不來（記憶體不夠、藍牙堆疊失敗）＝1：設定 › 網路的借網路那一列說「不能用」，而不是裝作可以借。擁有者是平台（它知道 BLE 有沒有起來過），系統層只讀；好了（之後起得來）就清回 0 */
     int borrow_paired;            /* 這台和主機配過對了（BLE 的 bond 還在）＝1；沒有或讀不到＝0（設定 › 網路的借網路那一列；沒有借網路的平台不看它）。擁有者是平台（bond 在它的 NVS），系統層只讀 */
     int borrowed;                 /* 借主機的網路：連到主機的那條線現在起來了（NET-3；平台自己知道，沒有借網路的平台一律 0） */
     int battery;                  /* 百分比；讀不到＝-1 */

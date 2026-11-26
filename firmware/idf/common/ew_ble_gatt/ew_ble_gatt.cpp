@@ -12,10 +12,15 @@
 // and their pump); shared state goes through a mutex. RELIABLE only (Control + Reliable Data); the Realtime characteristic is not opened.
 #include "ew_ble_gatt.h"
 
+#include <cstdio>
 #include <cstring>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "ew_ble_budget.h"
+#include "nvs.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -68,6 +73,7 @@ struct Frame {
   uint8_t bytes[512 + 16];
 };
 
+ew_ble_mem g_mem = {};          // the numbers of the last start (ew_ble_mem_report)
 ew_ble_cfg g_cfg = {};          // what the board asked for (a copy; the name string is the board's and must stay valid)
 bool g_up = false;              // NimBLE is running
 uint16_t g_conn = kNoConn;
@@ -332,6 +338,74 @@ void host_task(void *) {
   vTaskDelete(nullptr);
 }
 
+// The host's pools, from the build's own NimBLE options: the plan (ew_ble_budget.h) moves with them.
+ew_ble_pools pools_of_build() {
+  ew_ble_pools p = {};
+  p.msys1_count = CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT;
+  p.msys1_size = CONFIG_BT_NIMBLE_MSYS_1_BLOCK_SIZE;
+  p.msys2_count = CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT;
+  p.msys2_size = CONFIG_BT_NIMBLE_MSYS_2_BLOCK_SIZE;
+  p.acl_count = CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT;
+  p.acl_size = CONFIG_BT_NIMBLE_TRANSPORT_ACL_SIZE;
+  p.evt_count = CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT;
+  p.evt_size = CONFIG_BT_NIMBLE_TRANSPORT_EVT_SIZE;
+  p.evt_discard_count = CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT;
+  return p;
+}
+
+#ifdef CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL
+constexpr int kHostExternal = 1;
+#else
+constexpr int kHostExternal = 0;
+#endif
+
+size_t free_internal() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+size_t free_external() { return heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+
+bool fail(int error, const char *why) {
+  g_mem.error = error;
+  ESP_LOGE(kTag, "ble not started: %s", why);
+  return false;
+}
+
+// The two frame queues, made once and kept over ew_ble_deinit. From PSRAM when the board asks and there is some, else from the internal heap.
+QueueHandle_t make_queue(int depth, size_t item, bool external) {
+  if (external && free_external() > 0) {
+    QueueHandle_t q = xQueueCreateWithCaps(depth, item, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (q != nullptr) {
+      return q;
+    }
+  }
+  return xQueueCreate(depth, item);
+}
+
+// The bonds in the NVS (NimBLE's store: namespace nimble_bond, one blob per bond, our_sec_1 ... our_sec_N). A namespace that is not there is no bond; anything else that cannot be read is unknown.
+int bonds_in_nvs() {
+  nvs_handle_t h;
+  esp_err_t e = nvs_open("nimble_bond", NVS_READONLY, &h);
+  if (e == ESP_ERR_NVS_NOT_FOUND) {
+    return 0;
+  }
+  if (e != ESP_OK) {
+    return -1;
+  }
+  int n = 0;
+  for (int i = 1; i <= CONFIG_BT_NIMBLE_MAX_BONDS; ++i) {
+    char key[16];
+    snprintf(key, sizeof(key), "our_sec_%d", i);
+    size_t len = 0;
+    e = nvs_get_blob(h, key, nullptr, &len);
+    if (e == ESP_OK) {
+      ++n;
+    } else if (e != ESP_ERR_NVS_NOT_FOUND) {
+      n = -1;
+      break;
+    }
+  }
+  nvs_close(h);
+  return n;
+}
+
 }  // namespace
 
 extern "C" {
@@ -340,21 +414,46 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
   if (g_up) {
     return true;
   }
+  g_mem = {};
   if (cfg == nullptr || cfg->device_name == nullptr) {
-    return false;
+    return fail(EW_BLE_ERR_ARGS, "no name");
   }
   if (cfg->role != EW_BLE_ROLE_PERIPHERAL) {
     ESP_LOGE(kTag, "role %d is not supported (peripheral only)", cfg->role);
+    g_mem.error = EW_BLE_ERR_ARGS;
     return false;
   }
   g_cfg = *cfg;
+  // Before anything is started: does the heap have what the stack needs? NimBLE's host aborts the whole device on an allocation that fails (assert in bt_osi_mem_malloc), and an assert cannot be caught,
+  // so the answer has to come first. The need is the build's own pools (ew_ble_budget.h) and where the allocation mode puts them.
+  const ew_ble_pools pools = pools_of_build();
+  const ew_ble_need need = ew_ble_need_calc(&pools, kHostExternal, g_cfg.keep_internal);
+  g_mem.need_internal = need.need_internal;
+  g_mem.need_external = need.need_external;
+  g_mem.host_pool_bytes = need.host;
+  g_mem.host_external = kHostExternal;
+  g_mem.free_internal_before = free_internal();
+  g_mem.free_external_before = free_external();
+  if (g_rx == nullptr) {                       // the queues take their memory first (they stay over ew_ble_deinit), so they count against the same heap
+    const size_t q_bytes = sizeof(Frame) * static_cast<size_t>(kRxQueueDepth + kTxQueueDepth);
+    if (g_cfg.queues_external ? g_mem.free_external_before < q_bytes + need.need_external : g_mem.free_internal_before < q_bytes + need.need_internal) {
+      ESP_LOGE(kTag, "need %u internal + %u external bytes, free %u + %u", static_cast<unsigned>(need.need_internal), static_cast<unsigned>(need.need_external),
+               static_cast<unsigned>(g_mem.free_internal_before), static_cast<unsigned>(g_mem.free_external_before));
+      return fail(EW_BLE_ERR_NO_MEMORY, "the frame queues do not fit");
+    }
+  }
+  if (!ew_ble_need_met(&need, g_mem.free_internal_before, g_mem.free_external_before)) {
+    ESP_LOGE(kTag, "need %u internal + %u external bytes, free %u + %u", static_cast<unsigned>(need.need_internal), static_cast<unsigned>(need.need_external),
+             static_cast<unsigned>(g_mem.free_internal_before), static_cast<unsigned>(g_mem.free_external_before));
+    return fail(EW_BLE_ERR_NO_MEMORY, "not enough memory");
+  }
   if (g_rx == nullptr) {                       // the queues and the mutex are made once and kept over ew_ble_deinit
-    g_rx = xQueueCreate(kRxQueueDepth, sizeof(Frame));
-    g_tx = xQueueCreate(kTxQueueDepth, sizeof(Frame));
+    g_rx = make_queue(kRxQueueDepth, sizeof(Frame), g_cfg.queues_external != 0);
+    g_tx = make_queue(kTxQueueDepth, sizeof(Frame), g_cfg.queues_external != 0);
     g_lock = xSemaphoreCreateMutex();
     g_wake = xSemaphoreCreateBinary();
     if (g_rx == nullptr || g_tx == nullptr || g_lock == nullptr || g_wake == nullptr) {
-      return false;
+      return fail(EW_BLE_ERR_NO_MEMORY, "the frame queues were not made");
     }
   }
   xQueueReset(g_rx);
@@ -364,9 +463,8 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
   g_indicate_busy = false;
   g_staging_len = 0;
   g_adv_wanted = false;
-  if (nimble_port_init() != ESP_OK) {
-    ESP_LOGE(kTag, "nimble_port_init failed");
-    return false;
+  if (nimble_port_init() != ESP_OK) {          // the controller's own allocations fail with an error, not an abort: nothing is left running
+    return fail(EW_BLE_ERR_STACK, "nimble_port_init failed");
   }
   ble_hs_cfg.reset_cb = on_reset;
   ble_hs_cfg.sync_cb = on_sync;
@@ -383,21 +481,38 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
   int rc = ble_gatts_count_cfg(gatt_svr_svcs);
   if (rc != 0) {
     ESP_LOGE(kTag, "gatts count: %d", rc);
-    return false;
+    nimble_port_deinit();
+    return fail(EW_BLE_ERR_STACK, "gatts count");
   }
   rc = ble_gatts_add_svcs(gatt_svr_svcs);
   if (rc != 0) {
     ESP_LOGE(kTag, "gatts add: %d", rc);
-    return false;
+    nimble_port_deinit();
+    return fail(EW_BLE_ERR_STACK, "gatts add");
   }
   rc = ble_svc_gap_device_name_set(g_cfg.device_name);
   if (rc != 0) {
     ESP_LOGE(kTag, "gap name: %d", rc);
-    return false;
+    nimble_port_deinit();
+    return fail(EW_BLE_ERR_STACK, "gap name");
   }
   g_up = true;
   nimble_port_freertos_init(host_task);
+  const size_t fi = free_internal(), fe = free_external();
+  g_mem.used_internal = g_mem.free_internal_before > fi ? g_mem.free_internal_before - fi : 0;
+  g_mem.used_external = g_mem.free_external_before > fe ? g_mem.free_external_before - fe : 0;
+  ESP_LOGI(kTag, "ble started: internal %u -> %u free (took %u), psram %u -> %u (took %u), need %u + %u", static_cast<unsigned>(g_mem.free_internal_before), static_cast<unsigned>(fi),
+           static_cast<unsigned>(g_mem.used_internal), static_cast<unsigned>(g_mem.free_external_before), static_cast<unsigned>(fe), static_cast<unsigned>(g_mem.used_external),
+           static_cast<unsigned>(need.need_internal), static_cast<unsigned>(need.need_external));
   return true;
+}
+
+int ew_ble_last_error(void) { return g_mem.error; }
+
+void ew_ble_mem_report(ew_ble_mem *out) {
+  if (out != nullptr) {
+    *out = g_mem;
+  }
 }
 
 void ew_ble_deinit(void) {
@@ -429,10 +544,10 @@ void ew_ble_deinit(void) {
 
 int ew_ble_bond_count(void) {
   int n = 0;
-  if (!g_up || ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &n) != 0) {
-    return -1;
+  if (g_up) {
+    return ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &n) == 0 ? n : -1;   // NimBLE's own count while it runs (a pairing made in this window shows at once)
   }
-  return n;
+  return bonds_in_nvs();                                                           // stopped: the stored pairing, read without starting the radio
 }
 
 bool ew_ble_wait_link(int timeout_ms) {

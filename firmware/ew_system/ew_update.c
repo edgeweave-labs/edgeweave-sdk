@@ -6,7 +6,7 @@
  *   - 更新方式（自動、先問我）：系統設定 update（prov_settings.c）；Hub 不讀它，裝置在 begin 時用它決定收不收（ota_ask），Hub 只聽到「ask」。
  *   - 電量夠不夠開始：電源政策的 ew_power_ota_allowed（OTA 閘門用的同一個純函式）；這裡只是替按鈕的樣子問同一條規則。
  *   - 這一份小紀錄（kv，不在 OTA 會寫的槽裡）：seen（上次看到跑的版本）、at（那個版本第一次被看到的時間＝「裝好的時間」）、target（一次推送要去的版本，下載開始時寫下）。
- *     重開機之後 seen 不等於現在的版本而 target 等於它＝更新成功（done）；target 不等於現在的版本、而且這次開機沒有看過那次推送＝新版開不起來被退回（failed）。
+ *     重開機之後 seen 不等於現在的版本而 target 等於它＝更新成功（done），但要等新映像被標成有效（node_ota_view.pending_verify 清掉：第一次連上 Hub 並宣告成功）；在那之前是 confirming（確認中），重開機會退回舊版；target 不等於現在的版本、而且這次開機沒有看過那次推送＝新版開不起來被退回（failed）。
  *     使用者看過（ack）就清掉，所以「已更新」只出現一次。seen 變了卻不是我們推的（USB 燒的）：靜靜記下來，不出畫面。
  * 畫面（設定的更新頁、更新中與完成的整頁）是板子那一側的系統 app；這裡只給它們資料。 */
 #include <stdio.h>
@@ -253,7 +253,7 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
         if (v.state == NODE_OTA_FAILED) {
             node_ota_ack(s->node);
         }
-        if (v.state == NODE_OTA_IDLE || v.state == NODE_OTA_FAILED) {
+        if ((v.state == NODE_OTA_IDLE || v.state == NODE_OTA_FAILED) && !(v.pending_verify && record_result(s) == RES_DONE)) {   /* still confirming: it is not "updated" yet, so nothing is seen and the record stays */
             if (strcmp(s->upd.seen, cur) != 0) {
                 snprintf(s->upd.seen, sizeof(s->upd.seen), "%s", cur);       /* 已更新：這個版本現在是「看過的」，裝好的時間從它第一次跑起來算 */
                 s->upd.at = s->upd.done_at > 0 ? s->upd.done_at : epoch_now(s);
@@ -296,7 +296,7 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
         break;
     default:
         if (res == RES_DONE) {
-            state = "done";
+            state = v.pending_verify ? "confirming" : "done";   /* the new image runs, but the bootloader has not been told it is good (the first Hub session after the restart does that): a restart now goes back to the old one, so it is not "updated" yet */
             to = cur;
         } else if (res == RES_FAILED) {
             state = "failed";

@@ -242,7 +242,7 @@ static size_t status_get(ew_system *s)
     ncbor_w_int(&w, s->last_sync);
     if (s->p.borrow != NULL) {                       /* 只有能借主機網路的裝置才有這個欄位；狀態從系統層已有的兩個事實來：借網路的線起來了、有沒有配過對（平台的 bond） */
         ncbor_w_text(&w, "borrow");
-        ncbor_w_text(&w, link == EW_LINK_BORROW ? "using" : (s->borrow_paired ? "ready" : "unpaired"));
+        ncbor_w_text(&w, link == EW_LINK_BORROW ? "using" : (s->borrow_fault ? "unavailable" : (s->borrow_paired ? "ready" : "unpaired")));
     }
     return w.len;
 }

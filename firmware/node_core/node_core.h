@@ -479,6 +479,7 @@ struct node {
     int checkin_pending;              /* 有線待命的定時 check-in 觸發的這一輪：醒來原因記 timer（用過就清） */
     uint32_t ota_size, ota_received, ota_last, ota_progress, ota_t0;
     int ota_finished, ota_failed, ota_cancelled;     /* finish 驗過、等著重開機／最近一次推送沒成功（node_ota_view 的狀態；下一次 begin 或 node_ota_ack 清掉）／使用者在裝置上取消了（下一塊 chunk 回 ota_cancelled，下一次 begin 清掉） */
+    int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
     node_sha256 ota_sha;
     uint8_t ota_expect[32];
@@ -567,6 +568,7 @@ typedef struct {
     char to[32];                      /* 目標版本（IDLE 時空字串） */
     uint32_t received, size;
     uint32_t elapsed_ms;              /* 從 begin 到現在（DOWNLOADING 與 CHECKING） */
+    int pending_verify;               /* 1＝現在跑的是剛更新來的映像、還沒被標成有效（要等連上 Hub 並宣告成功，ota_mark_valid）：這時重開機 bootloader 會退回上一版，「更新成功」還不能說。平台沒有回滾機制（ota_info 為 NULL）時是 0 */
 } node_ota_view;
 void node_ota_view_get(node *n, node_ota_view *out);
 void node_ota_ack(node *n);          /* 失敗的結果看過了：FAILED 變回 IDLE */

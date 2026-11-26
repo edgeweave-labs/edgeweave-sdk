@@ -9,5 +9,6 @@ idf_component_register(
         freertos
         bt
         nvs_flash
+        heap
         log
 )

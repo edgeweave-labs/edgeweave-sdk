@@ -13,3 +13,5 @@
 建置、燒錄與驗收一律經 `bin/weave device`（見 `.agents/skills/weave-device/SKILL.md`）。
 
 建置時檢查 callback 的堆疊：`tools/stack_budget.py`（板子包或裝置產品在自己的 `idf/stack_budget.toml` 列出它登記的 callback 與各自跑在哪個 task）。ESP-IDF 的服務（預設事件迴圈 2304 bytes、esp_timer、NimBLE host）呼叫的 callback 跑在那個服務的小堆疊上，不在自己的 task 上；在框裡放大陣列的 callback 第一次被叫到就溢位，而主機模擬器不模擬 task 堆疊。檢查量的是連結好的映像（`objdump` 反組譯，`entry a1, N` 的框相加、沿最深的呼叫路徑、加上服務自己的框與一份餘裕），所以編譯器的 inline 已經算在內；超過就建置失敗並印出最深的那條路徑。`--check-sources` 另外讀原始碼，登記了（`esp_event_handler_register`、esp_timer 的 `callback =`、NimBLE 的 `sync_cb`／`access_cb`／GAP callback）卻沒列進設定檔的 callback 一律擋下，新 callback 不會沒人量。限制與設定格式寫在檔案開頭。
+
+建置時檢查 BLE 啟動的內部 RAM：`tools/ram_budget.py`（產品在自己的 `idf/ram_budget.toml` 寫「BLE 啟動的那一刻內部 RAM 還剩多少、這個數字哪來的」）。NimBLE 的 host 用 `bt_osi_mem_malloc` 要記憶體，要不到就 `assert` abort 整台機器（Metalio v0.2.31 開機後當機的根因），而模擬器沒有會用完的堆積，測試看不到。這個工具讀建置的 sdkconfig（NimBLE 的 pool 大小、記憶體放哪：內部或 PSRAM），用元件 `ew_ble_gatt` 的 `ew_ble_budget.h` 算出需求（公式只有標頭一份，工具編一小段 C 去跑它），超過產品的說法就建置失敗並說明可以把 host 放進 PSRAM。沒量過的數字要寫「estimate」，每次執行都會被點名。元件自己在啟動前也用同一份標頭量堆積：不夠就回 false 與 `EW_BLE_ERR_NO_MEMORY`，什麼都沒啟動、機器不動（`ew_ble_last_error`、`ew_ble_mem_report` 給出需求與啟動前後的剩餘量，log 那一行是量測用的）。

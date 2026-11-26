@@ -12,7 +12,8 @@
  * of the system layer while it holds the link); shared state goes through a mutex. The functions are not otherwise thread-safe.
  *
  * Everything that differs between boards is ew_ble_cfg. Required sdkconfig (the board's sdkconfig.defaults): CONFIG_BT_ENABLED, CONFIG_BT_NIMBLE_ENABLED, peripheral role only,
- * CONFIG_BT_NIMBLE_NVS_PERSIST (the bond must survive a reboot), CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=512, CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING (INFO prints a line on every indicate). */
+ * CONFIG_BT_NIMBLE_NVS_PERSIST (the bond must survive a reboot), CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=512, CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING (INFO prints a line on every indicate).
+ * Memory: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL puts the host's pools in PSRAM (the controller's heap stays in internal RAM); a board with PSRAM and a busy internal heap should use it. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -35,14 +36,34 @@ typedef struct {
     uint16_t conn_itvl_max;        /* 0 = 12 (15 ms) */
     uint16_t conn_supervision;     /* supervision timeout, units of 10 ms; 0 = 400 (4 s) */
     int advertise_at_start;        /* 1: advertise as soon as the host stack is synced (a board that serves the Hub all the time); 0: only after ew_ble_ensure_adv() (a board that opens BLE for a window) */
+    size_t keep_internal;          /* internal RAM that must stay free after the start, bytes; 0 = EW_BLE_KEEP_INTERNAL (16 KB). The start is refused when the heap cannot give the stack's need and this on top. */
+    int queues_external;           /* 1: the two frame queues (about 17 KB) are allocated from PSRAM when there is any (a board whose internal RAM is short); 0: internal, as before */
 } ew_ble_cfg;
 
-/* Starts NimBLE with the GATT service (calling it again while it runs is harmless). false = there is no BLE to use. The strings and the cfg must stay valid while it runs. */
+/* Why the last ew_ble_init() said no (ew_ble_last_error). A start that cannot be done is an answer, never an abort of the device: NimBLE's host aborts on an allocation that fails (an assert in
+ * bt_osi_mem_malloc), so the need is checked against the heap before anything is started (ew_ble_budget.h: what it needs, which of it is internal). */
+enum { EW_BLE_OK = 0, EW_BLE_ERR_ARGS = 1, EW_BLE_ERR_NO_MEMORY = 2, EW_BLE_ERR_STACK = 3 };
+
+/* The numbers of the last start, for the log and for the product's acceptance: what the stack needed, what the heap had before, what it took. Bytes; used_* is 0 when the start did not happen. */
+typedef struct {
+    int error;                       /* EW_BLE_* of the last ew_ble_init() */
+    size_t need_internal, need_external;
+    size_t free_internal_before, free_external_before;
+    size_t used_internal, used_external;   /* free before minus free after a successful start */
+    size_t host_pool_bytes;          /* the host's pools and tables (estimate from the build's NimBLE options) */
+    int host_external;               /* the host's memory is in PSRAM (CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL) */
+} ew_ble_mem;
+
+/* Starts NimBLE with the GATT service (calling it again while it runs is harmless). false = there is no BLE to use, and ew_ble_last_error() says why (EW_BLE_ERR_NO_MEMORY: the heap does not have what the
+ * stack needs, nothing was started and the device is untouched). The strings and the cfg must stay valid while it runs. */
 bool ew_ble_init(const ew_ble_cfg *cfg);
+int ew_ble_last_error(void);
+void ew_ble_mem_report(ew_ble_mem *out);
 /* Stops everything (advertising, the connection, the host task, the controller): the radio is quiet and the RAM is back. ew_ble_init() starts it again; the bond stays in NVS. */
 void ew_ble_deinit(void);
 
-/* How many bonds are stored (the devices this one is paired with); < 0 when it cannot be read (NimBLE is not running). The bond is the pairing: it lives in the NVS, this only counts it. */
+/* How many bonds are stored (the devices this one is paired with); < 0 when it cannot be read. The bond is the pairing: it lives in the NVS (namespace nimble_bond, the keys our_sec_1 to our_sec_N), this only
+ * counts it, and it works while NimBLE is stopped: reading the pairing does not need the radio (starting the stack just to count is what made v0.2.31 start BLE at every boot). While NimBLE runs the answer is NimBLE's own count. */
 int ew_ble_bond_count(void);
 
 /* Waits until a central is connected and has subscribed to Control and Reliable Data (seconds' worth of timeout). true = the link is ready. */

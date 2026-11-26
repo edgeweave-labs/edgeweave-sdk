@@ -98,6 +98,7 @@ static void apply_status(ew_system *s, const ew_status *st)
     s->cell_up = st->cellular != 0;
     s->borrow_up = st->borrowed != 0;
     s->borrow_paired = st->borrow_paired != 0;
+    s->borrow_fault = st->borrow_fault != 0;
     ew_net_note_status(s, st);                      /* Wi-Fi：是不是被刻意關著、訊號等級（prov_net.c 擁有，帶遲滯） */
 }
 
@@ -112,7 +113,7 @@ static void sample_status(ew_system *s, int force)
     s->bat_at = now;
     s->bat_pct = -1;
     s->bat_charging = -1;
-    s->cell_up = s->borrow_up = s->borrow_paired = 0;
+    s->cell_up = s->borrow_up = s->borrow_paired = s->borrow_fault = 0;
     {
         ew_status st;
         memset(&st, 0, sizeof(st));
