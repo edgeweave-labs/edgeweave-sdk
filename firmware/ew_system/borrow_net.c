@@ -34,8 +34,8 @@ typedef struct {
     bl_driver drv;
     bl_http_rx hrx;
     /* buffers */
-    uint8_t *tx, *wire, *rx, *head, *scratch, *hblock;
-    size_t tx_n, wire_n, rx_n, head_n, scratch_n, hblock_cap;
+    uint8_t *b_tx, *b_wire, *b_rx, *head, *scratch, *hblock;
+    size_t b_tx_n, b_wire_n, b_rx_n, head_n, scratch_n, hblock_cap;
     /* what to send */
     int probe;
     const uint8_t *rest;                /* the app's headers in CRLF form (the part after the first line) */
@@ -429,13 +429,13 @@ static int past(const ew_borrow_env *env, uint32_t deadline)
 
 static void release(xch *x)
 {
-    unmem(x->env, x->tx);
-    unmem(x->env, x->wire);
-    unmem(x->env, x->rx);
+    unmem(x->env, x->b_tx);
+    unmem(x->env, x->b_wire);
+    unmem(x->env, x->b_rx);
     unmem(x->env, x->head);
     unmem(x->env, x->scratch);
     unmem(x->env, x->hblock);
-    x->tx = x->wire = x->rx = x->head = x->scratch = x->hblock = NULL;
+    x->b_tx = x->b_wire = x->b_rx = x->head = x->scratch = x->hblock = NULL;
 }
 
 /* One HELLO-to-end exchange. probe: the smallest request that earns a nonce; else the real request with `nonce`. A real answer's headers, body and flags go into rs. */
@@ -478,19 +478,19 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     if (frame > EW_BORROW_MAX_RX_MAX) {
         frame = (uint16_t)EW_BORROW_MAX_RX_MAX;
     }
-    x.tx_n = (size_t)frame + 3u;
-    x.wire_n = x.tx_n + 3u;
-    x.rx_n = (size_t)frame + 3u;
+    x.b_tx_n = (size_t)frame + 3u;
+    x.b_wire_n = x.b_tx_n + 3u;
+    x.b_rx_n = (size_t)frame + 3u;
     x.head_n = BORROWLINK_HTTP_RESPONSE_FIXED_SIZE + EW_BORROW_RESP_HEADERS_MAX;
     x.hblock_cap = 1024u + 2u + AUTH_LINE_MAX;
     x.scratch_n = BORROWLINK_HTTP_REQUEST_FIXED_SIZE + 512u + x.hblock_cap;
-    x.tx = (uint8_t *)mem(env, x.tx_n);
-    x.wire = (uint8_t *)mem(env, x.wire_n);
-    x.rx = (uint8_t *)mem(env, x.rx_n);
+    x.b_tx = (uint8_t *)mem(env, x.b_tx_n);
+    x.b_wire = (uint8_t *)mem(env, x.b_wire_n);
+    x.b_rx = (uint8_t *)mem(env, x.b_rx_n);
     x.head = (uint8_t *)mem(env, x.head_n);
     x.scratch = (uint8_t *)mem(env, x.scratch_n);
     x.hblock = (uint8_t *)mem(env, x.hblock_cap);
-    if (x.tx == NULL || x.wire == NULL || x.rx == NULL || x.head == NULL || x.scratch == NULL || x.hblock == NULL) {
+    if (x.b_tx == NULL || x.b_wire == NULL || x.b_rx == NULL || x.head == NULL || x.scratch == NULL || x.hblock == NULL) {
         release(&x);
         o.kind = X_NO_MEMORY;
         cfg->link->close(cfg->link->ctx);
@@ -503,12 +503,12 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     dc.session.node_id = cfg->node_id;
     dc.session.max_rx_payload = frame;
     dc.session.handshake_timeout_ms = 8000u;
-    dc.tx_buf = x.tx;
-    dc.tx_buf_size = x.tx_n;
-    dc.wire_buf = x.wire;
-    dc.wire_buf_size = x.wire_n;
-    dc.rx_buf = x.rx;
-    dc.rx_buf_size = x.rx_n;
+    dc.tx_buf = x.b_tx;
+    dc.tx_buf_size = x.b_tx_n;
+    dc.wire_buf = x.b_wire;
+    dc.wire_buf_size = x.b_wire_n;
+    dc.rx_buf = x.b_rx;
+    dc.rx_buf_size = x.b_rx_n;
     memset(&ops, 0, sizeof(ops));
     ops.send = d_send;
     ops.on_open = d_on_open;
