@@ -170,7 +170,7 @@
 # 在裝置上選 Wi-Fi 與輸入密碼（2026-11-26，NET-WIFI；Metalio 設定 › 網路）：
 #   - 新增 net.wifi（裝置本機提供，只有系統 app 能用：掃描附近網路、已知網路清單、加入一個網路、忘記一個網路）與型別 WifiAp、WifiSaved、列舉 WifiResult。
 #     已知網路清單（SSID、密碼、最後成功時間）只有平台層一個主人；密碼只經 join 進去，永遠不從任何方法出來（不進 log、不進回覆）。沒有 Wi-Fi 的平台不宣告它（app 要它就是「這台裝置上沒有」）。
-#   - 通用的螢幕鍵盤是 weave.ui 的零件（ui:keyboard），不是契約的一部分；weave.defer 是 runtime 的一個函式（先把已經排隊的輸入處理完再做事），也不是契約。
+#   - 通用的螢幕鍵盤是 weave.ui 的零件（ui:draw_keyboard），不是契約的一部分；weave.defer 是 runtime 的一個函式（先把已經排隊的輸入處理完再做事），也不是契約。
 #   - 新的能力種類與型別、不送給 Hub 的資料，嚴格說不需要升版；這一版仍然升到 3，讓之後的裝置（會依 net.wifi 的結果行動）與 Hub 能用版本號分辨「有這組能力的韌體」。
 contract_version = 3
 

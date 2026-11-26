@@ -164,6 +164,8 @@ end
 local ICONS = {
   chevron_right = { "##......", "###.....", ".###....", "..###...", "...###..", "....###.", ".....###", "......##",
                     "......##", ".....###", "....###.", "...###..", "..###...", ".###....", "###.....", "##......" },
+  lock = { "....####....", "...##..##...", "...#....#...", "...#....#...", "############", "############", "############", "#####..#####",
+           "#####..#####", "############", "############", "############" },
   gear = { ".......##.......", "..##...##...##..", ".####.####.####.", "..############..", "...####..####...", ".#####....#####.",
            "..####....####..", "####........####", "####........####", "..####....####..", ".#####....#####.", "...####..####...",
            "..############..", ".####.####.####.", "..##...##...##..", ".......##......." },
@@ -217,7 +219,7 @@ local function icon_mask(name)
   return m
 end
 
--- 畫一個小圖示（bell、wifi 與它的 wifi_fair／wifi_weak／wifi_none／wifi_sleep、chevron_right、gear），左上角在 x, y；回傳寬、高
+-- 畫一個小圖示（bell、wifi 與它的 wifi_fair／wifi_weak／wifi_none／wifi_sleep、chevron_right、gear、lock），左上角在 x, y；回傳寬、高
 function U:icon(name, x, y, color)
   local m = icon_mask(name)
   self.els[#self.els + 1] = { kind = "mask", x = x, y = y, w = m.w, h = m.h, color = color or "black", bits = m.bits }
@@ -763,13 +765,13 @@ end
 
 -- ================================================================ 螢幕鍵盤與輸入欄（任何 app 都能用，不只密碼）
 -- 英文 QWERTY 四排：字母頁（Shift 單次、連按兩下＝大寫鎖定）、數字與符號頁（123）、第二頁符號（#+=），三頁加起來涵蓋 ASCII 可列印字元全部（空白、52 個英文字母、10 個數字、32 個符號）。
--- 鍵盤是一個「狀態」加兩個動作：weave.ui.keyboard() 做狀態（頁、Shift、剛按的鍵；規則都在這裡，沒有畫面，可以單獨測），ui:keyboard(kb, x, y, w) 畫它並登記點擊區域。
+-- 鍵盤是一個「狀態」加兩個動作：weave.ui.keyboard() 做狀態（頁、Shift、剛按的鍵；規則都在這裡，沒有畫面，可以單獨測），ui:draw_keyboard(kb, x, y, w) 畫它並登記點擊區域。
 -- 電子紙的打字（墨水屏上每一次刷新都要等面板）：一次按鍵只改狀態與文字，畫面交給 weave.defer——刷新進行中排隊的按鍵在同一輪全部處理完，才合併畫一次，一個字都不掉；
 -- 重畫時只有真的變了的點才會被局部刷新（輸入欄、剛按的鍵與前一個被按的鍵），鍵盤其他地方不動。剛按的鍵反白一次，下一次重畫還原（kb.last）。
 -- 用法：
 --   local kb = weave.ui.keyboard()
 --   kb.on_event = function(ev) ... end         -- ev.text（一個字元；空白也是）、ev.del、ev.done，或只有 ev.changed（Shift、換頁）；每個事件都帶 ev.key（鍵的 id）
---   -- 畫的時候：local h = ui:keyboard(kb, 0, y, ui.W)   -- 回傳鍵盤的高度（U.KB_H）；ev 發生之後交給 weave.defer 重畫
+--   -- 畫的時候：local h = ui:draw_keyboard(kb, 0, y, ui.W)   -- 回傳鍵盤的高度（U.KB_H）；ev 發生之後交給 weave.defer 重畫
 local KB_GAP, KB_PITCH, KB_KEY_H = 4, 56, 50
 local KB_SPECIAL_W, KB_DONE_W = 62, 100
 U.KB_H = 4 * KB_PITCH
@@ -781,13 +783,15 @@ local function kb_chars(str)
   return out
 end
 
-local function kb_row(...)          -- 把幾段（字串＝每個字元一顆鍵；表＝一顆特殊鍵）接成一排
+local function kb_row(...)          -- 把幾段（字串＝每個字元一顆鍵；有 kind 的表＝一顆特殊鍵；其他的表＝一串鍵）接成一排
   local row = {}
   for _, part in ipairs({ ... }) do
     if type(part) == "string" then
       for _, k in ipairs(kb_chars(part)) do row[#row + 1] = k end
+    elseif part.kind then
+      row[#row + 1] = part                                  -- 一顆特殊鍵
     else
-      row[#row + 1] = part
+      for _, k in ipairs(part) do row[#row + 1] = k end     -- 一串鍵
     end
   end
   return row
@@ -800,9 +804,9 @@ local function kb_pages(labels)
   local DONE = { id = "done", kind = "done", label = labels.done, w = KB_DONE_W }
   local function page_key(to, label) return { id = "page_" .. to, kind = "page", to = to, label = label, w = KB_SPECIAL_W } end
   local function wide(str)         -- 第三排中間的標點：鍵寬一點（左右各一顆特殊鍵之間的空間平分）
-    local row = {}
-    for _, k in ipairs(kb_chars(str)) do k.w = 64 row[#row + 1] = k end
-    return table.unpack(row)
+    local row = kb_chars(str)
+    for _, k in ipairs(row) do k.w = 64 end
+    return row
   end
   return {
     abc = {
@@ -919,7 +923,7 @@ function U.keyboard(o)
 end
 
 -- 畫鍵盤：左上角 x, y、寬 w，回傳高度（U.KB_H）。一個點擊區域蓋住整個鍵盤，點到時呼叫 kb:tap、再呼叫 kb.on_event(ev)。
-function U:keyboard(kb, x, y, w)
+function U:draw_keyboard(kb, x, y, w)
   kb.geom = { x = x, y = y, w = w }
   for _, row in ipairs(kb:layout(x, y, w)) do
     for _, c in ipairs(row) do
