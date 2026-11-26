@@ -83,7 +83,7 @@ class Deadline(Base):
         r = self.fail_at(31 * MIN)
         self.assertEqual((r["restarts"], r["trial_failed"]), (1, 4))
         lines = self.trial_lines()
-        self.assertTrue(any(l.startswith("trial: 4 rounds failed to connect in 1860 s") for l in lines), lines)       # the planned restart wrote its reason into the trial boot log before it went
+        self.assertTrue(any(l.startswith("trial: 4 rounds failed to connect in 1859 s") for l in lines), lines)       # the planned restart wrote its reason into the trial boot log before it went
 
     def test_failures_alone_do_not_restart_it_even_when_there_are_many(self):
         self.boot()
@@ -112,6 +112,16 @@ class Deadline(Base):
         self.assertEqual(self.fail_at(21 * MIN)["restarts"], 0)
         self.n.ask("busy 0", "busy")                                            # he put it down (the lock screen): the next failed round restarts it
         self.assertEqual(self.fail_at(22 * MIN)["restarts"], 1)
+
+    def test_now_ms_need_not_start_at_boot(self):
+        """The host's now_ms is the time since the machine started: the uptime of this boot is measured from node_init."""
+        self.boot()
+        self.n.ask("now 500000000", "now")
+        self.n.ask("boot hooks power_on", "boot")                              # node_init at 500000 s on the clock
+        self.assertEqual(self.fail_at(500000000 + 1 * MIN)["restarts"], 0)
+        self.assertEqual(self.fail_at(500000000 + 2 * MIN)["restarts"], 0)
+        self.assertEqual(self.fail_at(500000000 + 3 * MIN)["restarts"], 0, "three failed rounds, three minutes into this boot: not 30 minutes")
+        self.assertEqual(self.fail_at(500000000 + 31 * MIN)["restarts"], 1)
 
     def test_the_clock_that_counts_sleep_is_the_one_that_is_measured(self):
         """A board whose now_ms stops in light sleep gives uptime_ms: three failed rounds after 31 minutes of sleep-inclusive uptime restart it although now_ms says one minute."""

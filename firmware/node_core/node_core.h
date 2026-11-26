@@ -212,7 +212,7 @@ typedef struct {
     /* net_fail（可為 NULL＝原因不明，記成 WEAVE_FAILCODE_OTHER）：net_connect 回非 0 之後問一次，回 WEAVE_FAILCODE_*（為什麼連不上：沒有網路、密碼不對、沒拿到 IP、Hub 拒絕或沒回應、同步窗口到了…）。
      * 連線之後的失敗（session、認證、宣告、中途斷線）node_core 自己知道，不問平台。node_core 只記下來隨 woke 送出，不依它做任何決定。 */
     int (*net_fail)(void *ctx);
-    /* uptime_ms（可為 NULL＝用 now_ms）：開機以來經過的毫秒，**包含睡著的時間**。試用中的新映像要等多久才退回（node_config.trial_min_s）用它量；
+    /* uptime_ms（可為 NULL＝用 now_ms 從 node_init 起算）：開機以來經過的毫秒，**包含睡著的時間**。試用中的新映像要等多久才退回（node_config.trial_min_s）用它量；
      * 平台的 now_ms 在 light sleep 時前不前進就必須給這個（node_core 在睡眠期間醒不來，不能自己補）。 */
     uint32_t (*uptime_ms)(void *ctx);
     /* trial_busy（可為 NULL＝隨時可以）：試用中的新映像要退回時，先問平台現在可不可以重開機：0＝可以；非 0＝使用者正在用，這一輪先不動（下一次失敗再問）。 */
@@ -526,6 +526,7 @@ struct node {
     node_fail fail_log[NODE_FAIL_LOG];                /* 最近幾輪沒連上的原因（最舊的在前；滿了擠掉最舊的）：woke 的 fail_log；RAM，不持久 */
     unsigned fail_n;
     int fail_code;                                    /* 下一次 finish_failed 要記的原因（WEAVE_FAILCODE_*）；記完設回 OTHER */
+    uint32_t t_init;                                  /* now_ms at node_init: the uptime of this boot is measured from it (when the platform gives no uptime_ms) */
     uint32_t trial_failed;                            /* 這一次開機、映像還在試用的期間，失敗了幾輪連線（RAM；開機歸零） */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */

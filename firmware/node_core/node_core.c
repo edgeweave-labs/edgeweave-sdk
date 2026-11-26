@@ -3106,7 +3106,7 @@ int node_persist_flush(node *n)
  */
 static uint32_t uptime_ms(node *n)
 {
-    return n->plat.uptime_ms != NULL ? n->plat.uptime_ms(n->plat.ctx) : now(n);
+    return n->plat.uptime_ms != NULL ? n->plat.uptime_ms(n->plat.ctx) : (uint32_t)(now(n) - n->t_init);   /* now_ms need not start at boot: the time since node_init is the uptime of this boot */
 }
 
 static void fail_note(node *n)
@@ -3330,6 +3330,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         int pending, rejected;
 
         fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+        n->t_init = now(n);
         n->trial_failed = 0u;                      /* a trial image counts its failed rounds from this boot */
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
