@@ -59,8 +59,8 @@ typedef struct {
     int truncated;
     int has_next;
     uint8_t next[16];
-    uint8_t *out;
-    size_t out_cap, out_len;
+    uint8_t *ans;
+    size_t ans_cap, ans_len;
 } xch;
 
 static void *mem(const ew_borrow_env *e, size_t n)
@@ -371,13 +371,13 @@ static void on_event(void *ctx, const bl_http_event *ev)
         x->status = ev->response.status;
         note_headers(x, ev->response.headers, ev->response.headers_len);
     } else if (ev->kind == BL_HTTP_EV_BODY) {
-        const size_t room = x->out_cap - x->out_len;
+        const size_t room = x->ans_cap - x->ans_len;
         const size_t take = ev->size < room ? ev->size : room;
 
-        if (x->out != NULL && take > 0) {
-            memcpy(x->out + x->out_len, ev->data, take);
+        if (x->ans != NULL && take > 0) {
+            memcpy(x->ans + x->ans_len, ev->data, take);
         }
-        x->out_len += take;
+        x->ans_len += take;
         if (take < ev->size) {
             x->truncated = 1;
         }
@@ -461,8 +461,8 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     x.rest = rest;
     x.rest_len = rest_len;
     x.nonce = nonce;
-    x.out = probe ? NULL : body_buf;
-    x.out_cap = probe ? 0u : rq->max_bytes;
+    x.ans = probe ? NULL : body_buf;
+    x.ans_cap = probe ? 0u : rq->max_bytes;
 
     if (cfg->link->open(cfg->link->ctx, rq->cancel) != 0) {
         o.kind = cancelled(rq) ? X_CANCEL : X_NO_LINK;
@@ -604,7 +604,7 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     memcpy(o.nonce, x.next, 16);
     if (!probe && o.kind == X_DONE) {
         rs->status = x.status;
-        rs->body_len = x.out_len;
+        rs->body_len = x.ans_len;
         rs->truncated = x.truncated;
         snprintf(rs->headers, sizeof(rs->headers), "%s", x.hdrs);
     }
