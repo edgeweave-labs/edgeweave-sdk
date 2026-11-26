@@ -172,6 +172,10 @@
 #     已知網路清單（SSID、密碼、最後成功時間）只有平台層一個主人；密碼只經 join 進去，永遠不從任何方法出來（不進 log、不進回覆）。沒有 Wi-Fi 的平台不宣告它（app 要它就是「這台裝置上沒有」）。
 #   - 通用的螢幕鍵盤是 weave.ui 的零件（ui:draw_keyboard），不是契約的一部分；weave.defer 是 runtime 的一個函式（先把已經排隊的輸入處理完再做事），也不是契約。
 #   - 全部是新的能力種類與型別（本機，不送給 Hub）：沒有任何欄位由裝置送給 Hub，所以 contract_version 不變。
+# 當機證據在 Hub 讀到之前不能消失（2026-11-26，metalio-1 v0.2.28 開機當機、退回 v0.2.26：開機時把 core dump 摘要寫進遠端 log 就擦掉 dump，Hub 約 20 秒後才讀，
+#   開機前段的 log 早被 Wi-Fi 的行擠掉，摘要與 dump 都永久遺失）：
+#   - sys.firmware 加兩個方法 last_crash（讀還沒被 ack 的當機證據）與 ack_crash（Hub 存好之後才清）；全是新方法與新結果，沒有任何既有的欄位改變。
+#   - 方向：舊 Hub 不呼叫它們（沿用讀 log 的辦法）；新 Hub 對沒宣告它們的舊韌體、或宣告了卻回 not_supported 的板子，同樣退回讀 log。所以 contract_version 不變。
 # 借網路與 BLE 橋的裝置清單（2026-11-26，NET-2、NET-3；docs/reference/borrow-http-auth.md）：
 #   - 新增 hub.devices.ble（登記或清掉一台裝置的藍牙位址：經主機的 BLE 橋連上 Hub 的裝置，橋讀 Hub 的裝置清單決定要為誰連線）；hub.devices.list 的每台裝置多一個 ble 欄位（list<any>，沒有型別變動）。
 #   - 借網路走 BorrowLink 的 HTTP profile，不經契約：沒有新的能力種類或欄位；net.status 的 link 本來就有 borrow。
@@ -849,6 +853,21 @@ Hub 把它當「晚點再推」，不是失敗、也不用 abort。
 切不過去（本來就在 factory、沒有 factory 分區）就不重開機，留 log。進行中的 OTA 會被丟掉。"""
   args   = {}
   result = { ok = "bool", error = "text?" }
+
+  [capability."sys.firmware".methods.last_crash]
+  summary = """上一次當機留下、還沒被 ack 的證據（沒有就 present＝false）。證據的主人是裝置（ESP-IDF 板子是 flash 的 coredump 分區）：讀它不清除任何東西，Hub 存好之後呼叫 ack_crash 才清；
+所以這一份在 Hub 讀到之前不會被開機後的 log 擠掉、也不會被讀的人弄丟。有新的一次當機就由新的取代舊的（不留兩份）。
+id 是這一次當機的身分（不為 0，ack_crash 帶它回來）。lines 是摘要的文字（第一行 `task=… cause=… pc=… vaddr=… reset=… app=…`，接著 `bt 0x… 0x…`，可以直接餵 addr2line）；
+app 是當機那個映像的 ELF sha256 前綴。same_image：true＝當機的映像就是正在跑的；false＝是別的映像（新版開機就當機、bootloader 退回舊版：這時 sys.firmware.status 回的版本不是當機的那一版）；
+省略＝不知道。沒有留當機紀錄的板子（沒有 core dump）不宣告這兩個方法，Hub 看宣告、沒有就退回舊辦法（讀遠端 log 裡的 lastpanic 行）；萬一被呼叫，回 error，以 not_supported 開頭。"""
+  args   = {}
+  result = { present = "bool", id = "int?", lines = "list<text>?", same_image = "bool?" }
+
+  [capability."sys.firmware".methods.ack_crash]
+  summary = """Hub 已經把 last_crash 的證據存好：清掉 id 對得上的那一份（cleared＝true）。現在沒有紀錄、或現在的是另一份（id 對不上，例如中間又當機過一次）就什麼都不動，cleared＝false。
+清不掉回 error（證據還在，下次再讀）。沒有留當機紀錄的板子不宣告它；萬一被呼叫，回 error，以 not_supported 開頭。"""
+  args   = { id = "int" }
+  result = { ok = "bool", cleared = "bool" }
 
 # ---------------------------------------------------------------- 推送安裝 app（APP-3）
 

@@ -80,3 +80,56 @@ int ew_panic_format(const ew_panic_in *in, char lines[][EW_PANIC_LINE], int max)
     }
     return n;
 }
+
+uint32_t ew_panic_id(const ew_panic_in *in)
+{
+    uint32_t h = 2166136261u, i;
+    const char *s;
+    uint32_t words[4];
+
+    if (in == NULL) {
+        return 1u;
+    }
+    words[0] = in->cause;
+    words[1] = in->pc;
+    words[2] = in->vaddr;
+    words[3] = in->depth > EW_PANIC_BT_MAX ? EW_PANIC_BT_MAX : in->depth;
+#define EW_FNV_BYTE(b) (h = (h ^ (uint32_t)(unsigned char)(b)) * 16777619u)
+    for (s = in->task; s != NULL && *s != '\0'; ++s) {
+        EW_FNV_BYTE(*s);
+    }
+    EW_FNV_BYTE(0);
+    for (i = 0; i < 4u; ++i) {
+        EW_FNV_BYTE(words[i]);
+        EW_FNV_BYTE(words[i] >> 8);
+        EW_FNV_BYTE(words[i] >> 16);
+        EW_FNV_BYTE(words[i] >> 24);
+    }
+    for (i = 0; i < words[3]; ++i) {
+        EW_FNV_BYTE(in->bt[i]);
+        EW_FNV_BYTE(in->bt[i] >> 8);
+        EW_FNV_BYTE(in->bt[i] >> 16);
+        EW_FNV_BYTE(in->bt[i] >> 24);
+    }
+    EW_FNV_BYTE(0);
+    for (s = in->app_sha; s != NULL && *s != '\0'; ++s) {
+        EW_FNV_BYTE(*s);
+    }
+#undef EW_FNV_BYTE
+    return h != 0u ? h : 1u;
+}
+
+int ew_panic_same_image(const char *crashed_sha, const char *running_sha)
+{
+    size_t i;
+
+    if (crashed_sha == NULL || running_sha == NULL || crashed_sha[0] == '\0' || running_sha[0] == '\0') {
+        return -1;
+    }
+    for (i = 0; crashed_sha[i] != '\0' && running_sha[i] != '\0'; ++i) {
+        if (crashed_sha[i] != running_sha[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}

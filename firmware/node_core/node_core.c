@@ -746,6 +746,17 @@ static int do_auth(node *n)
 
 /* ------------------------------------------------------------ 能力宣告與資料 */
 
+/* 宣告給 Hub 的方法：板子表裡的方法，扣掉要平台給了 hook 才做得到的那幾個（sys.firmware 的 last_crash／ack_crash：沒有 crash_last／crash_ack 就不宣告）。
+ * 不宣告而不是宣告了再回 not_supported：Hub 的宣告檢查不認得新方法時整個能力會被拒絕（舊 Hub 對新韌體的 sys.firmware），沒有這個功能的板子不該冒這個險；Hub 也不用試。 */
+static int method_declared(const node *n, const node_cap_desc *c, const char *method)
+{
+    if (strcmp(c->kind, "sys.firmware") == 0) {
+        if (strcmp(method, "last_crash") == 0) { return n->plat.crash_last != NULL; }
+        if (strcmp(method, "ack_crash") == 0) { return n->plat.crash_ack != NULL; }
+    }
+    return 1;
+}
+
 static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
 {
     const node_board *b = n->cfg.board;
@@ -794,9 +805,18 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
             ncbor_w_uint(&w, (uint64_t)(n->topic_base[i] + j));
         }
         ncbor_w_text(&w, "methods");
-        ncbor_w_array(&w, c->nmethods);
-        for (j = 0; j < c->nmethods; ++j) {
-            ncbor_w_text(&w, c->methods[j]);
+        {
+            unsigned declared = 0u;
+
+            for (j = 0; j < c->nmethods; ++j) {
+                declared += method_declared(n, c, c->methods[j]) ? 1u : 0u;
+            }
+            ncbor_w_array(&w, declared);
+            for (j = 0; j < c->nmethods; ++j) {
+                if (method_declared(n, c, c->methods[j])) {
+                    ncbor_w_text(&w, c->methods[j]);
+                }
+            }
         }
     }
     return w.overflow ? 0u : w.len;
@@ -1749,6 +1769,87 @@ static int rpc_fw_rescue(node *n, const rpc_req *q)
     return reply_ota(n, q->id, 1, NULL, 0);
 }
 
+/* ------------------------------------------------------------ sys.firmware 的當機證據（last_crash／ack_crash） */
+
+static int rpc_fw_last_crash(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+    uint32_t k;
+    int rc;
+
+    if (n->plat.crash_last == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no crash record");
+    }
+    memset(&n->crash, 0, sizeof(n->crash));
+    rc = n->plat.crash_last(n->plat.ctx, &n->crash);
+    if (rc < 0) {
+        return reply_error(n, q->id, "crash_record_unreadable: the crash record could not be read");
+    }
+    if (rc == 0 || n->crash.id == 0u) {
+        reply_head(&w, n, q->id, 1);
+        ncbor_w_text(&w, "present");
+        ncbor_w_bool(&w, 0);
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+    if (n->crash.count > NODE_CRASH_LINES) { n->crash.count = NODE_CRASH_LINES; }
+    reply_head(&w, n, q->id, n->crash.same_image >= 0 ? 4u : 3u);
+    ncbor_w_text(&w, "present");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, n->crash.id);
+    if (n->crash.same_image >= 0) {
+        ncbor_w_text(&w, "same_image");
+        ncbor_w_bool(&w, n->crash.same_image != 0);
+    }
+    ncbor_w_text(&w, "lines");
+    ncbor_w_array(&w, n->crash.count);
+    for (k = 0; k < n->crash.count; ++k) {
+        n->crash.lines[k][NODE_CRASH_LINE - 1u] = '\0';
+        ncbor_w_text(&w, n->crash.lines[k]);
+    }
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_fw_ack_crash(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t id = 0;
+    int have_id = 0, rc;
+    ncbor_w w;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "id")) {
+            if (ncbor_r_int(&r, &id) != 0) { return reply_error(n, q->id, "bad_args: id"); }
+            have_id = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!have_id || id <= 0 || id > 0xffffffffLL) { return reply_error(n, q->id, "bad_args: id"); }
+    if (n->plat.crash_ack == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no crash record");
+    }
+    rc = n->plat.crash_ack(n->plat.ctx, (uint32_t)id);
+    if (rc < 0) {
+        return reply_error(n, q->id, "crash_record_unclearable: the crash record could not be cleared");
+    }
+    reply_head(&w, n, q->id, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "cleared");
+    ncbor_w_bool(&w, rc == 1);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 /* ------------------------------------------------------------ sys.log（遠端 log） */
 
 static int rpc_log_tail(node *n, const rpc_req *q)
@@ -2207,6 +2308,8 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "abort") == 0) { return rpc_fw_abort(n, q); }
             if (strcmp(q->method, "restart") == 0) { return rpc_fw_restart(n, q); }
             if (strcmp(q->method, "rescue") == 0) { return rpc_fw_rescue(n, q); }
+            if (strcmp(q->method, "last_crash") == 0) { return rpc_fw_last_crash(n, q); }
+            if (strcmp(q->method, "ack_crash") == 0) { return rpc_fw_ack_crash(n, q); }
         }
     }
     {

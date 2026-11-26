@@ -74,6 +74,7 @@ typedef struct {
     int ota_gate_refuse;        /* --ota-gate-refuse N：頭 N 次 sys.firmware.begin 被平台閘門擋下（ota_deferred，像真機電量太低）；之後放行 */
     int factory_fail;           /* --factory fail：切 factory 回失敗；--factory none：不登記這個 hook（這台沒有救援映像） */
     int factory_none;
+    const char *crash_file;     /* --crash-file PATH：當機證據的檔案（真機是 flash 的 coredump 分區）；沒給＝這台不留當機紀錄。檔案由測試寫（一次「當機」），ack 才刪（見 h_crash_last／h_crash_ack） */
     uint32_t ota_expected;
     int backlight;              /* display.backlight 的現值；0＝還沒設過（冷開機是 100，深睡醒來沿用同一行程裡的值，像裝置上的 RTC 變數） */
     /* display.backlight 的螢幕亮滅（模擬真機：關著時第一次接觸只叫醒、整段不報給 app；閒置計時；亮滅的 state 待發布） */
@@ -515,6 +516,57 @@ static int h_log_tail(void *ctx, int has_after, uint32_t after, uint32_t epoch, 
     res->count = mr.count; res->epoch = mr.epoch; res->next = mr.next; res->dropped = mr.dropped;
     res->more = mr.more; res->reset = mr.reset;
     return 0;
+}
+
+/* 當機證據（真機是 ESP-IDF 的 core dump 分區；這裡是一個檔案，測試把「當機」寫進去）：每次問都重新讀檔，所以重開機（新行程）之後還在，ack 才刪。
+ * 檔案：第 1 行 id（十進位）、第 2 行 same_image（1／0／-1）、其餘每行一行摘要文字。 */
+static int crash_read(const char *path, node_crash *out)
+{
+    FILE *f = fopen(path, "r");
+    char buf[32];
+    unsigned long id = 0;
+    int same = -1;
+
+    if (f == NULL) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    if (fgets(buf, sizeof(buf), f) == NULL || sscanf(buf, "%lu", &id) != 1 || id == 0ul || id > 0xfffffffful) {
+        fclose(f);
+        return -1;
+    }
+    if (fgets(buf, sizeof(buf), f) == NULL || sscanf(buf, "%d", &same) != 1) {
+        fclose(f);
+        return -1;
+    }
+    out->id = (uint32_t)id;
+    out->same_image = same;
+    while (out->count < NODE_CRASH_LINES && fgets(out->lines[out->count], NODE_CRASH_LINE, f) != NULL) {
+        out->lines[out->count][strcspn(out->lines[out->count], "\r\n")] = '\0';
+        ++out->count;
+    }
+    fclose(f);
+    return 1;
+}
+
+static int h_crash_last(void *ctx, node_crash *out)
+{
+    return crash_read(((host_ctx *)ctx)->crash_file, out);
+}
+
+static int h_crash_ack(void *ctx, uint32_t id)
+{
+    const char *path = ((host_ctx *)ctx)->crash_file;
+    static node_crash cur;
+    const int rc = crash_read(path, &cur);
+
+    if (rc < 0) {
+        return -1;
+    }
+    if (rc == 0 || cur.id != id) {
+        return 0;
+    }
+    return remove(path) == 0 ? 1 : -1;
 }
 
 /* ---- 本機入口的鉤子（node_core 的 plat.lock／on_publish／scene_gate；Linux 版單執行緒，鎖只記帳：測試靠它看「配對、不巢狀、不在收訊時持有」） */
@@ -1075,7 +1127,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--rescue-delay-ms MS] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
+            "          [--rescue-delay-ms MS] [--crash-file PATH] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1158,6 +1210,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--ota-gate-refuse") == 0) { G.ota_gate_refuse = atoi(v); ++i; }
         else if (strcmp(a, "--ota-ask") == 0) { G.ota_ask = atoi(v); ++i; }
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
+        else if (strcmp(a, "--crash-file") == 0) { G.crash_file = v; ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
@@ -1228,6 +1281,10 @@ int main(int argc, char **argv)
         return 4;
     }
     plat.log_tail = h_log_tail;
+    if (G.crash_file != NULL) {
+        plat.crash_last = h_crash_last;
+        plat.crash_ack = h_crash_ack;
+    }
     if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
     {
         size_t fb_bytes = G.no_fb_scratch ? (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height : node_fb_needed(&EDGEWEAVE_BOARD);

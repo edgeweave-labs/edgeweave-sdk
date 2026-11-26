@@ -92,6 +92,16 @@ typedef struct {
     int reset;
 } node_logread;
 
+/* ---- sys.firmware.last_crash 的讀取結果（平台的 crash_last 填；文字由 firmware/ew_system/panic_record.c 的 ew_panic_format 編，容量與它一樣） */
+#define NODE_CRASH_LINES 6u              /* = EW_PANIC_LINES */
+#define NODE_CRASH_LINE 120u             /* = EW_PANIC_LINE（含結尾 NUL） */
+typedef struct {
+    uint32_t id;                      /* 這一次當機的身分（不為 0，ew_panic_id）；ack_crash 帶它回來 */
+    int same_image;                   /* 1＝當機的映像就是正在跑的；0＝是別的映像（新版當機、bootloader 退回舊版）；-1＝不知道 */
+    uint32_t count;                   /* lines 有幾行 */
+    char lines[NODE_CRASH_LINES][NODE_CRASH_LINE];
+} node_crash;
+
 /* ---- display_present_ex 的刷新指示（node_refresh_decide 的結果）：整頁或局部 */
 typedef struct {
     int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
@@ -271,6 +281,11 @@ typedef struct {
      * 參數與結果的語意見契約 sys.log.tail；成功回 0。text 區放各行文字（以 NUL 結尾），lines[i] 指出序號與位置。 */
     int (*log_tail)(void *ctx, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines,
                     char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res);
+    /* 當機證據（可為 NULL＝這台不留當機紀錄；sys.firmware 的 last_crash／ack_crash 會回 not_supported）：證據的主人是平台（ESP-IDF 板子是 flash 的 coredump 分區），node_core 只轉述。
+     * crash_last：有一份還沒被 ack 的當機紀錄就填 *out 並回 1；沒有回 0；讀不出來回 -1。不清除任何東西：Hub 讀完、存好之後才 ack。
+     * crash_ack：清掉 id 對得上的那一份，回 1；現在沒有紀錄、或現在的是另一份（id 對不上）回 0，什麼都不動；清不掉回 -1。 */
+    int (*crash_last)(void *ctx, node_crash *out);
+    int (*crash_ack)(void *ctx, uint32_t id);
     /* ---- 本機入口（系統層用；全部可為 NULL＝行為和以前完全一樣）
      * lock／unlock：兩個 task（網路 task 跑 node_run_cycle、UI task 呼叫 node_local_call）共用 node 的工作區（out、els、pool、fb…）時的互斥。
      *   node_core 在「處理一則收到的訊息、發布、node_local_call、node_local_sample、狀態存取與上屏」全程持鎖；
@@ -484,6 +499,7 @@ struct node {
     /* sys.log.tail 的工作區（不放 stack：ESP-IDF 的 main task 堆疊不大） */
     char log_text[NODE_LOG_TEXT_BYTES];
     node_logline log_lines[NODE_LOG_TAIL_MAX];
+    node_crash crash;                 /* sys.firmware.last_crash 的工作區（同上，不放 stack） */
 };
 
 /* How many bytes the framebuffer of this board needs: width*height (one byte per pixel), plus the room of the panel picture in RAM: the packed frame the next present is compared with (1, 2, 4 or

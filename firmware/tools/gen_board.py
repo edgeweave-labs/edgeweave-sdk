@@ -28,7 +28,7 @@ FW_METHODS = {
     "actuator.led": ["set"],
     "audio.tone": ["play"],
     "node.sleep": ["hint", "status", "hold", "settled"],
-    "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue"],
+    "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue", "last_crash", "ack_crash"],
     "sys.log": ["tail"],
     "sys.clock": ["now"],
     "ui.widget": ["publish", "clear"],        # list／get／place／reset 只給裝置自己的系統 app，不經網路
