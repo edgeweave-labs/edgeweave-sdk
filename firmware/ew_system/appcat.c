@@ -617,6 +617,7 @@ static int same_content(const ew_app_def *a, const ew_app_def *b)
 /* 儲存變了、安裝完成：重新掃描。前景 app 內容沒變就改指新的 def；變了或沒了就停掉、回首頁（回首頁要等新目錄換好）。 */
 void ew_appcat_rescan(ew_system *s)
 {
+    ew_overlay_close(s, "apps");        /* the foreground app may be replaced or gone after the scan: an overlay never keeps a parked app that could be (overlay.c) */
     const ew_app_def *fresh[EW_MAX_APPS];
     const ew_app_def *old[EW_MAX_APPS];
     unsigned nold = s->napps, nnew, i;

@@ -1,15 +1,15 @@
-/* App 的權限：連網路（net）、發通知（notify）、控制其他裝置（control）；每項 自動／先問我／不允許。
+/* App 的權限：連網路（net）、發通知（notify）、控制其他裝置（control）、疊在畫面上並看畫面（overlay；sys.overlay、sys.inspect、sys.capture）、麥克風（mic，預留，還沒有提供者）；每項 自動／先問我／不允許。
  *
  * 規則：內建的系統 app（app.toml 的 system＝true）一律自動、不能改；其他 app（SD 卡、Hub 推來的）預設「先問我」。
  * 「先問我」的 app 第一次用到那一類能力時，呼叫回 ask 錯誤、同時系統排好詢問頁（系統 app ask）：答案寫回這裡，之後照答案走（自動或不允許）。
  * 因為裝置同一時間只有一個前景 app，詢問頁會取代它；答完詢問頁把那個 app 重新啟動，它再試一次就過了（文件：docs/reference/app-api.md）。
- * 存放：平台的 kv，鍵 perm.<app id>，內容是 CBOR map { net, notify, control }（只存改過的）；app 被移除時一起刪（ew_system_app_removed）。 */
+ * 存放：平台的 kv，鍵 perm.<app id>，內容是 CBOR map { net, notify, control, overlay, mic }（只存改過的）；app 被移除時一起刪（ew_system_app_removed）。 */
 #include <stdio.h>
 #include <string.h>
 
 #include "ew_sys_priv.h"
 
-static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control"};
+static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic"};
 
 const char *ew_perm_name(int perm)
 {
@@ -39,7 +39,7 @@ static void kv_name(char *out, size_t cap, const char *app)
 
 static void read_states(ew_system *s, const ew_app_def *def, uint8_t out[EW_PERM_COUNT])
 {
-    uint8_t blob[64];
+    uint8_t blob[96];
     size_t bn = 0;
     char key[64];
     int i;
@@ -84,7 +84,7 @@ int ew_perm_state(ew_system *s, const ew_app_def *def, int perm)
 
 int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state)
 {
-    uint8_t st[EW_PERM_COUNT], blob[64];
+    uint8_t st[EW_PERM_COUNT], blob[96];
     ncbor_w w;
     char key[64];
     int i;

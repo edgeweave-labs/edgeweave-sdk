@@ -10,11 +10,11 @@ static int32_t sat32(int64_t v)
     return v > INT32_MAX ? INT32_MAX : (v < INT32_MIN ? INT32_MIN : (int32_t)v);
 }
 
-static const char *pool_dup(node *n, size_t *used, const char *s, size_t len)
+static const char *pool_dup(const node_scene_ws *n, size_t *used, const char *s, size_t len)
 {
     char *p;
 
-    if (*used + len + 1u > NODE_POOL_BYTES) {
+    if (*used + len + 1u > n->pool_cap) {
         return NULL;
     }
     p = n->pool + *used;
@@ -30,7 +30,7 @@ static int bad(char *err, size_t cap, const char *msg)
     return -1;
 }
 
-static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used, size_t *pts_used, char *err, size_t errcap)
+static int read_element(const node_scene_ws *n, ncbor_r *r, weave_element *e, size_t *pool_used, size_t *pts_used, char *err, size_t errcap)
 {
     uint64_t pairs, i;
 
@@ -86,7 +86,7 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
         } else if (ncbor_text_is(k, kl, "points")) {
             uint64_t cnt, j;
             if (ncbor_r_array(r, &cnt) != 0) { return bad(err, errcap, "scene: bad points"); }
-            if (*pts_used + cnt > WEAVE_MAX_POINT_INTS) { return bad(err, errcap, "scene: too many polyline points for this node"); }
+            if (*pts_used + cnt > n->pts_cap) { return bad(err, errcap, "scene: too many polyline points for this node"); }
             e->points = n->pts + *pts_used;
             for (j = 0; j < cnt; ++j) {
                 int64_t iv;
@@ -108,6 +108,19 @@ static int read_element(node *n, ncbor_r *r, weave_element *e, size_t *pool_used
 }
 
 int node_scene_decode(node *n, ncbor_r *r, weave_scene *out, char *err, size_t errcap)
+{
+    node_scene_ws ws;
+
+    ws.els = n->els;
+    ws.els_cap = NODE_MAX_ELEMENTS;
+    ws.pts = n->pts;
+    ws.pts_cap = WEAVE_MAX_POINT_INTS;
+    ws.pool = n->pool;
+    ws.pool_cap = NODE_POOL_BYTES;
+    return node_scene_decode_ws(&ws, r, out, err, errcap);
+}
+
+int node_scene_decode_ws(const node_scene_ws *n, ncbor_r *r, weave_scene *out, char *err, size_t errcap)
 {
     uint64_t pairs, i;
     size_t pool_used = 0, pts_used = 0;
@@ -131,7 +144,7 @@ int node_scene_decode(node *n, ncbor_r *r, weave_scene *out, char *err, size_t e
         } else if (ncbor_text_is(k, kl, "elements")) {
             uint64_t cnt, j;
             if (ncbor_r_array(r, &cnt) != 0) { return bad(err, errcap, "scene: bad elements"); }
-            if (cnt > NODE_MAX_ELEMENTS) { return bad(err, errcap, "scene: more elements than this node can hold"); }
+            if (cnt > n->els_cap) { return bad(err, errcap, "scene: more elements than this node can hold"); }
             for (j = 0; j < cnt; ++j) {
                 if (read_element(n, r, &n->els[j], &pool_used, &pts_used, err, errcap) != 0) {
                     return -1;

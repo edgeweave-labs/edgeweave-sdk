@@ -41,7 +41,7 @@ static const ew_kind_def *kind_def(const char *kind)
     return NULL;
 }
 
-/* 契約的權限類別（read、control、capture、network）換成 app 的權限類別（EW_PERM_*）；沒有對應的（讀數據不用問）回 -1。和 Hub 的 hub/devbind.py 同一張表。 */
+/* 契約的權限類別（read、control、capture、network、overlay、mic）換成 app 的權限類別（EW_PERM_*）；沒有對應的（讀數據不用問）回 -1。和 Hub 的 hub/devbind.py 同一張表。 */
 static int perm_of_kind(const char *kind)
 {
     const ew_kind_def *d = kind_def(kind);
@@ -53,6 +53,12 @@ static int perm_of_kind(const char *kind)
     }
     if (strcmp(d->permission, "network") == 0) {
         return EW_PERM_NET;
+    }
+    if (strcmp(d->permission, "overlay") == 0) {
+        return EW_PERM_OVERLAY;
+    }
+    if (strcmp(d->permission, "mic") == 0) {
+        return EW_PERM_MIC;
     }
     return -1;
 }
@@ -646,7 +652,7 @@ static void put_identity(ncbor_w *w, const ew_app_def *def)
 /* bind 的 args：app 的身分、主人答的權限、needs、本機自己的提供者。放不下回 0。 */
 static size_t build_bind_args(ew_system *s, const ew_app_def *def, uint8_t *out, size_t cap)
 {
-    static const int perms[EW_PERM_COUNT] = {EW_PERM_NET, EW_PERM_NOTIFY, EW_PERM_CONTROL};
+    static const int perms[EW_PERM_COUNT] = {EW_PERM_NET, EW_PERM_NOTIFY, EW_PERM_CONTROL, EW_PERM_OVERLAY, EW_PERM_MIC};
     ncbor_w w;
     unsigned i;
 

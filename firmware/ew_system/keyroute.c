@@ -98,8 +98,8 @@ int ew_keyroute_key(ew_keyroute *kr, int pkey, int code, ew_kact out[], int max)
     if (role <= EW_ROLE_HOME || role >= EW_ROLE_COUNT) {
         return 0;
     }
-    if (role == EW_ROLE_ASSISTANT) {    /* 助理鍵：系統自己用（打開個人助理），app 看不到這顆鍵；不刷新畫面 */
-        return code == EW_KEY_CLICK ? put(out, n, max, EW_KACT_ASSISTANT, role, code, pkey) : 0;
+    if (role == EW_ROLE_ASSISTANT) {    /* The side key: the system's (an app never gets it as a button). Every event is an action; what it does depends on the app in front (ew_system.c, overlay.c). */
+        return put(out, n, max, EW_KACT_ASSISTANT, role, code, pkey);
     }
     if (kr->soft & (1u << pkey)) {      /* app 自訂的軟鍵（sys.softkeys）：click／long 是 app 的 press，down／up 吃掉；全域的上一頁／下一頁不送 */
         return (code == EW_KEY_CLICK || code == EW_KEY_LONG) ? put(out, n, max, EW_KACT_SOFTKEY, role, code, pkey) : 0;

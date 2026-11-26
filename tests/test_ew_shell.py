@@ -100,8 +100,8 @@ class KeyRoutingFollowsTheShell(unittest.TestCase):
     def test_the_assistant_key_is_the_system_s_and_the_app_does_not_see_it(self):
         _, _, kr = self.route()
         self.assertEqual(self.key(kr, 3, CLICK), [(KACT_ASSISTANT, ASSISTANT, CLICK, 3)])
-        self.assertEqual(self.key(kr, 3, LONG), [])
-        self.assertEqual(self.key(kr, 3, DOWN), [])
+        for code in (DOWN, UP, LONG):              # every event of the key is an action: what it does depends on the app in front (ew_system.c, overlay.c), the route only says it is the system's
+            self.assertEqual(self.key(kr, 3, code), [(KACT_ASSISTANT, ASSISTANT, code, 3)])
 
     def test_a_table_cannot_take_the_system_keys_away(self):
         keys, _, kr = self.route()

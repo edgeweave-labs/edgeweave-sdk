@@ -20,13 +20,22 @@ static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
 static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post", "clear"};
 static const char *const M_CHROME[] = {"set", "get"};
-static const char *const M_APP[] = {"get", "keep_awake"};
+static const char *const M_APP[] = {"get", "keep_awake", "page"};
 static const char *const M_NETSTATUS[] = {"get"};
 static const char *const M_NETHTTP[] = {"request", "get"};
 static const char *const M_NETWIFI[] = {"scan", "saved", "join", "forget"};
 static const char *const M_HAPTIC[] = {"play"};
 static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
+#if EW_CAP_SYS_OVERLAY
+static const char *const M_OVERLAY[] = {"open", "show", "close"};
+#endif
+#if EW_CAP_SYS_INSPECT
+static const char *const M_INSPECT[] = {"at"};
+#endif
+#if EW_CAP_SYS_CAPTURE
+static const char *const M_CAPTURE[] = {"screen"};
+#endif
 static const char *const M_UPDATE[] = {"state", "cancel", "ack"};
 static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage", "app_perm", "app_remove", "app_rollback"};
 static const uint8_t k_empty_spec[] = {0xa0};
@@ -163,6 +172,15 @@ void ew_apphost_build_caps(ew_system *s)
     if (s->p.wifi != NULL) {                              /* 沒有 Wi-Fi 可選的平台：net.wifi 不出現（只有系統 app 叫得動，一般 app 叫它回 denied） */
         add_cap(s, "wifi", "net.wifi", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETWIFI, 4);
     }
+#if EW_CAP_SYS_OVERLAY
+    add_cap(s, "overlay", "sys.overlay", k_empty_spec, sizeof(k_empty_spec), EW_PROV_OVERLAY, EW_ROLE_NONE, M_OVERLAY, 3);
+#endif
+#if EW_CAP_SYS_INSPECT
+    add_cap(s, "inspect", "sys.inspect", k_empty_spec, sizeof(k_empty_spec), EW_PROV_INSPECT, EW_ROLE_NONE, M_INSPECT, 1);
+#endif
+#if EW_CAP_SYS_CAPTURE
+    add_cap(s, "capture", "sys.capture", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAPTURE, EW_ROLE_NONE, M_CAPTURE, 1);
+#endif
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
         add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);
     }
@@ -495,6 +513,8 @@ void ew_apphost_reset_app(ew_system *s)
     s->nhandles = 0;
     s->fail[0] = '\0';
     s->lastshow_len = 0;
+    s->page[0] = '\0';                       /* the page name and the launch arguments belong to this run of the app */
+    s->launch_len = 0;
     ew_softkeys_clear(s);                   /* 軟鍵的標籤跟著 app：換前景就沒了（新 app 自己再設） */
     ew_pivot_init(&s->pivot);
     s->pivot_swallow = 0;
@@ -747,6 +767,10 @@ static int do_call(ew_system *s, ew_pending *c)
             reply_error(s, c->id, "bad_args: cannot encode the arguments");
             return 0;
         }
+        if (ew_overlay_is_open(s) && strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0) {
+            reply_error(s, c->id, "not_supported: display.scene.show: an overlay draws with sys.overlay.show");
+            return 0;
+        }
         {
             const int is_show = strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0;
             const uint8_t *out_args = s->argbuf;
@@ -800,6 +824,21 @@ static int do_call(ew_system *s, ew_pending *c)
     case EW_PROV_HAPTIC:
         rlen = ew_prov_haptic(s, c->method, c->args, c->args_len);
         break;
+#if EW_CAP_SYS_OVERLAY
+    case EW_PROV_OVERLAY:
+        rlen = ew_prov_overlay(s, c->method, c->args, c->args_len);
+        break;
+#endif
+#if EW_CAP_SYS_INSPECT
+    case EW_PROV_INSPECT:
+        rlen = ew_prov_inspect(s, c->method, c->args, c->args_len);
+        break;
+#endif
+#if EW_CAP_SYS_CAPTURE
+    case EW_PROV_CAPTURE:
+        rlen = ew_prov_capture(s, c->method, c->args, c->args_len);
+        break;
+#endif
     case EW_PROV_UPDATE:
         rlen = ew_prov_update(s, c->method, c->args, c->args_len);
         break;
@@ -935,15 +974,20 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
 
 /* The last scene of the foreground app (as the app sent it, nothing added) composed again and shown: a new minute (the status bar, the clock block of the lock screen), the unread count or the
  * connection changed (chrome.c), the settings button "clear afterimage" (refresh = "full"). Nothing happens when the foreground is not an app or the app has not drawn yet. */
-void ew_present_last(ew_system *s, const char *refresh)
+int ew_present_last_ex(ew_system *s, const char *refresh, char *err, size_t err_cap)
 {
     const ew_cap *screen = NULL;
     const uint8_t *src = s->lastshow;
     size_t alen = s->lastshow_len, rlen = 0, clen;
     unsigned i;
+    const uint8_t *okv;
+    size_t okn;
 
+    if (err != NULL && err_cap > 0) {
+        err[0] = '\0';
+    }
     if (s->fg_kind != EW_FG_APP || s->lastshow == NULL || s->lastshow_len == 0) {
-        return;
+        return -1;
     }
     for (i = 0; i < s->nlcaps; ++i) {
         if (strcmp(s->lcaps[i].kind, "display.scene") == 0) {
@@ -952,14 +996,40 @@ void ew_present_last(ew_system *s, const char *refresh)
         }
     }
     if (screen == NULL) {
-        return;
+        return -1;
     }
     clen = ew_scene_compose(s, src, alen, refresh, s->msgbuf, EW_MSG_MAX);
     if (clen > 0 && clen <= EW_ARG_MAX) {
         src = s->msgbuf;
         alen = clen;
     }
-    if (node_local_call(s->node, screen->id, "show", src, alen, s->outbuf, EW_OUT_MAX, &rlen) == 0 && refresh != NULL && strcmp(refresh, "full") == 0) {
+    if (node_local_call(s->node, screen->id, "show", src, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
+        return 0;
+    }
+    if (refresh != NULL && strcmp(refresh, "full") == 0) {
         ++s->full_refreshes;
     }
+    if (ew_cbor_map_find(s->outbuf, rlen, "ok", &okv, &okn) == 0 && okn == 1 && okv[0] == 0xf5) {
+        return 1;
+    }
+    if (err != NULL && err_cap > 0) {                  /* the node's reason, as text */
+        const uint8_t *ev;
+        size_t en;
+        ncbor_r r;
+        const char *txt;
+        size_t tl;
+
+        if (ew_cbor_map_find(s->outbuf, rlen, "error", &ev, &en) == 0) {
+            ncbor_r_init(&r, ev, en);
+            if (ew_r_str(&r, &txt, &tl) == 0) {
+                snprintf(err, err_cap, "%.*s", (int)tl, txt);
+            }
+        }
+    }
+    return 0;
+}
+
+void ew_present_last(ew_system *s, const char *refresh)
+{
+    (void)ew_present_last_ex(s, refresh, NULL, 0);
 }

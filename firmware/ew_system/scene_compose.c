@@ -172,8 +172,23 @@ static int key_is(const char *k, size_t kl, const char *name)
     return kl == strlen(name) && memcmp(k, name, kl) == 0;
 }
 
-/* The scene map with the items appended to its elements. */
-static int put_scene(ncbor_r *r, ncbor_w *w, const ew_items *c)
+/* How many elements the scene of a show's args map has; -1 when there is no scene or it is not readable. */
+int ew_scene_element_count(const uint8_t *args, size_t n)
+{
+    const uint8_t *sc, *el;
+    size_t scn, eln;
+    ncbor_r r;
+    uint64_t count;
+
+    if (ew_cbor_map_find(args, n, "scene", &sc, &scn) != 0 || ew_cbor_map_find(sc, scn, "elements", &el, &eln) != 0) {
+        return -1;
+    }
+    ncbor_r_init(&r, el, eln);
+    return ncbor_r_array(&r, &count) == 0 ? (int)count : -1;
+}
+
+/* The scene map with the items appended to its elements, then the overlay's elements (raw items, `ovn` of them) when an overlay is open. */
+static int put_scene(ncbor_r *r, ncbor_w *w, const ew_items *c, const uint8_t *ov, size_t ovlen, unsigned ovn)
 {
     uint64_t pairs, i;
 
@@ -194,7 +209,7 @@ static int put_scene(ncbor_r *r, ncbor_w *w, const ew_items *c)
             if (ncbor_r_array(r, &count) != 0) {
                 return -1;
             }
-            ncbor_w_array(w, count + c->n);
+            ncbor_w_array(w, count + c->n + ovn);
             st = r->pos;
             for (e = 0; e < count; ++e) {
                 if (ncbor_r_skip(r) != 0) {
@@ -203,6 +218,9 @@ static int put_scene(ncbor_r *r, ncbor_w *w, const ew_items *c)
             }
             ncbor_w_raw(w, r->p + st, r->pos - st);
             put_items(w, c);
+            if (ovn > 0) {
+                ncbor_w_raw(w, ov, ovlen);
+            }
         } else {
             st = r->pos;
             if (ncbor_r_skip(r) != 0) {
@@ -237,6 +255,9 @@ size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *
     ncbor_w w;
     uint64_t pairs, i;
     int had_refresh = 0;
+    const uint8_t *ov = NULL;
+    size_t ovlen = 0;
+    unsigned ovn = 0;
 
     memset(&c, 0, sizeof(c));
     c.s = s;
@@ -253,10 +274,21 @@ size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *
         c.n = 0;
         c.chrome_built = 0;
     }
+    ew_overlay_scene_elements(s, &ov, &ovlen, &ovn);   /* an open overlay: its elements go on top of everything else (overlay.c) */
+    if (ovn > 0) {
+        const int app_n = ew_scene_element_count(src, n);
+
+        if (app_n < 0 || (unsigned)app_n + c.n + ovn > s->node->cfg.board->scene.max_elements) {
+            ovn = 0;                                 /* the screen cannot take them all: none is added (a scene is never trimmed); the one who asked finds out through `dropped` */
+#if EW_CAP_SYS_OVERLAY
+            s->ovl.dropped = 1;
+#endif
+        }
+    }
     if (refresh == NULL && ew_lock_wants_ambient(s) && !app_refresh_is(src, n, "full") && !app_refresh_is(src, n, "partial")) {
         refresh = "ambient";                         /* a stronger request of the app stays */
     }
-    if (c.n == 0 && refresh == NULL) {
+    if (c.n == 0 && ovn == 0 && refresh == NULL) {
         return 0;
     }
     ncbor_r_init(&r, src, n);
@@ -289,8 +321,8 @@ size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *
             continue;
         }
         ncbor_w_textn(&w, k, kl);
-        if (key_is(k, kl, "scene") && c.n > 0) {
-            if (put_scene(&r, &w, &c) != 0) {
+        if (key_is(k, kl, "scene") && (c.n > 0 || ovn > 0)) {
+            if (put_scene(&r, &w, &c, ov, ovlen, ovn) != 0) {
                 return 0;
             }
             continue;

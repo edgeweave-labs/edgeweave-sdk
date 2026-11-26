@@ -19,7 +19,7 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
     if (strcmp(method, "get") == 0) {
         const ew_app_def *d = s->fg_def;
         rt_stats st;
-        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u) + (d != NULL && s->rt != NULL ? 3u : 0u);
+        unsigned fields = 7u + (d != NULL && d->refresh_min_s > 0 ? 1u : 0u) + (d != NULL && d->refresh_max_s > 0 ? 1u : 0u) + (d != NULL && s->rt != NULL ? 3u : 0u) + (s->launch_len > 0 ? 1u : 0u);
 
         memset(&st, 0, sizeof(st));
         if (s->rt != NULL) {
@@ -58,9 +58,48 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
             ncbor_w_text(&w, "lua_limit_kb");
             ncbor_w_uint(&w, ew_fg_heap_limit(s, d) / 1024u);
         }
+        if (s->launch_len > 0) {                             /* the arguments the system started this run with (a map, for example mode) */
+            ncbor_w_text(&w, "launch");
+            ncbor_w_raw(&w, s->launch, s->launch_len);
+        }
         ncbor_w_text(&w, "ok");
         ncbor_w_bool(&w, 1);
         return w.overflow ? ew_result_error(s, "too_large") : w.len;
+    }
+    if (strcmp(method, "page") == 0) {
+        ncbor_r r;
+        uint64_t pairs, i;
+        const char *name = "";
+        size_t nl = 0;
+
+        ncbor_r_init(&r, args, n);
+        if (n == 0 || ncbor_r_map(&r, &pairs) != 0) {
+            return ew_result_error(s, "bad_args: need { name = <text> }");
+        }
+        for (i = 0; i < pairs; ++i) {
+            const char *k;
+            size_t kl;
+            if (ew_r_str(&r, &k, &kl) != 0) {
+                return ew_result_error(s, "bad_args");
+            }
+            if (kl == 4 && memcmp(k, "name", 4) == 0) {
+                if (ew_r_str(&r, &name, &nl) != 0) {
+                    return ew_result_error(s, "bad_args: name must be text");
+                }
+            } else if (ncbor_r_skip(&r) != 0) {
+                return ew_result_error(s, "bad_args");
+            }
+        }
+        if (nl >= sizeof(s->page)) {
+            return ew_result_error(s, "bad_args: a page name is at most 31 bytes");
+        }
+        memcpy(s->page, name, nl);
+        s->page[nl] = '\0';
+        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        return w.len;
     }
     if (strcmp(method, "keep_awake") == 0) {
         ncbor_r r;

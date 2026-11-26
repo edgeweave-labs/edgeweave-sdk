@@ -57,7 +57,7 @@ enum {
     EW_KACT_NONE = 0,
     EW_KACT_HOME,     /* 回首頁（系統攔截） */
     EW_KACT_NOTIFY,   /* 左鍵長按：通知中心 */
-    EW_KACT_ASSISTANT,/* 側上鍵：打開個人助理 app（id 是 assistant）；沒裝就只記一行 log，不換前景、不刷畫面 */
+    EW_KACT_ASSISTANT,/* The side key (the shell's assistant key), every event of it (code): the app that owns it is the shell's data (ew_keys.assistant_app); the system decides what the event does (overlay.c); the app is not installed = one log line, no foreground change, no redraw */
     EW_KACT_APP,      /* 把 role 的 code 事件送給前景 app（全域的上一頁／下一頁、音量鍵） */
     EW_KACT_SOFTKEY   /* app 自訂了這顆鍵（sys.softkeys）：click／long 當 press 送給前景 app，不是上一頁／下一頁 */
 };
@@ -335,7 +335,8 @@ int ew_system_app_info(const ew_system *s, unsigned i, ew_app_info *out);
 enum { EW_FG_NONE = 0, EW_FG_APP = 1, EW_FG_REMOTE = 2 };
 typedef struct {
     int fg_kind;
-    const char *fg_id;            /* 前景 app 的 id（遠端＝"~remote"；沒有＝""） */
+    const char *fg_id;            /* 前景 app 的 id（遠端＝"~remote"；沒有＝""）；有 overlay 時是被它蓋住的那個 app */
+    const char *overlay_id;       /* the app that runs as the overlay now; "" = no overlay is open (also on a board that does not declare sys.overlay) */
     char notice[160];             /* 最近一次 app 停下來的說明（空＝沒有） */
     unsigned launches;
     unsigned failures;

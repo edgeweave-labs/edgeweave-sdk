@@ -87,7 +87,14 @@ uint32_t ew_fg_heap_limit(const ew_system *s, const ew_app_def *def)
 {
     uint32_t heap = def->heap_limit != 0 ? def->heap_limit : (s->p.heap_limit != 0 ? (uint32_t)s->p.heap_limit : EW_SYS_DEFAULT_HEAP_LIMIT);
 
-    return heap > EW_SYS_MAX_HEAP_LIMIT ? EW_SYS_MAX_HEAP_LIMIT : heap;
+    heap = heap > EW_SYS_MAX_HEAP_LIMIT ? EW_SYS_MAX_HEAP_LIMIT : heap;
+#if EW_CAP_SYS_OVERLAY
+    if (s->ovl.open) {                      /* the overlay lives next to the paused foreground app: the shell gives it a smaller heap */
+        const uint32_t cap = s->p.shell->overlay.heap_limit != 0 ? s->p.shell->overlay.heap_limit : EW_OVERLAY_DEFAULT_HEAP;
+        heap = heap > cap ? cap : heap;
+    }
+#endif
+    return heap;
 }
 
 /* ---- 停掉前景 */
@@ -141,6 +148,10 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
     snprintf(notice, sizeof(notice), "『%s』停下來了：%s", def != NULL ? def->name : "App", line);
     ++s->failures;
     ew_logf(s, "app %s stopped: %s", def != NULL ? def->id : "?", line);
+    if (ew_overlay_is_open(s)) {             /* the running app is the overlay: close it and the foreground app goes on (no notice, no home) */
+        ew_overlay_close(s, "error");
+        return;
+    }
     ew_fg_stop(s);
     if (s->pass_active) {                    /* 首頁之前的快照更新（pass）出錯：只記 log，不打擾畫面，接著跑下一個 */
         ew_fg_go_home(s, NULL);
@@ -175,6 +186,7 @@ static int pass_due(const ew_system *s)
 }
 
 static void launch_ex(ew_system *s, const char *id, const char *notice, int pass);
+static void start_app(ew_system *s, const ew_app_def *def, const char *notice, int pass);
 
 void ew_fg_go_home(ew_system *s, const char *notice)
 {
@@ -242,6 +254,7 @@ static void lock_set(ew_system *s, int on)
 void ew_fg_standby(ew_system *s, int on)
 {
     if (on) {
+        ew_overlay_close(s, "lock");               /* the lock screen replaces the foreground app; an overlay over it goes first */
         if (s->standby || ew_app_find(s, EW_LOCK_APP_ID) == NULL) {
             lock_set(s, s->standby);
             return;
@@ -280,11 +293,8 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
 {
     const ew_app_def *def;
     char why[160], nbuf[sizeof(s->notice)];
-    rt_platform pl;
-    rt_limits lim;
-    rt *r;
-    size_t heap, len;
 
+    ew_overlay_close(s, "switch");           /* another app is going to the front: an overlay over the old one goes first */
     if (strcmp(id, "~remote") == 0) {
         lock_set(s, 0);
         ew_fg_open_remote(s);
@@ -312,6 +322,23 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     if (ew_apphost_bind(s, def, why, sizeof(why)) != 0) {
         fail_app(s, def, why);
         return;
+    }
+    start_app(s, def, notice, pass);
+}
+
+/* The common tail of a start: chrome, permissions, store, the Lua state, the init message, the first turn. The foreground app (or the overlay, ew_fg_start_overlay) is `def`; the old one is gone. */
+static void start_app(ew_system *s, const ew_app_def *def, const char *notice, int pass)
+{
+    char why[160];
+    rt_platform pl;
+    rt_limits lim;
+    rt *r;
+    size_t heap, len;
+
+    if (s->next_launch_len > 0) {            /* the launch arguments the one who started this app gave (sys.app.get: launch) */
+        memcpy(s->launch, s->next_launch, s->next_launch_len);
+        s->launch_len = s->next_launch_len;
+        s->next_launch_len = 0;
     }
     ew_chrome_reset(s, def);                /* 外框回到 app.toml 的預設；權限、weave.store 讀進來；整分鐘從現在算起 */
     ew_perm_load(s, def);
@@ -342,7 +369,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     s->rt = r;
     ew_unlock(s);
     s->fg_kind = EW_FG_APP;
-    s->lock_ui = strcmp(id, EW_LOCK_APP_ID) == 0;   /* the clock block and the ambient hint go with the lock screen app */
+    s->lock_ui = strcmp(def->id, EW_LOCK_APP_ID) == 0;   /* the clock block and the ambient hint go with the lock screen app */
     s->launch_pass = pass;
     len = ew_apphost_init_msg(s, def, notice);
     if (len == 0) {
@@ -391,7 +418,14 @@ static void after_turn_inner(ew_system *s)
         if (s->home_posted != s->home_taken) {       /* 左鍵點過了（可能正在中止一個忙的 app）：回首頁，不算 app 的錯 */
             ++s->home_taken;
             ++s->home_skip;
-            ew_fg_go_home(s, NULL);
+            if (ew_overlay_is_open(s)) {             /* HOME closes an overlay and leaves the foreground app where it is */
+                ew_overlay_close(s, "home");
+            } else {
+                ew_fg_go_home(s, NULL);
+            }
+            return;
+        }
+        if (ew_overlay_turn_end(s)) {                /* an app asked for an overlay, the overlay asked to close or quit, or it asked for another app */
             return;
         }
         if (s->fail[0] != '\0') {
@@ -437,6 +471,7 @@ void ew_fg_open_remote(ew_system *s)
     size_t alen = 0, rlen = 0;
     ncbor_w w;
 
+    ew_overlay_close(s, "switch");
     ew_lock(s);
     if (s->stash_len == 0 || s->stash == NULL) {
         ew_unlock(s);
@@ -466,3 +501,31 @@ void ew_fg_open_remote(ew_system *s)
         ew_logf(s, "cannot show the remote screen");
     }
 }
+
+/* Start `id` in the foreground with launch arguments (a CBOR map; NULL or 0 = none): the side key's long press, an app that was asked for a mode. */
+void ew_fg_launch_with(ew_system *s, const char *id, const uint8_t *launch, size_t launch_len)
+{
+    s->next_launch_len = 0;
+    if (launch != NULL && launch_len > 0 && launch_len <= sizeof(s->next_launch)) {
+        memcpy(s->next_launch, launch, launch_len);
+        s->next_launch_len = launch_len;
+    }
+    ew_fg_launch(s, id, NULL);
+    s->next_launch_len = 0;                  /* a start that did not happen (no such app) does not leave arguments for the next one */
+}
+
+#if EW_CAP_SYS_OVERLAY
+/* The overlay app, in the running-app fields that overlay.c emptied (the foreground app is parked). A failure ends the overlay again (fail_app). */
+void ew_fg_start_overlay(ew_system *s, const ew_app_def *def)
+{
+    char why[160];
+
+    ++s->launches;
+    if (ew_apphost_bind(s, def, why, sizeof(why)) != 0) {
+        s->fg_def = def;
+        fail_app(s, def, why);
+        return;
+    }
+    start_app(s, def, NULL, 0);
+}
+#endif

@@ -16,6 +16,23 @@
 #include "node_sha256.h"
 #include "ew_scene.h"
 
+/* Capability gating (docs/design/capability-gating.md): the board's declared capabilities, as EW_CAP_<KIND> macros, from the file the build generates next to the board header
+ * (-DEW_CAPS_HEADER='"board_<key>_caps.h"'). A macro that is not defined is 0: without a header no gated capability is compiled. */
+#ifdef EW_CAPS_HEADER
+#include EW_CAPS_HEADER
+#endif
+#ifndef EW_CAP_SYS_OVERLAY
+#define EW_CAP_SYS_OVERLAY 0
+#endif
+#ifndef EW_CAP_SYS_INSPECT
+#define EW_CAP_SYS_INSPECT 0
+#endif
+#ifndef EW_CAP_SYS_CAPTURE
+#define EW_CAP_SYS_CAPTURE 0
+#endif
+
+#define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
+#define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
 #define EW_MAX_LCAPS 28       /* 本機能力表 */
 #define EW_MAX_HANDLES 28     /* 一個 app 最多綁幾個能力 */
 #define EW_MAX_NEEDS 24
@@ -31,7 +48,7 @@
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -46,7 +63,9 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
 #define EW_PERM_NET 0
 #define EW_PERM_NOTIFY 1
 #define EW_PERM_CONTROL 2
-#define EW_PERM_COUNT 3
+#define EW_PERM_OVERLAY 3            /* sys.overlay, sys.inspect, sys.capture (the contract's permission class `overlay`) */
+#define EW_PERM_MIC 4                /* reserved for a capability that records sound (the contract's `mic`); no provider asks for it yet */
+#define EW_PERM_COUNT 5
 enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 
 /* App 自訂軟鍵（softkeys.c）：兩顆鍵（EW_SK_KEYS，編號 2 與 3，是哪兩顆實體鍵由 shell 決定）；窄帶高 36（最下面），標籤最多 8 個字 */
@@ -290,9 +309,89 @@ typedef struct {
     char notified[32];                   /* 「有新版」通知已經為哪個版本發過（這次開機；ew_lock 保護） */
 } ew_upd;
 
+/* The state of one running app (one "session"): the fields below belong to the app that runs now. A second session (the overlay, overlay.c) parks the foreground app by copying this block out,
+ * runs in the same fields, and puts the block back when it closes. Only these fields are copied; everything else of ew_system belongs to the system. Keep both uses of the macro in step: it is the one list. */
+#define EW_SESSION_FIELDS \
+    uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用） */ \
+    size_t lastshow_len; \
+    void *loaded[2];                     /* rt_load 剛讀進記憶體的外部 app 檔案（rt_unload 要釋放的） */ \
+    int fg_kind; \
+    const ew_app_def *fg_def; \
+    rt *rt; \
+    ew_handle handles[EW_MAX_HANDLES]; \
+    unsigned nhandles; \
+    uint8_t need_first[EW_MAX_NEEDS], need_count[EW_MAX_NEEDS];   /* 每個 need 綁到的 handle 範圍（init 訊息分組用） */ \
+    ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效）；rid＝rinfo 的索引 */ \
+    ew_rcap rinfo[EW_MAX_HANDLES]; \
+    unsigned nrinfo; \
+    uint8_t rbound;                                               /* Hub 那邊有這個 app 的綁定（結束時要 release） */ \
+    uint8_t need_local[EW_MAX_NEEDS];                             /* 每個 need 的本機提供者個數（離線時綁定的依據） */ \
+    ew_sub subs[EW_MAX_SUBS]; \
+    unsigned nsubs; \
+    ew_pending pend[EW_MAX_PENDING]; \
+    unsigned npend; \
+    char fail[160];                      /* 這一輪 app 出的錯（空＝沒有） */ \
+    int sample_req; \
+    uint32_t last_sample; \
+    uint8_t chrome_mode;                 /* EW_CHROME_* */ \
+    uint8_t chrome_back;                 /* 標題列左邊畫返回箭頭 */ \
+    char chrome_title[EW_CHROME_TITLE_MAX];   /* 空＝用 app 名稱 */ \
+    uint32_t chrome_sig;                 /* 最近一次畫上去的狀態列內容的指紋（分鐘、未讀數、網路、電量…）：變了才需要重畫 */ \
+    int16_t hit_bell[4], hit_gear[4], hit_back[4];   /* 最近一次畫上去的可點區域 { x, y, w, h }（w＝0 沒有）：系統自己處理這些點擊 */ \
+    uint8_t chrome_dirty;                /* 外框的內容（未讀數）在這一輪裡變了：這一輪處理完比對、需要才重畫 */ \
+    int chrome_touch;                    /* 一次接觸從外框區域開始：吃到放開為止，不送給 app */ \
+    const char *fg_reason;               /* 這次前景的原因（launch、unlock）：foreground 資料點帶它 */ \
+    int64_t last_minute;                 /* 最近一次發過 minute 的整分鐘（本地時間的分鐘數）；-1＝還沒有 */ \
+    uint32_t shown_gen;                  /* 前景 app 的畫面更新幾次了（show 成功就加一）：分鐘重畫外框前看它有沒有已經重畫過 */ \
+    ew_httpq_item httpq[EW_HTTPQ]; \
+    unsigned nhttpq; \
+    ew_wifiop wifiop;                    /* net.wifi 排著的一件事（掃描或加入）；op＝EW_WOP_NONE 就是沒有 */ \
+    uint8_t fg_perm[EW_PERM_COUNT];      /* 前景 app 的權限（EW_PERM_*），啟動時讀進來 */ \
+    uint8_t *store; \
+    size_t store_len; \
+    int store_dirty; \
+    int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */ \
+    ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */ \
+    int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */ \
+    int launch_pass;                     /* 這一次啟動是 pass（init 的 settings 帶 pass="1"） */ \
+    char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */ \
+    char page[EW_PAGE_MAX];             /* the page name the app declared (sys.app.page); empty = none */ \
+    uint8_t launch[EW_LAUNCH_MAX];      /* the arguments the system started the app with, a CBOR map (sys.app.get: launch) */ \
+    size_t launch_len;
+
+/* The overlay (overlay.c, only when the board declares sys.overlay): a second app session next to the foreground app. While it is open the running-app fields of ew_system (EW_SESSION_FIELDS)
+ * are the overlay's and the foreground app's block sits in `parked`; `scratch` is where the overlay's block waits while the foreground's is put back for a moment (to compose, inspect, capture). */
+#if EW_CAP_SYS_OVERLAY
+typedef struct {
+    EW_SESSION_FIELDS
+} ew_sess;
+
+#define EW_OVL_MODE_MAX 16
+typedef struct {
+    uint8_t open;                        /* an overlay session is the running app */
+    uint8_t closing;                     /* ew_overlay_close is running */
+    uint8_t open_req;                    /* the foreground app asked for an overlay (sys.overlay.open): done when its turn is over */
+    uint8_t close_req;                   /* the overlay asked to be closed (sys.overlay.close): done when its turn is over */
+    uint8_t dropped;                     /* the last compose left the overlay out (the scene would have had too many elements) */
+    char open_mode[EW_OVL_MODE_MAX];     /* the `mode` of the pending open request */
+    ew_sess *parked;                     /* the foreground app's session (heap) */
+    ew_sess *scratch;                    /* the overlay's session while the foreground's is the running one (heap) */
+    uint32_t parked_gen;                 /* the foreground app's fg_gen */
+    uint8_t *scene;                      /* the elements of the overlay's last scene: concatenated CBOR items (heap) */
+    size_t scene_len;
+    unsigned n;                          /* how many elements that is */
+} ew_ovl;
+#endif
+
 struct ew_system {
     ew_sysplat p;
     node *node;
+    struct { EW_SESSION_FIELDS };        /* the running app (a C11 anonymous struct: s->rt, s->handles...) */
+    uint8_t next_launch[EW_LAUNCH_MAX];  /* the launch arguments (a CBOR map) of the next app that is started; taken by that start */
+    size_t next_launch_len;
+#if EW_CAP_SYS_OVERLAY
+    ew_ovl ovl;
+#endif
     ew_keyroute kr;
     uint32_t boot_ms;
 
@@ -301,8 +400,6 @@ struct ew_system {
     uint8_t *argbuf;                     /* 轉成 text 之後的 args */
     uint8_t *outbuf;                     /* 本機呼叫的回覆 */
     uint8_t *msgbuf;                     /* 給 app 的訊息 */
-    uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用） */
-    size_t lastshow_len;
     uint8_t *stash;                      /* 遠端 app 最後一張畫面（show 的 scene） */
     size_t stash_len;
 
@@ -325,22 +422,10 @@ struct ew_system {
     const ew_app_def *apps[EW_MAX_APPS];
     unsigned napps;
     volatile int apps_dirty;
-    void *loaded[2];                     /* rt_load 剛讀進記憶體的外部 app 檔案（rt_unload 要釋放的） */
 
     ew_inst inst;                        /* 安裝的狀態（install.c；net task 收、ui task 換上） */
 
     /* 前景 */
-    int fg_kind;
-    const ew_app_def *fg_def;
-    rt *rt;
-    ew_handle handles[EW_MAX_HANDLES];
-    unsigned nhandles;
-    uint8_t need_first[EW_MAX_NEEDS], need_count[EW_MAX_NEEDS];   /* 每個 need 綁到的 handle 範圍（init 訊息分組用） */
-    ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效）；rid＝rinfo 的索引 */
-    ew_rcap rinfo[EW_MAX_HANDLES];
-    unsigned nrinfo;
-    uint8_t rbound;                                               /* Hub 那邊有這個 app 的綁定（結束時要 release） */
-    uint8_t need_local[EW_MAX_NEEDS];                             /* 每個 need 的本機提供者個數（離線時綁定的依據） */
     uint32_t fg_gen;                                              /* 前景換過幾次 app（遠端回覆認這個，不交給新的 app） */
     uint32_t rtoken;
     ew_rcall rcalls[EW_RCALLS];                                   /* ew_lock 保護：ui task 排隊、net task 取走與回覆 */
@@ -348,26 +433,12 @@ struct ew_system {
     unsigned rop_head, rop_tail;
     ew_rdata rdq[EW_RDATAQ];
     unsigned rd_head, rd_tail;
-    ew_sub subs[EW_MAX_SUBS];
-    unsigned nsubs;
-    ew_pending pend[EW_MAX_PENDING];
-    unsigned npend;
-    char fail[160];                      /* 這一輪 app 出的錯（空＝沒有） */
     char notice[160];
     char pending_launch[40];
     char open_arg[40];                   /* sys.settings.open：設定 app 要直接停在哪個 App 的設定頁（init 時只用一次） */
     char open_op[12];                    /* sys.settings.open 的 op：remove／rollback＝直接停在那個 App 的確認頁（空＝設定頁；init 時只用一次） */
-    int sample_req;
-    uint32_t last_sample;
 
     /* 外框（chrome.c）：前景 app 的狀態列與標題列；換前景時回到 app.toml 的預設 */
-    uint8_t chrome_mode;                 /* EW_CHROME_* */
-    uint8_t chrome_back;                 /* 標題列左邊畫返回箭頭 */
-    char chrome_title[EW_CHROME_TITLE_MAX];   /* 空＝用 app 名稱 */
-    uint32_t chrome_sig;                 /* 最近一次畫上去的狀態列內容的指紋（分鐘、未讀數、網路、電量…）：變了才需要重畫 */
-    int16_t hit_bell[4], hit_gear[4], hit_back[4];   /* 最近一次畫上去的可點區域 { x, y, w, h }（w＝0 沒有）：系統自己處理這些點擊 */
-    uint8_t chrome_dirty;                /* 外框的內容（未讀數）在這一輪裡變了：這一輪處理完比對、需要才重畫 */
-    int chrome_touch;                    /* 一次接觸從外框區域開始：吃到放開為止，不送給 app */
     int bat_pct;                         /* 狀態列用的電量（快取，每分鐘與每次 sys.status 重讀） */
     int bat_charging;                    /* 同一份快取：ew_status.charging（1＝有外部供電、0＝沒有、-1＝不知道） */
     uint32_t bat_at;
@@ -377,29 +448,19 @@ struct ew_system {
     uint8_t wifi_level;                  /* Wi-Fi 訊號等級（EW_WIFI_LEVEL_*，帶遲滯：上一次的答案要留著）；Wi-Fi 沒有 IP 時清掉，下一次連線重新開始 */
 
     /* 生命週期與時間（prov_app.c） */
-    const char *fg_reason;               /* 這次前景的原因（launch、unlock）：foreground 資料點帶它 */
-    int64_t last_minute;                 /* 最近一次發過 minute 的整分鐘（本地時間的分鐘數）；-1＝還沒有 */
     volatile uint32_t keep_until_ms;     /* sys.app.keep_awake 到期的 now_ms */
     volatile uint8_t keep_on;
-    uint32_t shown_gen;                  /* 前景 app 的畫面更新幾次了（show 成功就加一）：分鐘重畫外框前看它有沒有已經重畫過 */
 
     /* 網路（prov_net.c） */
-    ew_httpq_item httpq[EW_HTTPQ];
-    unsigned nhttpq;
     int64_t last_sync;                   /* 最後一次同步（連上 Hub 的時刻：同步窗口結束、鎖定開始、即時模式的每分鐘）的 Unix 秒；0＝沒有。唯一的主人是 ew_net_mark_synced */
     volatile int net_cancel;             /* HOME 按下：進行中的請求盡快放棄 */
     ew_borrow_state borrow_state;        /* 借網路時上一次回覆給的 nonce（borrow_net.c；零＝沒有，下一個請求先去拿） */
-    ew_wifiop wifiop;                    /* net.wifi 排著的一件事（掃描或加入）；op＝EW_WOP_NONE 就是沒有 */
 
     /* 權限（perm.c）與第一次使用的詢問 */
-    uint8_t fg_perm[EW_PERM_COUNT];      /* 前景 app 的權限（EW_PERM_*），啟動時讀進來 */
     char ask_app[EW_APP_ID_MAX];         /* 等使用者回答的 app 與權限（空＝沒有）：詢問頁（ask app）從它讀 */
     uint8_t ask_perm;
 
     /* weave.store（store.c）：前景 app 的整份存放（CBOR map），啟動時讀、改了就存 */
-    uint8_t *store;
-    size_t store_len;
-    int store_dirty;
 
     /* 小工具與通知（widgets／notices 由 plat.lock 保護：Hub 上的 app 經 net task 也會發布） */
     ew_widget widgets[EW_MAX_WIDGETS];
@@ -415,15 +476,11 @@ struct ew_system {
     uint32_t lock_since;                 /* 這一次鎖定開始的時間（請求的那一刻；ew_lock 保護） */
     int standby_prev_kind;
     char standby_prev[40];
-    int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */
     int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
     unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
     int lock_clock_paused;               /* the lock screen shows --:-- instead of the time (before a deep sleep); cleared when the lock begins or ends; under ew_lock */
     volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
-    ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */
-    int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */
-    char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
     ew_lat lat;                          /* 互動的次數（ew_system.c） */
     uint8_t lat_pend;                    /* 有一個輸入（點擊、按鍵）還沒有畫面：app 把重畫留到這一輪最後（weave.defer）；畫面出來才算它的延遲（ew_system.c 的 lat_settle） */
@@ -437,7 +494,6 @@ struct ew_system {
     unsigned pass_i;
     uint32_t last_pass_ms;
     int pass_ever;
-    int launch_pass;                     /* 這一次啟動是 pass（init 的 settings 帶 pass="1"） */
     char pass_notice[160];
     unsigned passes;
     /* 設定 */
@@ -672,5 +728,41 @@ void ew_lock_clock_redraw(ew_system *s);          /* the pause of the clock chan
 /* prov_net.c */
 void ew_net_mark_synced(ew_system *s);            /* the link to the Hub was confirmed now: last_sync = now (net.status) */
 #define EW_LOCK_APP_ID "standby"                  /* the app that is the lock screen */
+
+/* ---- overlay, inspect, capture (the gated capabilities). Where the capability is not compiled the calls below are no-ops, so the files that are always compiled need no #if of their own. */
+#if EW_CAP_SYS_OVERLAY
+int ew_overlay_is_open(const ew_system *s);                                   /* an overlay session is the running app */
+int ew_overlay_open(ew_system *s, const char *app_id, const char *mode);     /* park the foreground app and start `app_id` in its own Lua state with the launch argument mode; 0 = open */
+void ew_overlay_close(ew_system *s, const char *why);                        /* stop the overlay, put the foreground app back and draw it again (sys.overlay `closed` first); no-op when none is open */
+int ew_overlay_turn_end(ew_system *s);                                       /* the end of a turn of the running app: open/close requests, quit, a launch request of the overlay; 1 = the running app changed, stop here */
+void ew_overlay_touch(ew_system *s, const ew_ev *e);                         /* a touch while an overlay is open */
+int ew_overlay_key(ew_system *s, int pkey, int code);                         /* a key event while an overlay is open (before the key route); 1 = taken */
+void ew_overlay_side_key(ew_system *s, int code);                            /* the side key: opens the overlay, starts the app, or goes to the app that has it */
+size_t ew_prov_overlay(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_overlay_scene_elements(const ew_system *s, const uint8_t **p, size_t *len, unsigned *n);   /* what scene_compose.c appends: the overlay's elements (none when no overlay is open) */
+void ew_fg_start_overlay(ew_system *s, const ew_app_def *def);                /* fgapp.c: start the overlay app in the running-app fields (the foreground app is parked) */
+void ew_overlay_with_foreground(ew_system *s, int on);                       /* 1: put the foreground app's session back for a moment (the overlay's waits in scratch); 0: undo. Pairs; no-op without an overlay */
+#else
+#define ew_overlay_is_open(s) 0
+#define ew_overlay_open(s, id, mode) (-1)
+#define ew_overlay_close(s, why) ((void)0)
+#define ew_overlay_turn_end(s) 0
+#define ew_overlay_key(s, pkey, code) 0
+#define ew_overlay_touch(s, e) ((void)0)
+#define ew_overlay_with_foreground(s, on) ((void)0)
+#define ew_overlay_scene_elements(s, p, l, n) (*(p) = NULL, *(l) = 0, *(n) = 0)
+#endif
+#if EW_CAP_SYS_INSPECT
+size_t ew_prov_inspect(ew_system *s, const char *method, const uint8_t *args, size_t n);
+#endif
+#if EW_CAP_SYS_CAPTURE
+size_t ew_prov_capture(ew_system *s, const char *method, const uint8_t *args, size_t n);
+#endif
+/* scene_compose.c */
+int ew_scene_element_count(const uint8_t *args, size_t n);                    /* the elements of the scene in a show's args map; -1 when it has none */
+/* fgapp.c: start an app with launch arguments (a CBOR map, may be NULL) */
+void ew_fg_launch_with(ew_system *s, const char *id, const uint8_t *launch, size_t launch_len);
+/* apphost.c: ew_present_last, with the reason when the node refuses the scene (err may be NULL); 1 = shown, 0 = the node refused, -1 = nothing to show */
+int ew_present_last_ex(ew_system *s, const char *refresh, char *err, size_t err_cap);
 
 #endif

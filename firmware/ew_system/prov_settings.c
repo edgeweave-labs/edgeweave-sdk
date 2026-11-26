@@ -699,11 +699,11 @@ static size_t sys_set(ew_system *s, const sargs *a)
 }
 
 /* App 的權限（唯讀；Hub 之後管「先問我」）：由它需要的能力種類推出來 */
-static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int *notify, int *control)
+static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int *notify, int *control, int *overlay)
 {
     unsigned i, j;
 
-    *net = *notify = *control = 0;
+    *net = *notify = *control = *overlay = 0;
     for (i = 0; i < def->nneeds; ++i) {
         const char *kind = def->needs[i].kind;
         const char *perm = "read";
@@ -726,6 +726,9 @@ static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int 
         }
         if (strcmp(perm, "control") == 0 && !local) {      /* 控制「別的裝置」：本機沒有、要向主機借的 control 能力 */
             *control = 1;
+        }
+        if (strcmp(perm, "overlay") == 0) {                /* 疊在畫面上、看畫面（sys.overlay、sys.inspect、sys.capture）：只有用得到的 App 才有這一列 */
+            *overlay = 1;
         }
     }
 }
@@ -776,7 +779,7 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
     }
     perm = ew_perm_key(a->key, a->keyn);
     if (perm < 0) {
-        return fail(s, "bad_args: key 要是 net、notify 或 control");
+        return fail(s, "bad_args: key 要是 net、notify、control 或 overlay");
     }
     for (state = 0; state <= EW_PERM_DENY; ++state) {
         const char *l = ew_perm_state_label(state);
@@ -800,7 +803,7 @@ static size_t sys_app(ew_system *s, const sargs *a)
     size_t bn;
     ncbor_w w;
     unsigned i, j, n_out;
-    int net, notify, control;
+    int net, notify, control, overlay;
     int home = -1;                                   /* 放在首頁：-1＝這個 app 沒有小工具 */
 
     if (!a->has_id) {
@@ -817,7 +820,7 @@ static size_t sys_app(ew_system *s, const sargs *a)
     if (def->widget_sizes != 0) {
         home = ew_widget_shown(s, def->id);          /* T8 的 ui.widget 版面：放上首頁與否 */
     }
-    perm_flags(s, def, &net, &notify, &control);
+    perm_flags(s, def, &net, &notify, &control, &overlay);
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     n_out = 6u + (home >= 0 ? 1u : 0u);
     ncbor_w_map(&w, n_out);
@@ -873,10 +876,13 @@ static size_t sys_app(ew_system *s, const sargs *a)
         ncbor_w_bool(&w, home != 0);
     }
     ncbor_w_text(&w, "perms");
-    ncbor_w_array(&w, 3);
+    ncbor_w_array(&w, overlay ? 4u : 3u);
     put_perm(&w, s, def, "連網路", net, EW_PERM_NET);
     put_perm(&w, s, def, "發通知", notify, EW_PERM_NOTIFY);
     put_perm(&w, s, def, "控制其他裝置", control, EW_PERM_CONTROL);
+    if (overlay) {
+        put_perm(&w, s, def, "疊在畫面上、看畫面", overlay, EW_PERM_OVERLAY);
+    }
     return w.overflow ? fail(s, "too_large: result does not fit") : w.len;
 }
 

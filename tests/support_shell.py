@@ -16,7 +16,8 @@ class TextPos(ctypes.Structure):
 
 class Keys(ctypes.Structure):
     _fields_ = [("nkeys", ctypes.c_int), ("role_default", ctypes.c_int8 * KEYS_MAX), ("role_vol_own", ctypes.c_int8 * KEYS_MAX),
-                ("home_pkey", ctypes.c_int8), ("home_name", ctypes.c_char_p), ("assistant_pkey", ctypes.c_int8), ("soft_pkey", ctypes.c_int8 * SK_KEYS),
+                ("home_pkey", ctypes.c_int8), ("home_name", ctypes.c_char_p), ("assistant_pkey", ctypes.c_int8), ("assistant_app", ctypes.c_char_p), ("assistant_long_mode", ctypes.c_char_p),
+                ("overlay_close_pkey", ctypes.c_int8), ("soft_pkey", ctypes.c_int8 * SK_KEYS),
                 ("soft_x", ctypes.c_int16 * SK_KEYS), ("rescue_pkey", ctypes.c_int8),
                 ("rescue_window_ms", ctypes.c_uint32), ("rescue_hold_ms", ctypes.c_uint32)]
 
@@ -35,8 +36,16 @@ class PowerProfile(ctypes.Structure):
                 ("persist_idle_ms", ctypes.c_uint32)]
 
 
+class OverlayCfg(ctypes.Structure):
+    _fields_ = [("heap_limit", ctypes.c_uint32), ("max_elements", ctypes.c_uint16)]
+
+
+class WifiProfile(ctypes.Structure):
+    _fields_ = [("good_dbm", ctypes.c_int), ("fair_dbm", ctypes.c_int), ("hyst_db", ctypes.c_int)]
+
+
 class Shell(ctypes.Structure):
-    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("title_default", ctypes.c_char_p)]
+    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
 
 
 class PowerInput(ctypes.Structure):

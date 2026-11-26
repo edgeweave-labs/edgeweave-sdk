@@ -117,3 +117,12 @@ It is split in two, and `firmware/ew_system/BOUNDARY.toml` lists every file as `
 - **The device side holds the shell and what is drawn at its factory key positions**: `firmware/ew_system/metalio/` (`metalio_shell.[ch]` with the key names and the numbers, `shutdown_screen.[ch]`), compiled by the board's own `main` component, never by the shared `ew_system_idf` component. The board layer (`firmware/idf/metalio`), the system apps (`firmware/sysapps`) and the device tests go with it.
 - **Enforcement.** `tests/test_sdk_boundary.py` checks that `BOUNDARY.toml` lists every file under `firmware/ew_system` exactly once and that every listed path exists, and scans every `sdk` file for the device's name, its key and slider constants, factory markers and panel geometry used as layout; a failure means a fact was put on the wrong side.
   `tests/test_ew_shell.py` drives the mechanisms with a shell that is not the shipped one, so a number left behind in a mechanism shows up as a wrong answer.
+
+## Capabilities the board declares decide what is compiled
+
+The system layer does not compile every provider for every board: a board that declares a capability in its profile gets the provider for it, a board that does not gets nothing of it (no code, no method table entry, no string). The rule, the files and the test are in
+[capability-gating.md](capability-gating.md). The first users are `sys.overlay`, `sys.inspect` and `sys.capture` (`overlay.c`, `inspect.c`, `capture.c`).
+
+`sys.overlay` runs a second app in its own Lua state next to the paused foreground app. It does not copy the app host: the fields of one running app (`EW_SESSION_FIELDS` in `ew_sys_priv.h`) are the overlay's while it is open and the foreground app's block is parked, and the code that
+composes, inspects or captures puts the foreground block back for a moment. What stays the system's and is never copied: the input queue, notices, widgets, the app catalogue, settings. Which app owns the side key, its long press mode, the key that closes an overlay and the overlay's heap and element
+limits are shell data (`ew_keys.assistant_app`, `assistant_long_mode`, `overlay_close_pkey`, `ew_shell.overlay`); no system-layer file names an app.

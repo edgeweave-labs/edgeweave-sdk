@@ -63,7 +63,7 @@ def load_source(path=SRC):
 
 
 def verify(c):
-    """型別參照都存在、permission 是四類之一、topic 不重疊。"""
+    """型別參照都存在、permission 是 [permissions] 的其中一類、topic 不重疊。"""
     problems = find_problems(c)
     if problems:
         raise SystemExit("契約有問題：\n  " + "\n  ".join(problems))
@@ -86,7 +86,7 @@ def find_problems(c):
             need(t, "types.%s.%s" % (n, f))
     for kind, cap in c["capabilities"].items():
         if cap["permission"] not in c["permissions"]:
-            problems.append("%s：permission %r 不是四類之一" % (kind, cap["permission"]))
+            problems.append("%s：permission %r 不在 [permissions] 裡" % (kind, cap["permission"]))
         for f, t in cap["spec"].items():
             need(t, "%s.spec.%s" % (kind, f))
         for d, dd in cap["data"].items():
@@ -269,7 +269,7 @@ def emit_api(c):
     L.append("")
     for n, fields in c["types"].items():
         L.append("- `%s`：%s" % (n, _fmt_fields(fields)))
-    L += ["", "## 權限（四類，各自 自動／先問我）", ""]
+    L += ["", "## 權限（各自 自動／先問我）", ""]
     for k, v in c["permissions"].items():
         L.append("- `%s`：%s" % (k, v))
     L += ["", "## 能力", ""]

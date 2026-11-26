@@ -48,7 +48,7 @@ The file has these parts, in this order.
 | --- | --- |
 | `contract_version` | An integer. See [Versioning](#versioning). |
 | `[topics]` | The reserved 16-bit topic numbers of the Message profile (see [Topics](#topics)). |
-| `[permissions]` | The permission classes: exactly four. |
+| `[permissions]` | The permission classes (six: `read`, `control`, `capture`, `network`, `overlay`, `mic`). |
 | `[enums]` | Named lists of strings (`ElementKind`, `Tier`, `ButtonEvent`, `WakeReason`, ...). |
 | `[colors]` | Named colours with their RGB value in screenshots and the simulator. Devices only know the *names*. |
 | `[types.<Name>]` | Structures: field name to type. |
@@ -66,7 +66,7 @@ The file has these parts, in this order.
 | `Scene`, `HostAction`, ... | A structure from `[types.*]`. Structures are strict: a field that is not defined is an error. |
 | `T?` | Optional. Only on structure fields, `spec` fields, and `args`/`result` fields; not inside `list<>` or `map<>`. |
 
-`gen.py` refuses to generate when a type refers to a name that does not exist, a capability uses a permission outside the four classes, or
+`gen.py` refuses to generate when a type refers to a name that does not exist, a capability uses a permission outside the classes of `[permissions]`, or
 the reserved topics overlap (`make gen` fails with the list of problems).
 
 Lua apps cannot tell `text` from `bytes`, integers from floats or an empty list from an empty map, so the checker the app runner uses is
@@ -78,7 +78,7 @@ A kind is named `<family>.<name>` and has up to four parts:
 
 ```toml
 [capability."audio.tone"]
-permission = "control"                       # one of the four classes in [permissions]
+permission = "control"                       # one of the classes in [permissions]
   [capability."audio.tone".methods.play]     # a method: someone calls it, there is a reply
   args   = { hz = "int", ms = "int" }
   result = { ok = "bool" }
@@ -118,7 +118,7 @@ The payload types of the reserved topics (`Manifest`, `CapDecl`, `RpcRequest`, `
 
 ### Permissions
 
-Only four classes exist; each is either *automatic* or *ask first* (a Hub-wide policy, checked on every call and every subscription, for
+Only the classes of `[permissions]` exist; each is either *automatic* or *ask first* (a Hub-wide policy, checked on every call and every subscription, for
 the platform's capabilities and for a plugin's alike).
 
 | Class | Covers |
@@ -127,6 +127,8 @@ the platform's capabilities and for a plugin's alike).
 | `control` | Controlling outputs: screens, LEDs, the speaker, actions on the host |
 | `capture` | Microphone and camera |
 | `network` | Borrowing a network connection |
+| `overlay` | Drawing over the foreground app and looking at what is on the screen (`sys.overlay`, `sys.inspect`, `sys.capture`; device-local kinds) |
+| `mic` | Reserved for a capability that records sound (nothing uses it yet; `capture` stays the class of the existing microphone-and-camera wording) |
 
 ## Versioning
 

@@ -55,6 +55,7 @@ void ew_system_free(ew_system *s)
     if (s == NULL) {
         return;
     }
+    ew_overlay_close(s, "stop");           /* an open overlay first: the running app is the overlay's, the foreground app is parked */
     ew_fg_stop(s);
     ew_remote_free(s);
     ew_free(s, s->argbuf);
@@ -506,6 +507,26 @@ static void deliver_softkey(ew_system *s, int pkey, int code)
     ew_fg_after_turn(s);
 }
 
+/* The key the shell gives to one app (ew_keys.assistant_app): with the overlay capability overlay.c decides (an overlay on a click, the app in front on a long press, the key's own events for that app);
+ * a board that does not declare sys.overlay starts the app on a click and ignores the rest. Which app it is, is the shell's data. */
+static void assistant_key(ew_system *s, int code)
+{
+#if EW_CAP_SYS_OVERLAY
+    ew_overlay_side_key(s, code);
+#else
+    const char *app = s->p.shell->keys.assistant_app;
+
+    if (code != EW_KEY_CLICK || app == NULL || app[0] == '\0') {
+        return;
+    }
+    if (ew_app_find(s, app) != NULL) {
+        ew_fg_launch(s, app, NULL);
+    } else {
+        ew_logf(s, "side key: app %s is not installed; nothing to open", app);   /* 沒裝：什麼都不做、不刷畫面 */
+    }
+#endif
+}
+
 static void apply(ew_system *s, const ew_kact *a)
 {
     switch (a->act) {
@@ -514,26 +535,31 @@ static void apply(ew_system *s, const ew_kact *a)
             --s->home_skip;
         } else {
             ++s->home_taken;
+            if (ew_overlay_is_open(s)) {     /* HOME closes an overlay and leaves the foreground app where it is */
+                ew_overlay_close(s, "home");
+                break;
+            }
             s->home_panel = 0;               /* 左鍵：永遠回到首頁那一片 */
             ew_fg_go_home(s, NULL);
         }
         break;
     case EW_KACT_NOTIFY:
+        ew_overlay_close(s, "home");                            /* the notification panel is the home app's: an overlay goes first */
         s->home_panel = 1;                                      /* 左鍵長按：首頁的通知那一片（首頁開起來時只用一次） */
         ew_fg_go_home(s, NULL);
         break;
     case EW_KACT_ASSISTANT:
-        if (ew_app_find(s, "assistant") != NULL) {
-            ew_fg_launch(s, "assistant", NULL);                 /* 側上鍵：個人助理 */
-        } else {
-            ew_logf(s, "assistant key: no assistant app is installed; nothing to open");   /* 沒裝：什麼都不做、不刷畫面 */
-        }
+        assistant_key(s, a->code);
         break;
     case EW_KACT_APP:
-        deliver_key(s, a->role, a->code);
+        if (!ew_overlay_is_open(s)) {        /* an open overlay has the paused foreground app below it: it gets no key */
+            deliver_key(s, a->role, a->code);
+        }
         break;
     case EW_KACT_SOFTKEY:
-        deliver_softkey(s, a->pkey, a->code);
+        if (!ew_overlay_is_open(s)) {
+            deliver_softkey(s, a->pkey, a->code);
+        }
         break;
     default:
         break;
@@ -662,6 +688,9 @@ static void handle_event(ew_system *s, const ew_ev *e)
         }
         break;
     case EW_EV_KEY:
+        if (ew_overlay_is_open(s) && ew_overlay_key(s, e->pkey, e->code)) {      /* the key the shell names closes an open overlay (and the foreground app does not see it) */
+            break;
+        }
         ew_keyroute_set_soft(&s->kr, ew_softkeys_mask(s));
         n = ew_keyroute_key(&s->kr, e->pkey, e->code, acts, 4);
         for (i = 0; i < n; ++i) {
@@ -680,6 +709,10 @@ static void handle_event(ew_system *s, const ew_ev *e)
             if (e->kind == 1 || e->kind == 4) {
                 s->swallow = 0;
             }
+            break;
+        }
+        if (ew_overlay_is_open(s)) {         /* an open overlay gets every touch, the status bar too (it is the foreground app's, which is paused) */
+            ew_overlay_touch(s, e);
             break;
         }
         if (ew_chrome_touch(s, e->kind, e->x, e->y)) {       /* 狀態列與標題列是系統的：鈴鐺、返回、齒輪由系統處理 */
@@ -863,6 +896,7 @@ void ew_app_data_drop(ew_system *s, const char *app_id)
 /* 它正在前景就先停掉（停的時候它的 weave.store 先存好，清資料才不會被它再寫回來）、清資料、再回首頁。 */
 void ew_system_app_removed(ew_system *s, const char *app_id)
 {
+    ew_overlay_close(s, "apps");
     const int in_front = s->fg_def != NULL && strcmp(s->fg_def->id, app_id) == 0;
 
     if (in_front) {
@@ -964,6 +998,14 @@ void ew_system_info_get(const ew_system *s, ew_system_info *out)
     memset(out, 0, sizeof(*out));
     out->fg_kind = s->fg_kind;
     out->fg_id = s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : "");
+    out->overlay_id = "";
+#if EW_CAP_SYS_OVERLAY
+    if (s->ovl.open) {                       /* the foreground app is the parked one; the running app is the overlay */
+        out->overlay_id = s->fg_def != NULL ? s->fg_def->id : "";
+        out->fg_kind = s->ovl.parked->fg_kind;
+        out->fg_id = s->ovl.parked->fg_def != NULL ? s->ovl.parked->fg_def->id : "";
+    }
+#endif
     snprintf(out->notice, sizeof(out->notice), "%s", s->notice);
     out->launches = s->launches;
     out->failures = s->failures;

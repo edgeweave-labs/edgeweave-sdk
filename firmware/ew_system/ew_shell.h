@@ -33,6 +33,10 @@ typedef struct {
     int8_t home_pkey;                   /* 永遠屬於系統的 HOME 鍵（對照表改不了；click 回首頁、long 開通知中心；app 拿不到它的任何事件）；-1＝沒有 */
     const char *home_name;              /* 畫面上怎麼稱呼 HOME 鍵（給「按○○回到首頁」那種提示用） */
     int8_t assistant_pkey;              /* 固定是個人助理的鍵（對照表改不了；app 看不到）；-1＝沒有 */
+    const char *assistant_app;          /* The app that owns that key (an app id, data of the device, never written in the system layer): a click opens it as an overlay (sys.overlay), a long press starts it in the foreground;
+                                         * while that app is the overlay or the foreground app it gets every event of the key (sys.overlay `key`). NULL = the key opens nothing and no app gets it. */
+    const char *assistant_long_mode;    /* The `mode` launch argument of a long press (sys.app.get: launch.mode); NULL = a long press starts the app without arguments. */
+    int8_t overlay_close_pkey;          /* A key besides HOME that closes an open overlay (a click on it); -1 = none. The HOME key always closes it. */
     int8_t soft_pkey[EW_SK_KEYS];       /* 軟鍵 2、3 各是哪顆實體鍵（app 設了標籤、也訂閱了 press 才算被 app 自訂）；-1＝沒有 */
     int16_t soft_x[EW_SK_KEYS];         /* 軟鍵標籤的中心 x（正對著那顆實體鍵） */
     int8_t rescue_pkey;                 /* 救援組合鍵：開機後 rescue_window_ms 之內按下這顆鍵、連續按住 rescue_hold_ms 就切到救援映像；-1＝沒有救援組合鍵 */
@@ -54,12 +58,23 @@ typedef struct {
     ew_slider slider;                   /* 解鎖的滑桿（待機 app 照同一組數字畫） */
 } ew_lock_geom;
 
+/* ---------------------------------------------------------------- overlay (sys.overlay) */
+
+#define EW_OVERLAY_DEFAULT_HEAP (512u * 1024u)    /* the Lua heap of an overlay when the shell gives none */
+#define EW_OVERLAY_DEFAULT_ELEMENTS 32u           /* the elements an overlay may draw when the shell gives none */
+
+typedef struct {
+    uint32_t heap_limit;                /* the Lua heap of the overlay's own Lua state (bytes); 0 = EW_OVERLAY_DEFAULT_HEAP. Smaller than a normal app's, it lives next to the paused foreground app. */
+    uint16_t max_elements;              /* the scene elements an overlay may draw (counted apart from the foreground scene's); 0 = EW_OVERLAY_DEFAULT_ELEMENTS */
+} ew_overlay_cfg;
+
 /* ---------------------------------------------------------------- 整份描述 */
 
 typedef struct {
     ew_keys keys;
     ew_lock_geom lock;
     ew_power_profile power;
+    ew_overlay_cfg overlay;             /* the overlay's limits; all zero = the defaults (only used when the board declares sys.overlay) */
     ew_wifi_profile wifi;               /* 狀態列 Wi-Fi 圖示的訊號門檻（dBm）與遲滯（wifi_level.h）；全 0＝這台沒有給門檻，圖示一律是「好」 */
     const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
 } ew_shell;
