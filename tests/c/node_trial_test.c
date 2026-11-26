@@ -1,0 +1,264 @@
+#define _POSIX_C_SOURCE 200809L
+/*
+ * node-trial-test: sys.firmware.trial_log / ack_trial_log through the real node_core, with the real trial log store (firmware/ew_system/ew_triallog.c) on a NOR flash model that lives outside
+ * the node (like the flash of a board: a "boot" command makes a new node on top of it) and a fake remote log. Reads commands from stdin, prints one JSON line per command for tests/test_node_trial.py:
+ *   boot hooks|nohooks|crashonly <reset>   a new node (and a new store over the same flash, told the reset reason of this boot); "nohooks" gives it no trial hooks (a board that keeps no
+ *                              trial log), "crashonly" gives it only the crash hooks (a board of the version before this one)
+ *   begin <version> <app>      this boot is a trial: the store starts a new log
+ *   log <n> <tag>              n lines go into the remote log ("<tag> line <k>")
+ *   pump <now_ms> <force>      what the board's background task does
+ *   validate                   the image was marked valid (what ota_mark_valid does)
+ *   trial <offset>             node_local_call fw.trial_log: the reply as hex
+ *   ack <id>, ack_noargs       fw.ack_trial_log
+ *   manifest                   the methods the manifest declares for sys.firmware
+ *   flash                      what the flash was asked to do so far (programs, erases, bytes) and a checksum of its content
+ *   fail read|write|none       make the flash fail
+ *   quit
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "node_core.c"
+#include "../../firmware/ew_system/ew_triallog.c"
+#include "../../firmware/ew_system/ew_triallog_node.h"
+
+#include BOARD_HEADER
+
+#define FLASH_BYTES (7u * EW_TL_SECTOR)
+
+static node N;
+static uint8_t *FB;
+static uint8_t out[4096], buf[NODE_RPC_MAX];
+
+static uint8_t FLASH[FLASH_BYTES];
+static unsigned programs, erases;
+static unsigned long program_bytes;
+static int fail_mode;                                         /* 0 none, 1 read, 2 write */
+static ew_tl TL;
+static ew_tl_node_source SRC;
+
+static struct { uint32_t seq; char text[96]; } LOG[512];
+static unsigned nlog;
+static uint32_t lognext = 1u;
+
+static void jbegin(const char *ev) { printf("{\"event\":\"%s\"", ev); }
+static void jend(void) { printf("}\n"); fflush(stdout); }
+
+static int p_connect(void *c) { (void)c; return -1; }
+static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
+static int p_recv(void *c, uint8_t *b, size_t cap, int t) { (void)c; (void)b; (void)cap; (void)t; return -1; }
+static void p_close(void *c) { (void)c; }
+static uint32_t p_now(void *c) { (void)c; return 1u; }
+static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); return 0; }
+static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
+static int p_sensor(void *c, int which, double *v) { (void)c; (void)which; (void)v; return -1; }
+static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)fb; (void)w; (void)h; (void)info; return 0; }
+static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
+static int p_get(void *c, const char *key, void *b, size_t cap) { (void)c; (void)key; (void)b; (void)cap; return -1; }
+static int p_put(void *c, const char *key, const void *b, size_t len) { (void)c; (void)key; (void)b; (void)len; return 0; }
+
+/* the NOR flash model: a program only turns 1 into 0, a page is programmed once between erases */
+static uint8_t page_programmed[FLASH_BYTES / EW_TL_PAGE];
+
+static int f_read(void *c, uint32_t off, void *b, size_t n)
+{
+    (void)c;
+    if (fail_mode == 1 || off + n > FLASH_BYTES) { return -1; }
+    memcpy(b, FLASH + off, n);
+    return 0;
+}
+
+static int f_write(void *c, uint32_t off, const void *b, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)b;
+    size_t i;
+
+    (void)c;
+    if (fail_mode == 2 || off + n > FLASH_BYTES || off / EW_TL_PAGE != (off + n - 1u) / EW_TL_PAGE || page_programmed[off / EW_TL_PAGE]) { return -1; }
+    for (i = 0; i < n; ++i) {
+        if ((FLASH[off + i] & p[i]) != p[i]) { return -1; }
+        FLASH[off + i] = p[i];
+    }
+    page_programmed[off / EW_TL_PAGE] = 1;
+    ++programs;
+    program_bytes += n;
+    return 0;
+}
+
+static int f_erase(void *c, uint32_t off)
+{
+    (void)c;
+    if (fail_mode == 2 || off % EW_TL_SECTOR != 0u || off + EW_TL_SECTOR > FLASH_BYTES) { return -1; }
+    memset(FLASH + off, 0xff, EW_TL_SECTOR);
+    memset(page_programmed + off / EW_TL_PAGE, 0, EW_TL_SECTOR / EW_TL_PAGE);
+    ++erases;
+    return 0;
+}
+
+/* the remote log: sys.log.tail's rules in short (lines after a cursor, one NUL after each) */
+static int p_log_tail(void *c, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines, char *text, size_t cap, node_logline *lines, uint32_t lines_cap, node_logread *res)
+{
+    unsigned i;
+    size_t pos = 0u;
+
+    (void)c; (void)epoch;
+    memset(res, 0, sizeof(*res));
+    res->epoch = 5u;
+    res->next = has_after ? after : 0u;
+    for (i = 0; i < nlog; ++i) {
+        const size_t l = strlen(LOG[i].text);
+
+        if (has_after && LOG[i].seq <= after) { continue; }
+        if (res->count >= max_lines || res->count >= lines_cap || pos + l + 1u > cap) { res->more = 1; break; }
+        memcpy(text + pos, LOG[i].text, l + 1u);
+        lines[res->count].seq = LOG[i].seq;
+        lines[res->count].off = (uint16_t)pos;
+        lines[res->count].len = (uint16_t)l;
+        pos += l + 1u;
+        res->next = LOG[i].seq;
+        ++res->count;
+    }
+    return 0;
+}
+
+static int h_trial_read(void *c, uint32_t offset, char *text, size_t cap, node_trial *o) { (void)c; return ew_tl_node_read(&TL, offset, text, cap, o); }
+static int h_trial_ack(void *c, uint32_t id) { (void)c; return ew_tl_node_ack(&TL, id); }
+
+/* crash hooks of the version before this one: they must keep working next to the new methods */
+static int p_crash_last(void *c, node_crash *o) { (void)c; (void)o; return 0; }
+static int p_crash_ack(void *c, uint32_t id) { (void)c; (void)id; return 0; }
+
+static void boot(int mode, const char *reset)
+{
+    node_config cfg;
+    node_platform plat;
+    size_t fb_bytes = node_fb_needed(&EDGEWEAVE_BOARD);
+    ew_tl_flash fl;
+
+    node_config_defaults(&cfg);
+    cfg.board = &EDGEWEAVE_BOARD;
+    cfg.name = "trial-test";
+    cfg.token = "";
+    cfg.awake_forever = 1;
+    cfg.fw_version = "trial-test";
+    memset(&plat, 0, sizeof(plat));
+    plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
+    plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
+    plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake;
+    plat.deep_sleep = p_sleep;
+    plat.log_tail = p_log_tail;
+    if (mode == 1 || mode == 3) { plat.crash_last = p_crash_last; plat.crash_ack = p_crash_ack; }
+    if (mode == 1) { plat.trial_read = h_trial_read; plat.trial_ack = h_trial_ack; }
+    free(FB);
+    FB = (uint8_t *)calloc(1, fb_bytes);
+    memset(&N, 0, sizeof(N));
+    if (FB == NULL || node_init(&N, &cfg, &plat, FB, fb_bytes) != 0) {
+        fprintf(stderr, "init failed\n");
+        exit(4);
+    }
+    fl.ctx = NULL; fl.read = f_read; fl.write = f_write; fl.erase = f_erase; fl.size = FLASH_BYTES;
+    if (ew_tl_init(&TL, &fl) != 0) { exit(4); }
+    SRC.log_tail = p_log_tail;
+    SRC.ctx = NULL;
+    nlog = 0u;                                                 /* a boot starts a new remote log (the real one keeps the old lines; the marker line tells them apart, tests/test_ew_triallog.py) */
+    if (mode == 1) { (void)ew_tl_end_previous(&TL, reset); }
+}
+
+static void print_hex(const uint8_t *p, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; ++i) { printf("%02x", p[i]); }
+}
+
+static void call(const char *event, const char *method, const uint8_t *args, size_t alen)
+{
+    size_t olen = 0u;
+    int rc = node_local_call(&N, "fw", method, args, alen, out, sizeof(out), &olen);
+
+    jbegin(event);
+    printf(",\"rc\":%d,\"reply\":\"", rc);
+    print_hex(out, olen);
+    printf("\"");
+    jend();
+}
+
+int main(void)
+{
+    char *line = NULL;
+    size_t cap = 0;
+
+    memset(FLASH, 0xff, sizeof(FLASH));
+    boot(1, "power_on");
+    while (getline(&line, &cap, stdin) > 0) {
+        unsigned n;
+        unsigned long v;
+        char a[64], b[64];
+        int force;
+
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strcmp(line, "quit") == 0) {
+            break;
+        } else if (sscanf(line, "boot %63s %63s", a, b) == 2) {
+            boot(strcmp(a, "hooks") == 0 ? 1 : strcmp(a, "crashonly") == 0 ? 3 : 2, b);
+            jbegin("boot"); jend();
+        } else if (sscanf(line, "begin %63s %63s", a, b) == 2) {
+            int rc = ew_tl_begin(&TL, a, b, 0u);
+            jbegin("begin"); printf(",\"rc\":%d", rc); jend();
+        } else if (sscanf(line, "log %u %63s", &n, a) == 2) {
+            unsigned k;
+            if (nlog == 0u) { snprintf(LOG[nlog].text, sizeof(LOG[nlog].text), "=== boot #7 reset=software kept=0 ==="); LOG[nlog++].seq = lognext++; }
+            for (k = 0; k < n && nlog < 512u; ++k) { snprintf(LOG[nlog].text, sizeof(LOG[nlog].text), "%s line %u", a, k); LOG[nlog++].seq = lognext++; }
+            jbegin("log"); jend();
+        } else if (sscanf(line, "pump %lu %d", &v, &force) == 2) {
+            unsigned w = ew_tl_pump(&TL, (uint32_t)v, ew_tl_node_source_read, &SRC, force);
+            jbegin("pump"); printf(",\"wrote\":%u", w); jend();
+        } else if (strcmp(line, "validate") == 0) {
+            int rc = ew_tl_validate(&TL);
+            jbegin("validate"); printf(",\"rc\":%d", rc); jend();
+        } else if (sscanf(line, "trial %lu", &v) == 1) {
+            ncbor_w w;
+
+            ncbor_w_init(&w, buf, sizeof(buf));
+            ncbor_w_map(&w, 1);
+            ncbor_w_text(&w, "offset");
+            ncbor_w_uint(&w, v);
+            call("trial", "trial_log", buf, w.len);
+        } else if (strcmp(line, "trial_noargs") == 0) {
+            call("trial", "trial_log", NULL, 0u);
+        } else if (sscanf(line, "ack %lu", &v) == 1) {
+            ncbor_w w;
+
+            ncbor_w_init(&w, buf, sizeof(buf));
+            ncbor_w_map(&w, 1);
+            ncbor_w_text(&w, "id");
+            ncbor_w_uint(&w, v);
+            call("ack", "ack_trial_log", buf, w.len);
+        } else if (strcmp(line, "ack_noargs") == 0) {
+            call("ack", "ack_trial_log", NULL, 0u);
+        } else if (strcmp(line, "manifest") == 0) {
+            uint8_t m[2048];
+            size_t len = build_manifest(&N, m, sizeof(m));
+
+            jbegin("manifest");
+            printf(",\"len\":%u,\"hex\":\"", (unsigned)len);
+            print_hex(m, len);
+            printf("\"");
+            jend();
+        } else if (strcmp(line, "flash") == 0) {
+            unsigned long sum = 5381ul;
+            size_t i;
+
+            for (i = 0; i < sizeof(FLASH); ++i) { sum = sum * 33ul + FLASH[i]; }
+            jbegin("flash");
+            printf(",\"programs\":%u,\"erases\":%u,\"bytes\":%lu,\"sum\":%lu", programs, erases, program_bytes, sum);
+            jend();
+        } else if (sscanf(line, "fail %63s", a) == 1) {
+            fail_mode = strcmp(a, "read") == 0 ? 1 : strcmp(a, "write") == 0 ? 2 : 0;
+            jbegin("fail"); jend();
+        }
+    }
+    free(line);
+    return 0;
+}

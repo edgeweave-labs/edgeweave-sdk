@@ -102,6 +102,22 @@ typedef struct {
     char lines[NODE_CRASH_LINES][NODE_CRASH_LINE];
 } node_crash;
 
+/* ---- sys.firmware.trial_log 的讀取結果（平台的 trial_read 填；格式與容量由 firmware/ew_system/ew_triallog.h 管，欄位一一對應 ew_tl_page） */
+#define NODE_TRIAL_VERSION 32u           /* = EW_TL_VERSION */
+#define NODE_TRIAL_APP 12u               /* = EW_TL_APP */
+#define NODE_TRIAL_RESET 16u             /* = EW_TL_RESET */
+typedef struct {
+    uint32_t id;                      /* 這份證據的身分（不為 0）；ack_trial_log 帶它回來 */
+    char version[NODE_TRIAL_VERSION]; /* 試開機那個映像的版本 */
+    char app[NODE_TRIAL_APP];         /* 它的 ELF sha256 前綴 */
+    char reset[NODE_TRIAL_RESET];     /* 這次試開機怎麼結束的（之後那次開機的重置原因）；不知道是空字串 */
+    uint32_t size;                    /* 整份 log 的位元組數 */
+    uint32_t omitted;                 /* 中間被環蓋掉的位元組數 */
+    uint32_t len;                     /* 這一頁文字的位元組數（整行，每行以 \n 結尾） */
+    uint32_t next;                    /* 下一頁的 offset */
+    int more;
+} node_trial;
+
 /* ---- display_present_ex 的刷新指示（node_refresh_decide 的結果）：整頁或局部 */
 typedef struct {
     int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
@@ -286,6 +302,12 @@ typedef struct {
      * crash_ack：清掉 id 對得上的那一份，回 1；現在沒有紀錄、或現在的是另一份（id 對不上）回 0，什麼都不動；清不掉回 -1。 */
     int (*crash_last)(void *ctx, node_crash *out);
     int (*crash_ack)(void *ctx, uint32_t id);
+    /* 試開機的 log（可為 NULL＝這台不留；sys.firmware 的 trial_log／ack_trial_log 不宣告給 Hub，萬一被呼叫回 not_supported）：新映像在試用（沒被標成有效）的整段時間，平台把這次開機的 log 另外存進
+     * 自己的 flash（firmware/ew_system/ew_triallog.h），映像被標成有效（ota_mark_valid）就作廢；證據的主人是平台，node_core 只轉述，也不決定什麼時候寫。
+     * trial_read：有一份還沒被 ack 的就填 *out、把從 offset 起的整行文字放進 text（最多 cap 位元組，out->len 是實際長度）並回 1；沒有（沒有、作廢、已 ack、還在試用中）回 0；讀不出來回 -1。不清除任何東西。
+     * trial_ack：清掉 id 對得上的那一份，回 1；現在沒有、或現在的是另一份（id 對不上）回 0，什麼都不動；清不掉回 -1。 */
+    int (*trial_read)(void *ctx, uint32_t offset, char *text, size_t cap, node_trial *out);
+    int (*trial_ack)(void *ctx, uint32_t id);
     /* ---- 本機入口（系統層用；全部可為 NULL＝行為和以前完全一樣）
      * lock／unlock：兩個 task（網路 task 跑 node_run_cycle、UI task 呼叫 node_local_call）共用 node 的工作區（out、els、pool、fb…）時的互斥。
      *   node_core 在「處理一則收到的訊息、發布、node_local_call、node_local_sample、狀態存取與上屏」全程持鎖；
@@ -501,6 +523,7 @@ struct node {
     char log_text[NODE_LOG_TEXT_BYTES];
     node_logline log_lines[NODE_LOG_TAIL_MAX];
     node_crash crash;                 /* sys.firmware.last_crash 的工作區（同上，不放 stack） */
+    node_trial trial;                 /* sys.firmware.trial_log 的結果欄位（文字放 log_text：同一把鎖下的 RPC 不會同時用） */
 };
 
 /* How many bytes the framebuffer of this board needs: width*height (one byte per pixel), plus the room of the panel picture in RAM: the packed frame the next present is compared with (1, 2, 4 or

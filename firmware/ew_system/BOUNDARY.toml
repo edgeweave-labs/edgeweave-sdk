@@ -47,6 +47,9 @@
 "firmware/ew_system/overlay.c" = "sdk"          # sys.overlay (gated): a second app session drawn over the foreground app; the side key rule
 "firmware/ew_system/panic_record.c" = "sdk"
 "firmware/ew_system/panic_record.h" = "sdk"
+"firmware/ew_system/ew_triallog.c" = "sdk"          # the log of a trial boot (a new image that has not been marked valid), kept in flash until the Hub has saved it; portable, flash given by the caller
+"firmware/ew_system/ew_triallog.h" = "sdk"
+"firmware/ew_system/ew_triallog_node.h" = "sdk"          # ew_triallog on node_core: the two node_platform hooks and the remote log as a source, shared by the board layer and host_node
 "firmware/ew_system/net_route.c" = "sdk"          # which network a request goes out on: the order of the providers in one pure function
 "firmware/ew_system/net_route.h" = "sdk"
 "firmware/ew_system/perm.c" = "sdk"

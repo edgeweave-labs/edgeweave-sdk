@@ -746,13 +746,15 @@ static int do_auth(node *n)
 
 /* ------------------------------------------------------------ 能力宣告與資料 */
 
-/* 宣告給 Hub 的方法：板子表裡的方法，扣掉要平台給了 hook 才做得到的那幾個（sys.firmware 的 last_crash／ack_crash：沒有 crash_last／crash_ack 就不宣告）。
+/* 宣告給 Hub 的方法：板子表裡的方法，扣掉要平台給了 hook 才做得到的那幾個（sys.firmware 的 last_crash／ack_crash、trial_log／ack_trial_log：沒有 crash_last／crash_ack、trial_read／trial_ack 就不宣告）。
  * 不宣告而不是宣告了再回 not_supported：Hub 的宣告檢查不認得新方法時整個能力會被拒絕（舊 Hub 對新韌體的 sys.firmware），沒有這個功能的板子不該冒這個險；Hub 也不用試。 */
 static int method_declared(const node *n, const node_cap_desc *c, const char *method)
 {
     if (strcmp(c->kind, "sys.firmware") == 0) {
         if (strcmp(method, "last_crash") == 0) { return n->plat.crash_last != NULL; }
         if (strcmp(method, "ack_crash") == 0) { return n->plat.crash_ack != NULL; }
+        if (strcmp(method, "trial_log") == 0) { return n->plat.trial_read != NULL; }
+        if (strcmp(method, "ack_trial_log") == 0) { return n->plat.trial_ack != NULL; }
     }
     return 1;
 }
@@ -1851,6 +1853,123 @@ static int rpc_fw_ack_crash(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ sys.firmware 的試開機 log（trial_log／ack_trial_log） */
+
+static int rpc_fw_trial_log(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t offset = 0;
+    ncbor_w w;
+    uint32_t k, start, lines = 0u;
+    int rc;
+
+    if (n->plat.trial_read == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no trial boot log");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "offset")) {
+            if (ncbor_r_int(&r, &offset) != 0) { return reply_error(n, q->id, "bad_args: offset"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (offset < 0 || offset > 0xffffffffLL) { return reply_error(n, q->id, "bad_args: offset"); }
+    memset(&n->trial, 0, sizeof(n->trial));
+    rc = n->plat.trial_read(n->plat.ctx, (uint32_t)offset, n->log_text, sizeof(n->log_text), &n->trial);
+    if (rc < 0) {
+        return reply_error(n, q->id, "trial_log_unreadable: the trial boot log could not be read");
+    }
+    if (rc == 0 || n->trial.id == 0u) {
+        reply_head(&w, n, q->id, 1);
+        ncbor_w_text(&w, "present");
+        ncbor_w_bool(&w, 0);
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+    if (n->trial.len > sizeof(n->log_text)) { n->trial.len = (uint32_t)sizeof(n->log_text); }
+    for (k = 0; k < n->trial.len; ++k) {
+        if (n->log_text[k] == '\n') { ++lines; }
+    }
+    if (n->trial.len > 0u && n->log_text[n->trial.len - 1u] != '\n') { ++lines; }
+    n->trial.version[NODE_TRIAL_VERSION - 1u] = '\0';
+    n->trial.app[NODE_TRIAL_APP - 1u] = '\0';
+    n->trial.reset[NODE_TRIAL_RESET - 1u] = '\0';
+    reply_head(&w, n, q->id, 10);
+    ncbor_w_text(&w, "present");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, n->trial.id);
+    ncbor_w_text(&w, "version");
+    ncbor_w_text(&w, n->trial.version);
+    ncbor_w_text(&w, "app");
+    ncbor_w_text(&w, n->trial.app);
+    ncbor_w_text(&w, "reset");
+    ncbor_w_text(&w, n->trial.reset);
+    ncbor_w_text(&w, "size");
+    ncbor_w_uint(&w, n->trial.size);
+    ncbor_w_text(&w, "omitted");
+    ncbor_w_uint(&w, n->trial.omitted);
+    ncbor_w_text(&w, "next");
+    ncbor_w_uint(&w, n->trial.next);
+    ncbor_w_text(&w, "more");
+    ncbor_w_bool(&w, n->trial.more != 0);
+    ncbor_w_text(&w, "lines");
+    ncbor_w_array(&w, lines);
+    for (start = 0u, k = 0u; k < n->trial.len; ++k) {
+        if (n->log_text[k] == '\n' || k + 1u == n->trial.len) {
+            const uint32_t end = n->log_text[k] == '\n' ? k : k + 1u;
+            ncbor_w_textn(&w, n->log_text + start, end - start);
+            start = k + 1u;
+        }
+    }
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_fw_ack_trial_log(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t id = 0;
+    int have_id = 0, rc;
+    ncbor_w w;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "id")) {
+            if (ncbor_r_int(&r, &id) != 0) { return reply_error(n, q->id, "bad_args: id"); }
+            have_id = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!have_id || id <= 0 || id > 0xffffffffLL) { return reply_error(n, q->id, "bad_args: id"); }
+    if (n->plat.trial_ack == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no trial boot log");
+    }
+    rc = n->plat.trial_ack(n->plat.ctx, (uint32_t)id);
+    if (rc < 0) {
+        return reply_error(n, q->id, "trial_log_unclearable: the trial boot log could not be cleared");
+    }
+    reply_head(&w, n, q->id, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "cleared");
+    ncbor_w_bool(&w, rc == 1);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 /* ------------------------------------------------------------ sys.log（遠端 log） */
 
 static int rpc_log_tail(node *n, const rpc_req *q)
@@ -2311,6 +2430,8 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "rescue") == 0) { return rpc_fw_rescue(n, q); }
             if (strcmp(q->method, "last_crash") == 0) { return rpc_fw_last_crash(n, q); }
             if (strcmp(q->method, "ack_crash") == 0) { return rpc_fw_ack_crash(n, q); }
+            if (strcmp(q->method, "trial_log") == 0) { return rpc_fw_trial_log(n, q); }
+            if (strcmp(q->method, "ack_trial_log") == 0) { return rpc_fw_ack_trial_log(n, q); }
         }
     }
     {

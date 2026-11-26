@@ -12,12 +12,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -75,6 +75,12 @@ $(BUILD)/fw/node-crash-test: tests/c/node_crash_test.c $(FW_CORE_SRC) scene/weav
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_crash_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# sys.firmware.trial_log / ack_trial_log through node_core with the real trial log store on a NOR flash model (tests/test_node_trial.py); the driver includes node_core.c and ew_triallog.c itself
+$(BUILD)/fw/node-trial-test: tests/c/node_trial_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testmono.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h firmware/ew_system/ew_triallog.c firmware/ew_system/ew_triallog.h firmware/ew_system/ew_triallog_node.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_trial_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 
 # ---- Borrowing the host's network (firmware/ew_system/borrow_net.c, portable C): the HTTP-profile client of net.http against BorrowLink's scripted fake host (tests/c/borrow_net_test.c),
 # and the proof as a .so so that tests (ctypes) compare it with link/borrow_auth.py. The system layer's other files are not needed: the client includes only ew_http.h.

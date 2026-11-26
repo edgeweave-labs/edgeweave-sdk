@@ -176,6 +176,10 @@
 #   開機前段的 log 早被 Wi-Fi 的行擠掉，摘要與 dump 都永久遺失）：
 #   - sys.firmware 加兩個方法 last_crash（讀還沒被 ack 的當機證據）與 ack_crash（Hub 存好之後才清）；全是新方法與新結果，沒有任何既有的欄位改變。
 #   - 方向：舊 Hub 不呼叫它們（沿用讀 log 的辦法）；新 Hub 對沒宣告它們的舊韌體、或宣告了卻回 not_supported 的板子，同樣退回讀 log。所以 contract_version 不變。
+# 新版韌體試開機失敗、但沒有 panic 也要留下證據（2026-11-27，metalio-1 實測：退回舊版後舊版開機的 log 把新版那段擠掉，漏了 5765 行；連不上 Wi-Fi 或 Hub、斷電、驗證逾時都不經過 panic）：
+#   - sys.firmware 再加兩個方法 trial_log（分頁讀「試開機」那一次開機自己寫進 flash 的 log；讀不清除任何東西）與 ack_trial_log（Hub 存好之後才清）；全是新方法與新結果，沒有任何既有的欄位改變。
+#   - 證據的主人是裝置：映像處於試用（pending verify）時，裝置把這次開機的 log 另外存進 flash（不是遠端 log 的環形緩衝），映像被標成有效就停止並作廢；沒標成有效就重開機、退回舊版之後，那份還在，直到 Hub ack。
+#   - 方向：沒有這個功能的板子不宣告這兩個方法（和 last_crash 同一條規則：舊 Hub 認不得新方法會整個拒絕 sys.firmware）；舊 Hub 不呼叫它們；新 Hub 對沒宣告的節點不問。所以 contract_version 不變。
 # 借網路與 BLE 橋的裝置清單（2026-11-26，NET-2、NET-3；docs/reference/borrow-http-auth.md）：
 #   - 新增 hub.devices.ble（登記或清掉一台裝置的藍牙位址：經主機的 BLE 橋連上 Hub 的裝置，橋讀 Hub 的裝置清單決定要為誰連線）；hub.devices.list 的每台裝置多一個 ble 欄位（list<any>，沒有型別變動）。
 #   - 借網路走 BorrowLink 的 HTTP profile，不經契約：沒有新的能力種類或欄位；net.status 的 link 本來就有 borrow。
@@ -875,6 +879,23 @@ app 是當機那個映像的 ELF sha256 前綴。same_image：true＝當機的�
   [capability."sys.firmware".methods.ack_crash]
   summary = """Hub 已經把 last_crash 的證據存好：清掉 id 對得上的那一份（cleared＝true）。現在沒有紀錄、或現在的是另一份（id 對不上，例如中間又當機過一次）就什麼都不動，cleared＝false。
 清不掉回 error（證據還在，下次再讀）。沒有留當機紀錄的板子不宣告它；萬一被呼叫，回 error，以 not_supported 開頭。"""
+  args   = { id = "int" }
+  result = { ok = "bool", cleared = "bool" }
+
+  [capability."sys.firmware".methods.trial_log]
+  summary = """新版韌體「試開機」那一次開機留下、還沒被 ack 的 log（沒有就 present＝false）。裝置在映像處於試用（pending verify：重開機會退回舊版）的整段時間，把這次開機的 log 另外存進自己的 flash；
+映像被標成有效（第一次連上 Hub 並宣告成功）就停止並作廢（那一次開機成功了，不是證據）。所以有證據的情況只有：試用沒通過就重開機（連不上 Wi-Fi 或 Hub、看門狗以外的軟體重開、斷電、驗證逾時，不經過 panic 也一樣），之後 bootloader 退回的舊版開機讀得到。
+讀它不清除任何東西，Hub 存好之後呼叫 ack_trial_log 才清；有新的一次試開機就由新的取代舊的（不留兩份）。
+args.offset 是邏輯串流的位元組位置（預設 0，用上一頁的 next）。lines 是從 offset 起的整行文字（原樣，每行的格式同 sys.log），一頁最多約 2400 位元組；more＝後面還有。
+id 是這份證據的身分（不為 0，ack_trial_log 帶它回來）。version、app 是試開機那個映像的版本與 ELF sha256 前綴；reset 是這次試開機「怎麼結束的」：接下來那次開機的重置原因（power_on、software、task_wdt…；還不知道是空字串）。
+size 是整份 log 的位元組數；omitted 是中間因為環形保存被蓋掉的位元組數（開頭約 4 KB 與最後約 16 KB 一定在，超出的中間部分被丟掉，0＝全部都在）。
+正在試用中（這個映像還沒被標成有效、log 還在寫）時回 present＝false。沒有這個功能的板子不宣告它；萬一被呼叫，回 error，以 not_supported 開頭。"""
+  args   = { offset = "int?" }
+  result = { present = "bool", id = "int?", version = "text?", app = "text?", reset = "text?", size = "int?", omitted = "int?", next = "int?", more = "bool?", lines = "list<text>?" }
+
+  [capability."sys.firmware".methods.ack_trial_log]
+  summary = """Hub 已經把 trial_log 的證據存好：清掉 id 對得上的那一份（cleared＝true）。現在沒有、或現在的是另一份（id 對不上）就什麼都不動，cleared＝false。
+清不掉回 error（證據還在，下次再讀）。沒有這個功能的板子不宣告它；萬一被呼叫，回 error，以 not_supported 開頭。"""
   args   = { id = "int" }
   result = { ok = "bool", cleared = "bool" }
 

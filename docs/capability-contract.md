@@ -194,7 +194,7 @@ Strictness is unchanged for known fields and for app and CI checks. It was only 
 | `audio.tone` | Play a tone | Device | `control` |
 | `node.sleep` | "Come back in N seconds" hints, the `woke` data point, `hold` for debugging | Device that sleeps, simulated sleepy device | `control` |
 | `sys.clock` | Current date and time with its source (RTC, SNTP, host), and the `minute` event | Device, host services | `read` |
-| `sys.firmware` | Running firmware version, over-the-air write, restart, rescue, and the evidence of the last crash (`last_crash` reads it without clearing, `ack_crash` clears it once the Hub has saved it; a board that keeps no crash record does not declare the two methods) | Device | `control` |
+| `sys.firmware` | Running firmware version, over-the-air write, restart, rescue, and the evidence of the last crash (`last_crash` reads it without clearing, `ack_crash` clears it once the Hub has saved it; a board that keeps no crash record does not declare the two methods; likewise `trial_log` / `ack_trial_log` for the log of a trial boot that never became valid: the new image's own log, kept in flash while it is on trial, read the same way and cleared only after the Hub has saved it) | Device | `control` |
 | `sys.log` | Ring buffer of the device's log, readable after a reboot | Device | `read` |
 | `raster.text` | Render any text (including CJK) to a 1-bit mask | Host services; the device's system layer | `read` |
 | `photo.library` | The next photo from a folder or a web source, converted for a given screen | Host services | `read` |

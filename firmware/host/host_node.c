@@ -34,6 +34,12 @@
 
 #include BOARD_HEADER
 
+/* 試開機的 log（firmware/ew_system/ew_triallog.c）：這個檔案直接編進來，下游的建置規則不用改。 */
+#include "../ew_system/ew_triallog.c"
+#include "../ew_system/ew_triallog_node.h"
+
+static void tl_pump(int force);          /* 下面「試開機的 log」；h_log 在它前面 */
+
 typedef struct {
     int fd;
     const char *host;
@@ -74,6 +80,8 @@ typedef struct {
     int ota_gate_refuse;        /* --ota-gate-refuse N：頭 N 次 sys.firmware.begin 被平台閘門擋下（ota_deferred，像真機電量太低）；之後放行 */
     int factory_fail;           /* --factory fail：切 factory 回失敗；--factory none：不登記這個 hook（這台沒有救援映像） */
     int factory_none;
+    const char *trial_file;     /* --trial-file PATH：試開機 log 的 flash（真機是 flash 上一塊 28 KB 的區域；這裡是一個檔案，行程結束之後還在）；沒給＝這台不留試開機 log */
+    int trial_pending;          /* --trial-pending 1：這次開機像剛從 OTA 切過來、映像還沒被標成有效（sys.firmware.status 的 pending_verify）：開始存這次開機的 log，連上 Hub 被接受就作廢 */
     const char *crash_file;     /* --crash-file PATH：當機證據的檔案（真機是 flash 的 coredump 分區）；沒給＝這台不留當機紀錄。檔案由測試寫（一次「當機」），ack 才刪（見 h_crash_last／h_crash_ack） */
     uint32_t ota_expected;
     int backlight;              /* display.backlight 的現值；0＝還沒設過（冷開機是 100，深睡醒來沿用同一行程裡的值，像裝置上的 RTC 變數） */
@@ -497,6 +505,7 @@ static void h_log(void *ctx, const char *line)
     if (((host_ctx *)ctx)->verbose) {
         fprintf(stderr, "node: %s\n", line);
     }
+    tl_pump(0);                                              /* 真機是一個背景 task 每隔一下做這件事；這裡每行 log 之後做一次 */
 }
 
 /* sys.log.tail：環形緩衝是 Molt 的（molt/logring.h）；這裡只是把 node_core 的讀取結果型別對上去。 */
@@ -516,6 +525,66 @@ static int h_log_tail(void *ctx, int has_after, uint32_t after, uint32_t epoch, 
     res->count = mr.count; res->epoch = mr.epoch; res->next = mr.next; res->dropped = mr.dropped;
     res->more = mr.more; res->reset = mr.reset;
     return 0;
+}
+
+/* 試開機的 log：flash 是一個檔案（EW_TL_MIN_SECTORS 的 sector 數以上，這裡 7 個＝28 KB，和真機同大），寫入照 NOR 的規則（只能 1 寫成 0），違反就回錯，所以測試也證明了 ew_triallog 守規矩。 */
+#define TRIAL_SECTORS 7u
+
+static ew_tl TL;
+static ew_tl_node_source TLSRC;
+static FILE *TLF;
+static int tl_on;
+
+static int tl_fread(void *ctx, uint32_t off, void *buf, size_t len)
+{
+    (void)ctx;
+    return fseek(TLF, (long)off, SEEK_SET) == 0 && fread(buf, 1, len, TLF) == len ? 0 : -1;
+}
+
+static int tl_fwrite(void *ctx, uint32_t off, const void *buf, size_t len)
+{
+    uint8_t cur[EW_TL_PAGE];
+    const uint8_t *b = (const uint8_t *)buf;
+    size_t i;
+
+    if (len > sizeof(cur) || off / EW_TL_PAGE != (off + (uint32_t)len - 1u) / EW_TL_PAGE || tl_fread(ctx, off, cur, len) != 0) { return -1; }
+    for (i = 0; i < len; ++i) {
+        if ((cur[i] & b[i]) != b[i]) { return -1; }           /* 0 不能寫回 1：沒抹就寫 */
+        cur[i] = b[i];
+    }
+    return fseek(TLF, (long)off, SEEK_SET) == 0 && fwrite(cur, 1, len, TLF) == len && fflush(TLF) == 0 ? 0 : -1;
+}
+
+static int tl_ferase(void *ctx, uint32_t off)
+{
+    uint8_t ff[EW_TL_SECTOR];
+
+    (void)ctx;
+    memset(ff, 0xff, sizeof(ff));
+    return fseek(TLF, (long)off, SEEK_SET) == 0 && fwrite(ff, 1, sizeof(ff), TLF) == sizeof(ff) && fflush(TLF) == 0 ? 0 : -1;
+}
+
+static int h_trial_read(void *ctx, uint32_t offset, char *text, size_t cap, node_trial *out)
+{
+    (void)ctx;
+    return ew_tl_node_read(&TL, offset, text, cap, out);
+}
+
+static int h_trial_ack(void *ctx, uint32_t id)
+{
+    (void)ctx;
+    return ew_tl_node_ack(&TL, id);
+}
+
+static void tl_pump(int force)
+{
+    if (tl_on) { (void)ew_tl_pump(&TL, h_now(NULL), ew_tl_node_source_read, &TLSRC, force); }
+}
+
+/* 行程結束＝計畫內的重開機：把還在暫存裡的 log 寫完（被 SIGKILL 殺掉就不會，和真機斷電一樣：最後不到一個 page 與沒湊滿的暫存會遺失） */
+static void tl_at_exit(void)
+{
+    tl_pump(1);
 }
 
 /* 當機證據（真機是 ESP-IDF 的 core dump 分區；這裡是一個檔案，測試把「當機」寫進去）：每次問都重新讀檔，所以重開機（新行程）之後還在，ack 才刪。
@@ -1018,11 +1087,16 @@ static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending, char *im
     *rejected = 0;
 }
 
-static void h_ota_mark_valid(void *ctx) { ((host_ctx *)ctx)->ota_validated = 1; }
+static void h_ota_mark_valid(void *ctx)
+{
+    ((host_ctx *)ctx)->ota_validated = 1;
+    if (tl_on) { (void)ew_tl_validate(&TL); }                /* 映像標成有效：試開機的 log 作廢，不再寫 */
+}
 
 static void h_restart(void *ctx)
 {
     (void)ctx;
+    tl_pump(1);
     printf("{\"event\":\"restart\"}\n");
     fflush(stdout);
 }
@@ -1127,7 +1201,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--rescue-delay-ms MS] [--crash-file PATH] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
+            "          [--rescue-delay-ms MS] [--crash-file PATH] [--trial-file PATH] [--trial-pending 0|1] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1211,6 +1285,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--ota-ask") == 0) { G.ota_ask = atoi(v); ++i; }
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
         else if (strcmp(a, "--crash-file") == 0) { G.crash_file = v; ++i; }
+        else if (strcmp(a, "--trial-file") == 0) { G.trial_file = v; ++i; }
+        else if (strcmp(a, "--trial-pending") == 0) { G.trial_pending = atoi(v); G.ota_switched = G.trial_pending != 0; ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
         else if (strcmp(a, "--wait-ms") == 0) { cfg.wait_ms = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--linger-ms") == 0) { cfg.linger_ms = (uint32_t)atoi(v); ++i; }
@@ -1285,6 +1361,10 @@ int main(int argc, char **argv)
         plat.crash_last = h_crash_last;
         plat.crash_ack = h_crash_ack;
     }
+    if (G.trial_file != NULL) {
+        plat.trial_read = h_trial_read;
+        plat.trial_ack = h_trial_ack;
+    }
     if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
     {
         size_t fb_bytes = G.no_fb_scratch ? (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height : node_fb_needed(&EDGEWEAVE_BOARD);
@@ -1297,6 +1377,28 @@ int main(int argc, char **argv)
     }
     if (G.state_dir != NULL) {
         (void)mkdir(G.state_dir, 0700);
+    }
+    if (G.trial_file != NULL) {
+        ew_tl_flash fl;
+        uint8_t ff[EW_TL_SECTOR];
+        long have;
+
+        TLF = fopen(G.trial_file, "r+b");
+        if (TLF == NULL) { TLF = fopen(G.trial_file, "w+b"); }
+        if (TLF == NULL) { return 4; }
+        fseek(TLF, 0, SEEK_END);
+        have = ftell(TLF);
+        memset(ff, 0xff, sizeof(ff));
+        for (; have < (long)(TRIAL_SECTORS * EW_TL_SECTOR); have += (long)sizeof(ff)) { fwrite(ff, 1, sizeof(ff), TLF); }   /* 新的 flash 是全 0xFF */
+        fl.ctx = NULL; fl.read = tl_fread; fl.write = tl_fwrite; fl.erase = tl_ferase; fl.size = TRIAL_SECTORS * EW_TL_SECTOR;
+        if (ew_tl_init(&TL, &fl) != 0) { return 4; }
+        TLSRC.log_tail = h_log_tail;
+        TLSRC.ctx = &G;
+        (void)ew_tl_end_previous(&TL, G.reset != NULL ? G.reset : "power_on");      /* 上一次試開機的結局＝這次開機的重置原因 */
+        tl_on = 1;
+        if (G.trial_pending && ew_tl_begin(&TL, cfg.fw_version, "hostapp", h_now(NULL)) != 0) { return 4; }
+        atexit(tl_at_exit);
+        tl_pump(0);
     }
     for (;;) {
         if (node_run_cycle(&N) != 0) {

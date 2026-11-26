@@ -49,7 +49,8 @@ endef
 
 # NODE_HOST(binary name, board key, extra compiler flags)
 define NODE_HOST
-$(BUILD)/fw/$(1): $(SDK)/firmware/host/host_node.c $(SDK_FW_CORE_SRC) $(SDK_FW_MOLT_SRC) $(SDK_SCENE_SRC) $(SDK_FW_BL_SRC) $(BUILD)/gen/board_$(2).h $(SDK)/firmware/node_core/node_core.h
+$(BUILD)/fw/$(1): $(SDK)/firmware/host/host_node.c $(SDK_FW_CORE_SRC) $(SDK_FW_MOLT_SRC) $(SDK_SCENE_SRC) $(SDK_FW_BL_SRC) $(BUILD)/gen/board_$(2).h $(SDK)/firmware/node_core/node_core.h \
+  $(SDK)/firmware/ew_system/ew_triallog.c $(SDK)/firmware/ew_system/ew_triallog.h $(SDK)/firmware/ew_system/ew_triallog_node.h   # host_node.c includes the trial log's sources itself
 	@mkdir -p $(BUILD)/fw
 	$$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic $(3) -DBOARD_HEADER='"board_$(2).h"' $(SDK_FW_INC) \
 	  $(SDK)/firmware/host/host_node.c $(SDK_FW_CORE_SRC) $(SDK_FW_MOLT_SRC) $(SDK_SCENE_SRC) $(SDK_FW_BL_SRC) -o $$@
