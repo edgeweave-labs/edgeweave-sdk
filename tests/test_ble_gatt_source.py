@@ -105,6 +105,17 @@ class Contract(unittest.TestCase):
         for word in ("lcd349", "metalio", "e1002", "epd154", "esp_ota_", "esp_partition", "molt::", "remote_log"):
             self.assertNotIn(word, text, word)
 
+    def test_the_role_is_a_parameter_and_the_zero_value_is_the_one_that_exists(self):
+        self.assertRegex(HDR, r"EW_BLE_ROLE_PERIPHERAL = 0, EW_BLE_ROLE_CENTRAL = 1")
+        self.assertRegex(HDR, r"int role;")
+        init = re.search(r"bool ew_ble_init\(const ew_ble_cfg \*cfg\) \{(.*?)\n\}", SRC, re.S).group(1)
+        self.assertIn("cfg->role != EW_BLE_ROLE_PERIPHERAL", init)
+
+    def test_the_carriage_knows_no_profile(self):
+        text = (SRC + HDR).lower()
+        for word in ("http", "proxy", "borrow_net", "nonce", "net.http"):
+            self.assertNotIn(word, text, word)
+
     def test_the_header_names_the_required_sdkconfig(self):
         for opt in ("CONFIG_BT_NIMBLE_NVS_PERSIST", "CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING", "CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=512"):
             self.assertIn(opt, HDR)

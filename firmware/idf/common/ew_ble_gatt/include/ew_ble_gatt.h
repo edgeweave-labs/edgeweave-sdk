@@ -2,7 +2,7 @@
 /* The BorrowLink GATT carriage (PROTOCOL.md section 6): a NimBLE GATT server, the board is the peripheral and the host's BLE bridge is the central.
  *
  * One characteristic value is exactly one BorrowLink frame (seq 2 bytes, opcode 1 byte, payload); the characteristic decides the channel (Control = 0, Reliable Data = 1),
- * which is the channel number of the stream binding. So the code above this component (node_core's net hooks, borrow_net.c's link) works on the stream binding's bytes (channel 1 byte,
+ * which is the channel number of the stream binding. So the code above this component (node_core's net hooks, a profile's link) works on the stream binding's bytes (channel 1 byte,
  * length 2 bytes big-endian, frame) exactly as it does on a TCP socket; this component wraps and unwraps. RELIABLE only (v1): the Realtime characteristic is not there.
  *
  * Security: the characteristics require encryption (key size 16) and NimBLE bonding (Just Works, keys in NVS). The pairing is done once from the host (`bluetoothctl`); after it a reconnect
@@ -21,7 +21,13 @@
 extern "C" {
 #endif
 
+/* The role of this device on the link. Only the carriage is this component's business (frames, bonding, queues): it knows no profile (a borrowed network, a published reading and a pushed update are all
+ * sessions above it) and the role is a parameter, not an assumption. Only the peripheral role exists today (the zero value, so a cfg that does not set it is a peripheral); asking for another
+ * makes ew_ble_init() return false and say so in the log, until a board needs to be the central. */
+enum { EW_BLE_ROLE_PERIPHERAL = 0, EW_BLE_ROLE_CENTRAL = 1 };
+
 typedef struct {
+    int role;                      /* EW_BLE_ROLE_* */
     const char *device_name;       /* the GAP name (kept short: it goes in the scan response) */
     uint16_t adv_itvl_min;         /* advertising interval, units of 0.625 ms; 0 = 0x20 (20 ms) */
     uint16_t adv_itvl_max;         /* 0 = 0x40 (40 ms) */

@@ -343,6 +343,10 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
   if (cfg == nullptr || cfg->device_name == nullptr) {
     return false;
   }
+  if (cfg->role != EW_BLE_ROLE_PERIPHERAL) {
+    ESP_LOGE(kTag, "role %d is not supported (peripheral only)", cfg->role);
+    return false;
+  }
   g_cfg = *cfg;
   if (g_rx == nullptr) {                       // the queues and the mutex are made once and kept over ew_ble_deinit
     g_rx = xQueueCreate(kRxQueueDepth, sizeof(Frame));
