@@ -58,6 +58,34 @@ size_t ew_wifi_list_encode(const ew_wifi_list *l, uint8_t *out, size_t cap);
 /* Returns 0 and fills l, or -1 when the blob is not a list this code wrote (wrong version, wrong checksum, cut short): the caller treats the storage as unreadable. l is left empty in that case. */
 int ew_wifi_list_decode(ew_wifi_list *l, const uint8_t *blob, size_t n);
 
+/* The access point that worked last: where to knock first (0-3).
+ *
+ * A window that scans every channel spends about 2.4 s of radio on it before it even starts to join (measured on the device: scan 2.4 s, join to 4.9 s, IP 5.5 to 6.6 s). The platform remembers the access point that
+ * gave the last IP (its network name, channel and BSSID) and joins it directly; only when that fails does it scan. The memory is a value of its own, in a storage key of its own: the list's blob is not touched
+ * (the factory rescue image reads it and is never updated over the air), and it holds no password (the password is the list's). Rules:
+ *   - it is for a network the list still knows (forgetting a network ends the shortcut with it);
+ *   - a direct attempt that fails is forgotten at once (ew_wifi_last_clear): the scan that follows finds the network wherever it is now, and the next success is remembered (an access point that was changed or
+ *     moved costs one short attempt, once);
+ *   - a memory that does not decode is nothing remembered, never an error: the window scans. */
+typedef struct {
+    char ssid[EW_WIFI_SSID_MAX + 1];             /* "" = nothing remembered */
+    uint8_t channel;                              /* 1..14; 0 = nothing remembered */
+    uint8_t bssid[6];
+} ew_wifi_last;
+
+/* Largest blob ew_wifi_last_encode writes. */
+#define EW_WIFI_LAST_BLOB_MAX (3 + 6 + EW_WIFI_SSID_MAX + 4)
+
+void ew_wifi_last_clear(ew_wifi_last *a);
+/* Remember an access point that gave an IP. Returns 0, or -1 (and nothing changes) for an empty or too long name, a channel outside 1..14, or an address that is all zero or all ones. */
+int ew_wifi_last_set(ew_wifi_last *a, const char *ssid, int channel, const uint8_t *bssid);
+/* 1: join this access point directly (something is remembered and its network is still in the list); 0: scan. */
+int ew_wifi_last_direct(const ew_wifi_last *a, const ew_wifi_list *l);
+/* The blob: version byte, channel, BSSID, name length, name, and a 32-bit checksum of everything before it. Returns the size written; 0 when nothing is remembered (the caller erases the key) or cap is too small. */
+size_t ew_wifi_last_encode(const ew_wifi_last *a, uint8_t *out, size_t cap);
+/* Returns 0 and fills a, or -1 when the blob is not one this code wrote: a is cleared (nothing remembered). */
+int ew_wifi_last_decode(ew_wifi_last *a, const uint8_t *blob, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

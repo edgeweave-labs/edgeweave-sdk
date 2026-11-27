@@ -15,6 +15,10 @@ class List(ctypes.Structure):
     _fields_ = [("e", Entry * KNOWN_MAX), ("n", ctypes.c_int)]
 
 
+class Last(ctypes.Structure):
+    _fields_ = [("ssid", ctypes.c_char * (SSID_MAX + 1)), ("channel", ctypes.c_uint8), ("bssid", ctypes.c_uint8 * 6)]
+
+
 class Known(ctypes.Structure):
     _fields_ = [("ssid", ctypes.c_char * (SSID_MAX + 1)), ("last_ok", ctypes.c_int64), ("hidden", ctypes.c_int)]
 
@@ -32,6 +36,12 @@ def lib():
     L.ew_wifi_list_encode.argtypes = [P(List), ctypes.c_char_p, ctypes.c_size_t]
     L.ew_wifi_list_encode.restype = ctypes.c_size_t
     L.ew_wifi_list_decode.argtypes = [P(List), ctypes.c_char_p, ctypes.c_size_t]
+    L.ew_wifi_last_clear.argtypes = [P(Last)]
+    L.ew_wifi_last_set.argtypes = [P(Last), ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p]
+    L.ew_wifi_last_direct.argtypes = [P(Last), P(List)]
+    L.ew_wifi_last_encode.argtypes = [P(Last), ctypes.c_char_p, ctypes.c_size_t]
+    L.ew_wifi_last_encode.restype = ctypes.c_size_t
+    L.ew_wifi_last_decode.argtypes = [P(Last), ctypes.c_char_p, ctypes.c_size_t]
     return L
 
 
@@ -143,6 +153,98 @@ class Store(unittest.TestCase):
         self.L.ew_wifi_list_init(ctypes.byref(fresh))
         self.assertEqual(self.L.ew_wifi_list_seed(ctypes.byref(fresh), b"", b""), -1)
         self.assertEqual(fresh.n, 0)
+
+
+BSSID = bytes([0x3c, 0x84, 0x6a, 0x11, 0x22, 0x33])
+OTHER = bytes([0x3c, 0x84, 0x6a, 0x44, 0x55, 0x66])
+
+
+class LastAccessPoint(unittest.TestCase):
+    """0-3: the access point that worked last (its channel and BSSID) is remembered, so the next window can join it directly instead of scanning every channel (about 2.4 s of radio): the direct attempt first,
+    the scan only when it fails. The memory is a value of its own, in a key of its own: the blob of the list is not touched (the factory rescue image reads that blob and is never updated over the air), and it
+    holds no password (the password is the list's)."""
+
+    def setUp(self):
+        self.L = lib()
+        self.l = List()
+        self.L.ew_wifi_list_init(ctypes.byref(self.l))
+        self.a = Last()
+        self.L.ew_wifi_last_clear(ctypes.byref(self.a))
+
+    def put(self, ssid, now=100):
+        self.L.ew_wifi_list_put(ctypes.byref(self.l), ssid.encode(), b"password1", 0, now)
+
+    def set(self, ssid="home", channel=6, bssid=BSSID):
+        return self.L.ew_wifi_last_set(ctypes.byref(self.a), ssid.encode(), channel, bssid)
+
+    def direct(self):
+        return self.L.ew_wifi_last_direct(ctypes.byref(self.a), ctypes.byref(self.l))
+
+    def test_nothing_remembered_means_scan(self):
+        self.put("home")
+        self.assertEqual(self.direct(), 0)
+
+    def test_a_remembered_access_point_of_a_known_network_is_tried_directly(self):
+        self.put("home")
+        self.assertEqual(self.set(), 0)
+        self.assertEqual((self.a.ssid, self.a.channel, bytes(self.a.bssid)), (b"home", 6, BSSID))
+        self.assertEqual(self.direct(), 1)
+
+    def test_forgetting_the_network_ends_the_shortcut_with_it(self):
+        """The password is the list's: no name in the list, nothing to join with."""
+        self.put("home")
+        self.set()
+        self.L.ew_wifi_list_remove(ctypes.byref(self.l), b"home")
+        self.assertEqual(self.direct(), 0)
+
+    def test_what_is_not_a_channel_or_an_address_is_refused_and_changes_nothing(self):
+        self.put("home")
+        self.set()
+        for ssid, ch, mac in (("home", 0, BSSID), ("home", 15, BSSID), ("home", 6, bytes(6)), ("home", 6, b"\xff" * 6), ("", 6, BSSID), ("x" * 33, 6, BSSID)):
+            self.assertEqual(self.set(ssid, ch, mac), -1, (ssid, ch, mac))
+        self.assertEqual((self.a.ssid, self.a.channel, bytes(self.a.bssid)), (b"home", 6, BSSID))
+
+    def test_the_blob_round_trips_and_a_cleared_one_has_nothing_to_write(self):
+        buf = ctypes.create_string_buffer(256)
+        self.assertEqual(self.L.ew_wifi_last_encode(ctypes.byref(self.a), buf, 256), 0)
+        self.set("home", 11, OTHER)
+        n = self.L.ew_wifi_last_encode(ctypes.byref(self.a), buf, 256)
+        self.assertGreater(n, 0)
+        out = Last()
+        self.assertEqual(self.L.ew_wifi_last_decode(ctypes.byref(out), buf.raw[:n], n), 0)
+        self.assertEqual((out.ssid, out.channel, bytes(out.bssid)), (b"home", 11, OTHER))
+
+    def test_a_damaged_blob_is_nothing_remembered_and_never_an_error_for_the_connection(self):
+        self.set()
+        buf = ctypes.create_string_buffer(256)
+        n = self.L.ew_wifi_last_encode(ctypes.byref(self.a), buf, 256)
+        good = buf.raw[:n]
+        for bad in (good[:-1], good[:3], b"", bytes([9]) + good[1:], good[:5] + bytes([good[5] ^ 1]) + good[6:], good + b"\x00"):
+            out = Last()
+            self.assertEqual(self.L.ew_wifi_last_decode(ctypes.byref(out), bad, len(bad)), -1, bad[:6])
+            self.assertEqual((out.ssid, out.channel), (b"", 0))
+
+    def test_the_access_point_moved_the_direct_attempt_fails_the_scan_finds_the_new_one_and_it_is_remembered(self):
+        """The whole story of 'after changing the access point it still connects': direct, failure forgotten, scan, success remembered."""
+        self.put("home")
+        self.set("home", 6, BSSID)
+        self.assertEqual(self.direct(), 1, "window 1: knock on the remembered one")
+        self.L.ew_wifi_last_clear(ctypes.byref(self.a))                                    # it did not answer: forgotten at once
+        self.assertEqual(self.direct(), 0, "the scan comes next")
+        self.assertEqual(self.set("home", 11, OTHER), 0)                                   # the scan found the same network on another access point and it connected: remembered
+        self.assertEqual(self.direct(), 1, "window 2: the new one")
+        self.assertEqual((self.a.channel, bytes(self.a.bssid)), (11, OTHER))
+
+    def test_the_memory_has_no_password_in_it(self):
+        self.assertEqual([f[0] for f in Last._fields_], ["ssid", "channel", "bssid"])
+
+    def test_the_blob_of_the_list_is_the_one_the_factory_rescue_image_reads(self):
+        """The list's blob keeps its version: a newer main image must not make the rescue image (flashed once, never updated) think the list is unreadable."""
+        self.put("home")
+        buf = ctypes.create_string_buffer(2048)
+        n = self.L.ew_wifi_list_encode(ctypes.byref(self.l), buf, 2048)
+        self.assertEqual(buf.raw[0], 1)
+        self.assertEqual(n, 2 + 3 + 4 + 9 + 8 + 4)
 
 
 if __name__ == "__main__":

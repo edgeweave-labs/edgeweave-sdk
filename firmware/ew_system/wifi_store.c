@@ -212,3 +212,91 @@ int ew_wifi_list_decode(ew_wifi_list *l, const uint8_t *blob, size_t n)
     l->n = count;
     return 0;
 }
+
+/* ---- The access point that worked last (wifi_store.h) */
+
+#define LAST_VERSION 1u
+
+void ew_wifi_last_clear(ew_wifi_last *a)
+{
+    memset(a, 0, sizeof(*a));
+}
+
+static int bssid_ok(const uint8_t *b)
+{
+    int zero = 1, ones = 1, i;
+    for (i = 0; i < 6; ++i) {
+        zero = zero && b[i] == 0x00;
+        ones = ones && b[i] == 0xff;
+    }
+    return !zero && !ones;
+}
+
+int ew_wifi_last_set(ew_wifi_last *a, const char *ssid, int channel, const uint8_t *bssid)
+{
+    const size_t sl = ssid != NULL ? len_max(ssid, EW_WIFI_SSID_MAX + 1) : 0;
+
+    if (sl == 0 || sl > EW_WIFI_SSID_MAX || channel < 1 || channel > 14 || bssid == NULL || !bssid_ok(bssid)) {
+        return -1;
+    }
+    memset(a->ssid, 0, sizeof(a->ssid));
+    memcpy(a->ssid, ssid, sl);
+    a->channel = (uint8_t)channel;
+    memcpy(a->bssid, bssid, 6);
+    return 0;
+}
+
+int ew_wifi_last_direct(const ew_wifi_last *a, const ew_wifi_list *l)
+{
+    return a->channel != 0 && a->ssid[0] != '\0' && ew_wifi_list_find(l, a->ssid) >= 0;
+}
+
+size_t ew_wifi_last_encode(const ew_wifi_last *a, uint8_t *out, size_t cap)
+{
+    const size_t sl = len_max(a->ssid, EW_WIFI_SSID_MAX);
+    size_t at = 0;
+    uint32_t c;
+    int k;
+
+    if (a->channel == 0 || sl == 0 || cap < EW_WIFI_LAST_BLOB_MAX) {
+        return 0;
+    }
+    out[at++] = LAST_VERSION;
+    out[at++] = a->channel;
+    memcpy(out + at, a->bssid, 6);
+    at += 6;
+    out[at++] = (uint8_t)sl;
+    memcpy(out + at, a->ssid, sl);
+    at += sl;
+    c = crc32(out, at);
+    for (k = 0; k < 4; ++k) {
+        out[at++] = (uint8_t)(c >> (8 * k));
+    }
+    return at;
+}
+
+int ew_wifi_last_decode(ew_wifi_last *a, const uint8_t *blob, size_t n)
+{
+    uint32_t want = 0;
+    size_t sl;
+    int k;
+
+    ew_wifi_last_clear(a);
+    if (blob == NULL || n < 3 + 6 + 1 + 4 || blob[0] != LAST_VERSION) {
+        return -1;
+    }
+    sl = blob[8];
+    if (sl == 0 || sl > EW_WIFI_SSID_MAX || n != 3 + 6 + sl + 4 || blob[1] < 1 || blob[1] > 14 || !bssid_ok(blob + 2)) {
+        return -1;
+    }
+    for (k = 0; k < 4; ++k) {
+        want |= (uint32_t)blob[n - 4 + (size_t)k] << (8 * k);
+    }
+    if (crc32(blob, n - 4) != want) {
+        return -1;
+    }
+    a->channel = blob[1];
+    memcpy(a->bssid, blob + 2, 6);
+    memcpy(a->ssid, blob + 9, sl);
+    return 0;
+}
