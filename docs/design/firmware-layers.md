@@ -57,12 +57,17 @@ A newly installed image runs *pending verify*: the bootloader goes back to the o
 |---|---|---|
 | Whether the image is valid, and the rollback itself | Molt and the bootloader | `ota_mark_valid`, the restart that rolls back |
 | When to mark it valid | node_core | The one condition is "the Hub accepted this image's announcement" (the first successful round), and node_core is the only place that talks to the Hub |
-| When to give up and go back | node_core, with the numbers from the board (`node_config.trial_min_failures`, `trial_min_s`) | An image that neither crashes nor restarts would stay on trial for ever; the evidence ("this image could not connect") is node_core's rounds, so the decision is too |
+| When to give up and go back | node_core, with one number from the board (`node_config.trial_windows`) | An image that neither crashes nor restarts would stay on trial for ever; the evidence ("the network was there and this image could not use it") is node_core's rounds, so the decision is too |
 | The log of the trial boot | The board layer (`ew_trial_log.hpp`, `ew_triallog.c`) | Evidence belongs to the device until the Hub has stored it; the planned restart goes through the same `plat.restart` wrapper, so the reason is in the log it leaves |
 
-The rule is two conditions at once: **at least N rounds failed since this boot and at least T seconds of uptime (including sleep)**. Counting failures alone would send a device in use, which retries every minute, back after a few minutes of a router restart; counting time alone would
-send it back although nothing was ever tried. The restart is planned (it flushes the picture and the trial log first), waits while the owner is using the device (`plat.trial_busy`), and asks again at the next failed round. A board that does not count its sleep in `now_ms` gives
-`plat.uptime_ms`; node_core cannot measure a sleep it does not wake in. The default is 0 = never: a board opts in by giving numbers and writes the reason for them next to the numbers.
+The rule is evidence, not time. A failed round is **evidence** when the network was there and the image could not use it: the round got as far as joining a known access point that the scan saw (and the password was not the
+reason: that is the environment's, the old image fails the same), getting an IP, the session, the authentication or the announcement. It is **not** evidence when nothing was in range (the scan), when the host was not reachable (off,
+refused, no answer), when the link dropped later, or when the step is not known. Evidence is counted in **windows**, not rounds (`plat.net_window` says which window a round is in; without it every round is its own window), and
+`trial_windows` windows send the image back by a planned restart (it flushes the picture and the trial log first, and waits while the owner is using the device, `plat.trial_busy`, asking again at the next failed round).
+The numbers of the old rule (3 failed rounds and 30 minutes of uptime) are gone, and the clock that counted sleep (`plat.uptime_ms`) with them: rounds of nothing (the radio was off) and minutes of an environment that was not
+there sent a good image back an hour after it was pushed. The default is 0 = never: a board opts in with a number and writes the reason for it next to it.
+
+The owner can decide too: while the new image has not been to the Hub the system layer offers `sys.update.accept` (keep it: `node_trial_accept` marks it valid) and `sys.update.revert` (go back: `node_trial_revert` restarts at once).
 
 ## The connection has one owner
 

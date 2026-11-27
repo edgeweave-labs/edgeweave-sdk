@@ -52,7 +52,7 @@ class Base(unittest.TestCase):
 
     def boot(self, detail=1, power=None):
         n = self.n
-        n.ask("trialcfg 0 0 0", "trialcfg")
+        n.ask("trialcfg 0 0", "trialcfg")
         n.ask("pending 0", "pending")
         n.ask("detail %d" % detail, "detail")
         if power is not None:

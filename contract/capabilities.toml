@@ -206,6 +206,10 @@
 #   - New local kind audio.mic (permission class mic, which was reserved): start, stop (returns the recording as a blob), data points level and ended. A board declares it only when it has the driver (capability gating).
 #   - sys.overlay.close takes an optional `notice` (one line the system draws at the top of the foreground app once, until the next refresh).
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
+# 試用中的新映像看事實退回、使用者可以決定（2026-11-28，Metalio 階段 0 的 0-5）：
+#   - sys.update 加 accept（繼續用：新映像還沒連上主機，使用者說好，現在就標成有效）與 revert（退回舊版：立刻重開機回到舊映像）。裝置本機的方法，不送給 Hub，只有系統 app 可以呼叫。
+#   - 試用中的新映像要不要自己退回，從「失敗 3 輪且開機滿 30 分鐘」（node_config.trial_min_failures／trial_min_s，已刪）改成看證據：網路明明在、這個映像卻用不了的失敗輪，出現在 trial_windows 個不同的同步窗口。
+#     這是裝置自己的行為：沒有新的欄位，contract_version 不變。
 # 同步失敗要說實話、同步窗口要有統計（2026-11-28，Metalio 階段 0 的 0-4，contract_version 3 → 4）：
 #   - woke 的 fail_log 每筆（FailEntry）加選用的 step（FailStep?：這一輪做到哪一步，掃描、連基地台、拿 IP、連 Hub、開 session、認證、宣告、連上之後斷了）與 raw（int?：原始原因碼，例如無線電斷線的原因碼、連線的 errno；沒有就省略）。
 #     新列舉 FailStep。連不上網路之前的那幾步由平台說（node_core 平台函式表的 net_fail_detail），之後的幾步 node_core 自己知道。「沒拿到 IP」不再是平台沒說時的預設值：沒說就是 other、沒有 step、沒有 raw。
@@ -1302,6 +1306,17 @@ can_start 是現在的電量夠不夠開始更新（和 OTA 閘門同一條規�
   summary = "結果（failed、done）看過了：下次開機、下次問都不再出現。進行中的更新不受影響。"
   args   = {}
   result = { ok = "bool" }
+
+  [capability."sys.update".methods.accept]
+  summary = """繼續用：新映像在跑、但還沒連上主機（state 是 confirming），使用者選了「繼續用」——新映像現在就標成有效（bootloader 不再退回舊版），之後 state 是 done。只有 confirming 時做得到，否則 ok＝false、error 以 not_confirming 開頭。只有系統 app 可以呼叫。"""
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.update".methods.revert]
+  summary = """退回舊版：新映像在跑、但還沒連上主機（state 是 confirming），使用者選了「退回舊版」——裝置立刻重開機，bootloader 回到舊映像（主機看到版本退回，記成被退回，不再自己推這個版本）。裝置上這個呼叫不會回來。
+只有 confirming 時做得到，否則 ok＝false、error 以 not_confirming 開頭。只有系統 app 可以呼叫。"""
+  args   = {}
+  result = { ok = "bool", error = "text?" }
 
 # 主機這邊的更新：有沒有新版、現在更新（hub/firmware.py）。下載的進度與取消不在這裡（裝置自己最清楚，讀 sys.update）。
 # 呼叫方式同 hub.apps：RPC 的 to 是 Hub 的 node_id、cap 固定寫 firmware；回覆都是 {ok、code?、message、reasons}，code 是穩定的，message 是英文。

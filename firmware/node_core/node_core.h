@@ -226,9 +226,9 @@ typedef struct {
     /* net_fail_detail（可為 NULL＝平台不說）：net_connect 回非 0 之後和 net_fail 一起問：這一輪做到哪一步（WEAVE_FAILSTEP_*：掃描、連基地台、拿 IP、連 Hub）與原始原因碼（無線電的斷線原因碼、連線的 errno；沒有填 0）。
      * 連上網路之後的步驟（session、認證、宣告、中途斷線）node_core 自己知道，不問平台。node_core 只記下來隨 woke 送出，不依它做任何決定。 */
     int (*net_fail_detail)(void *ctx, int *step, int *raw);
-    /* uptime_ms（可為 NULL＝用 now_ms 從 node_init 起算）：開機以來經過的毫秒，**包含睡著的時間**。試用中的新映像要等多久才退回（node_config.trial_min_s）用它量；
-     * 平台的 now_ms 在 light sleep 時前不前進就必須給這個（node_core 在睡眠期間醒不來，不能自己補）。 */
-    uint32_t (*uptime_ms)(void *ctx);
+    /* net_window（可為 NULL＝每一輪各算一個窗口）：這一輪是在哪個同步窗口裡（不透明的編號，不同的窗口編號不同；電池板子給無線電這一次開著的編號）。試用中的新映像要退回時，證據算的是「幾個窗口」，不是「幾輪」：
+     * 一個窗口裡試了好幾輪也只是一個窗口。 */
+    uint32_t (*net_window)(void *ctx);
     /* trial_busy（可為 NULL＝隨時可以）：試用中的新映像要退回時，先問平台現在可不可以重開機：0＝可以；非 0＝使用者正在用，這一輪先不動（下一次失敗再問）。 */
     int (*trial_busy)(void *ctx);
     /* net_gate（可為 NULL＝連線隨時可以用）：「現在可不可以碰網路」只有平台說了算（電池板子上是電源迴圈：無線電關著、同步窗口之外就是不可以）。
@@ -406,12 +406,11 @@ typedef struct {
     uint32_t present_settle_ms;       /* 會睡的螢幕在 hold 生效中（連線確定還會開著）收到 show：等這麼久沒有新的請求進來才上屏（預設 NODE_PRESENT_SETTLE_MS）。
                                        * 上屏會阻塞主迴圈（電子紙約 20 秒、這段時間不回 RPC），所以要讓緊接著 show 之後的 hold 等請求先處理完、
                                        * 連續的幾張 show 也合併成最後一張，不是每張都刷。0＝收到就刷 */
-    /* 試用中的新映像太久沒被標成有效就自己退回（誰擁有試用狀態、為什麼是這兩個條件：docs/design/firmware-layers.md「The trial state」）：新映像開機後處於 pending verify，連上 Hub 並宣告成功才標成有效；
-     * 沒當機、沒重開機的話會一直停在試用，永遠不會退回舊版。這個映像開機以來至少失敗了 trial_min_failures 輪連線，**而且**已過了 trial_min_s 秒（uptime_ms），就做一次計畫內的重開機
-     * （plat.restart，會經過試開機 log 的收尾），bootloader 就退回舊版。兩個條件都要：只數次數，使用者開著螢幕時每分鐘一輪，幾分鐘就退回；只數時間，沒有失敗的證據（沒有嘗試）也退回。
-     * trial_min_failures＝0 （預設）＝不退回，行為和以前一樣。平台沒有 ota_info／ota_mark_valid（沒有回滾機制）也不會生效。 */
-    uint32_t trial_min_failures;
-    uint32_t trial_min_s;
+    /* 試用中的新映像要不要自己退回（誰擁有試用狀態、為什麼看證據不看時間：docs/design/firmware-layers.md「The trial state」）：新映像開機後處於 pending verify，連上 Hub 並宣告成功才標成有效；
+     * 沒當機、沒重開機的話會一直停在試用。證據是「網路明明在、這個映像卻用不了」的失敗輪：連得上已知的基地台卻失敗（不是密碼）、拿不到 IP、session、認證、宣告沒過；看不到基地台、主機連不上、說不清楚的都不算。
+     * 證據在 trial_windows 個不同的同步窗口（net_window）出現就做一次計畫內的重開機（plat.restart，會經過試開機 log 的收尾），bootloader 就退回舊版；不看時間，也不數輪數。
+     * trial_windows＝0 （預設）＝不退回，行為和以前一樣。平台沒有 ota_info／ota_mark_valid（沒有回滾機制）也不會生效。 */
+    uint32_t trial_windows;
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -547,8 +546,9 @@ struct node {
     int fail_code;                                    /* 下一次 finish_failed 要記的原因（WEAVE_FAILCODE_*）；記完設回 OTHER */
     int fail_step, fail_raw;                          /* ... and how far the round got (WEAVE_FAILSTEP_*) and the raw code; reset the same way */
     uint32_t rounds_ok;                               /* 自開機起，連上 Hub 的輪數（平台問 node_rounds_ok 來知道一個同步窗口有沒有連上） */
-    uint32_t t_init;                                  /* now_ms at node_init: the uptime of this boot is measured from it (when the platform gives no uptime_ms) */
-    uint32_t trial_failed;                            /* 這一次開機、映像還在試用的期間，失敗了幾輪連線（RAM；開機歸零） */
+    uint32_t trial_bad;                               /* 這一次開機、映像還在試用的期間，出現證據的同步窗口數（RAM；開機歸零） */
+    uint32_t trial_window;                            /* the window the last counted evidence was in (net_window) */
+    uint32_t trial_seq;                               /* without net_window every round is its own window: a number that is different each time */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
     node_sha256 ota_sha;
@@ -613,6 +613,11 @@ int node_local_sample(node *n);
 int node_hub_settled(node *n);
 /* How many rounds reached the Hub (the manifest accepted and the woke out) since boot. A platform that counts its sync windows asks before and after a window to know whether it reached the Hub. Any task may call it. */
 uint32_t node_rounds_ok(node *n);
+
+/* The owner's answer to "the new image has not been to the Hub yet" (the system layer's sys.update.accept and revert): accept marks the image valid now (plat.ota_mark_valid) and it is no longer on trial; revert restarts at
+ * once (plat.restart, through the trial boot log) so the bootloader goes back to the old image. Both return 0, or -1 (nothing done) when the image is not on trial or the platform has no way to do it. Called from the ui task. */
+int node_trial_accept(node *n);
+int node_trial_revert(node *n);
 /* 把 settled 旗標歸零（電源迴圈每次醒來時呼叫：上一條連線留下的旗標不能算數）。 */
 void node_hub_settled_clear(node *n);
 

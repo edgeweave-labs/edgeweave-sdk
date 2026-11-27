@@ -14,14 +14,16 @@
  *   flash                      what the flash was asked to do so far (programs, erases, bytes) and a checksum of its content
  *   fail read|write|none       make the flash fail
  * The trial deadline and the reasons a round did not connect (tests/test_node_trial_deadline.py): the node's own settings and clocks are scripted here, the store is the real one.
- *   trialcfg <min_failures> <min_s> <busy 0|1>   the settings of the next "boot" (node_config.trial_min_failures, trial_min_s; the platform's trial_busy answer); the node's log goes into the remote log from now on
+ *   trialcfg <windows> <busy 0|1>   the settings of the next "boot" (node_config.trial_windows; the platform's trial_busy answer); the node's log goes into the remote log from now on
  *   busy <0|1>                 what trial_busy answers from now on (the owner is using the device)
  *   pending <0|1>              the next boot starts as a trial image (ota_info says pending) and the store begins a log
- *   now <ms>, uptime <ms|off>  the platform's now_ms; the uptime hook (off: the hook is not given and the node uses now_ms)
+ *   now <ms>                  the platform's now_ms
  *   reason <code>              what net_fail answers (a contract FailCode name)
  *   detail <0|1>               whether the next "boot" gives the platform's net_fail_detail (the step and the raw code of why net_connect failed); step <name>, raw <n>: what it answers (a contract FailStep name)
  *   connect <0|1>              net_connect succeeds (1; the session then fails because nothing can be sent: node_core's own step) or fails (0, the default)
  *   power <has_win 0|1> <syncs_ok> <ip list "ms:direct,ms:direct" or "-">   the platform's power record for the next "boot": the window fields it reports (0: a platform that does not report them)
+ *   window <id>                the next "boot" gives the platform's net_window and it answers this id (the radio's window the round is in); without this command the platform has no such hook
+ *   accept, revert             the owner's answer to "the new image has not reached the Hub" (node_trial_accept, node_trial_revert): the result and the counters
  *   gate <0|1>                 what the platform's net_gate answers from now on (0: the radio is off on purpose, 1: it is on; the default is 1)
  *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were, how many times net_connect was called and the counters
  *   woke                       publish_woke: the payload that went to the local subscribers, as hex
@@ -57,9 +59,12 @@ static uint32_t lognext = 1u;
 static void jbegin(const char *ev) { printf("{\"event\":\"%s\"", ev); }
 static void jend(void) { printf("}\n"); fflush(stdout); }
 
-static uint32_t now_t = 1u, up_t;
-static int up_on, conn_reason, cfg_busy, cfg_pending, capture_log;
-static uint32_t cfg_min_failures, cfg_min_s;
+static uint32_t now_t = 1u;
+static int conn_reason, cfg_busy, cfg_pending, capture_log;
+static uint32_t cfg_windows;
+static int win_hook;
+static uint32_t win_id;
+static unsigned valid_marks;
 static unsigned restarts;
 static char woke_hex[2048];
 
@@ -95,7 +100,7 @@ static int p_power_record_none(void *c, node_power_record *o)
     o->mv = 3700u; o->pct = 80; o->vbus = -1; o->syncs = 5u;      /* a platform of the version before: no window fields */
     return 0;
 }
-static uint32_t p_uptime(void *c) { (void)c; return up_t; }
+static uint32_t p_net_window(void *c) { (void)c; return win_id; }
 static int p_trial_busy(void *c) { (void)c; return cfg_busy; }
 static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
 static int p_recv(void *c, uint8_t *b, size_t cap, int t) { (void)c; (void)b; (void)cap; (void)t; return -1; }
@@ -192,7 +197,7 @@ static void p_ota_info(void *c, char *slot, size_t slot_cap, int *pending, char 
     *pending = cfg_pending;
     *rejected = 0;
 }
-static void p_mark_valid(void *c) { (void)c; }
+static void p_mark_valid(void *c) { (void)c; ++valid_marks; }
 static void p_on_publish(void *c, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
 {
     size_t i;
@@ -219,8 +224,7 @@ static void boot(int mode, const char *reset)
     cfg.token = "";
     cfg.awake_forever = 1;
     cfg.fw_version = "trial-test";
-    cfg.trial_min_failures = cfg_min_failures;
-    cfg.trial_min_s = cfg_min_s;
+    cfg.trial_windows = cfg_windows;
     memset(&plat, 0, sizeof(plat));
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
@@ -239,7 +243,7 @@ static void boot(int mode, const char *reset)
         plat.ota_info = p_ota_info;
         plat.ota_mark_valid = p_mark_valid;
         plat.on_publish = p_on_publish;
-        if (up_on) { plat.uptime_ms = p_uptime; }
+        if (win_hook) { plat.net_window = p_net_window; }
     }
     if (mode == 1 || mode == 3) { plat.crash_last = p_crash_last; plat.crash_ack = p_crash_ack; }
     if (mode == 1) { plat.trial_read = h_trial_read; plat.trial_ack = h_trial_ack; }
@@ -255,6 +259,7 @@ static void boot(int mode, const char *reset)
     SRC.log_tail = p_log_tail;
     SRC.ctx = NULL;
     restarts = 0u;
+    valid_marks = 0u;
     connects = 0u;
     gate_on = 1;
     woke_hex[0] = '\0';
@@ -295,7 +300,7 @@ int main(void)
     boot(1, "power_on");
     while (getline(&line, &cap, stdin) > 0) {
         unsigned n;
-        unsigned long v, w2;
+        unsigned long v;
         char a[64], b[64];
         int force;
 
@@ -356,8 +361,8 @@ int main(void)
             jbegin("flash");
             printf(",\"programs\":%u,\"erases\":%u,\"bytes\":%lu,\"sum\":%lu", programs, erases, program_bytes, sum);
             jend();
-        } else if (sscanf(line, "trialcfg %lu %lu %d", &v, &w2, &force) == 3) {
-            cfg_min_failures = (uint32_t)v; cfg_min_s = (uint32_t)w2; cfg_busy = force; capture_log = 1;
+        } else if (sscanf(line, "trialcfg %lu %d", &v, &force) == 2) {
+            cfg_windows = (uint32_t)v; cfg_busy = force; capture_log = 1;
             jbegin("trialcfg"); jend();
         } else if (sscanf(line, "busy %d", &force) == 1) {
             cfg_busy = force;
@@ -368,12 +373,15 @@ int main(void)
         } else if (sscanf(line, "now %lu", &v) == 1) {
             now_t = (uint32_t)v;
             jbegin("now"); jend();
-        } else if (strcmp(line, "uptime off") == 0) {
-            up_on = 0;
-            jbegin("uptime"); jend();
-        } else if (sscanf(line, "uptime %lu", &v) == 1) {
-            up_t = (uint32_t)v; up_on = 1;
-            jbegin("uptime"); jend();
+        } else if (sscanf(line, "window %lu", &v) == 1) {
+            win_id = (uint32_t)v; win_hook = 1;
+            jbegin("window"); jend();
+        } else if (strcmp(line, "accept") == 0) {
+            const int rc = node_trial_accept(&N);
+            jbegin("accept"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();
+        } else if (strcmp(line, "revert") == 0) {
+            const int rc = node_trial_revert(&N);
+            jbegin("revert"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();
         } else if (sscanf(line, "reason %63s", a) == 1) {
             static const char *const names[] = WEAVE_FAILCODE_NAMES;
             unsigned k;
@@ -413,7 +421,7 @@ int main(void)
             jbegin("gate"); jend();
         } else if (strcmp(line, "cycle") == 0) {
             int rc = node_run_cycle(&N);
-            jbegin("cycle"); printf(",\"rounds_ok\":%u,\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", (unsigned)node_rounds_ok(&N), rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
+            jbegin("cycle"); printf(",\"rounds_ok\":%u,\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_bad\":%u,\"valid\":%d,\"fail_n\":%u", (unsigned)node_rounds_ok(&N), rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_bad, N.fw_pending ? 0 : 1, N.fail_n); jend();
         } else if (strcmp(line, "woke") == 0) {
             int rc;
             woke_hex[0] = '\0';

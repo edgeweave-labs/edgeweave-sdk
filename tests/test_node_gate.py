@@ -49,11 +49,10 @@ class Gate(unittest.TestCase):
         self.n = Node()
         self.addCleanup(self.n.close)
 
-    def boot(self, pending=0, failures=0, seconds=0):
+    def boot(self, pending=0, windows=0):
         n = self.n
-        n.ask("trialcfg %d %d 0" % (failures, seconds), "trialcfg")
+        n.ask("trialcfg %d 0" % windows, "trialcfg")
         n.ask("pending %d" % pending, "pending")
-        n.ask("uptime off", "uptime")
         n.ask("now 1", "now")
         n.ask("boot hooks power_on", "boot")
 
@@ -73,12 +72,12 @@ class Gate(unittest.TestCase):
 
     def test_a_trial_image_is_not_sent_back_for_rounds_that_nobody_tried(self):
         """The old rule counted the ghost rounds: three of them and thirty minutes of locked sleep sent a good image back."""
-        self.boot(pending=1, failures=3, seconds=30 * 60)
+        self.boot(pending=1, windows=3)
         self.n.ask("gate 0", "gate")
         r = None
         for k in range(240):
             r = self.cycle(1000 + k * 30 * 1000)
-        self.assertEqual((r["restarts"], r["trial_failed"], r["connects"]), (0, 0, 0), r)
+        self.assertEqual((r["restarts"], r["trial_bad"], r["connects"]), (0, 0, 0), r)
 
     def test_an_open_gate_runs_the_round_and_counts_one_real_failure_with_its_reason(self):
         self.boot()

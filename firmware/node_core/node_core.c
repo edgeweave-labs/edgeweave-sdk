@@ -3134,9 +3134,39 @@ int node_persist_flush(node *n)
  * The trial state has one owner here: node_core is the only place that marks an image valid (ota_mark_valid, after the Hub accepted the first announcement), so it is also the only place that can say
  * "this image has not managed to, for long enough". The platform gives the numbers (node_config.trial_*) and the clock and the permission to restart; it does not decide.
  */
-static uint32_t uptime_ms(node *n)
+/* Is a failed round evidence that THIS IMAGE cannot do what the old one did? Only when the network was there: the round got as far as joining a known access point that the scan saw, getting an IP, the session, the
+ * authentication or the announcement. A wrong password is the environment's (the old image fails the same); nothing in range (scan), a host that is off or unreachable (hub_connect), a link that dropped later, and a
+ * round whose step nobody said are not evidence. */
+static int trial_evidence(int code, int step)
 {
-    return n->plat.uptime_ms != NULL ? n->plat.uptime_ms(n->plat.ctx) : (uint32_t)(now(n) - n->t_init);   /* now_ms need not start at boot: the time since node_init is the uptime of this boot */
+    if (code == WEAVE_FAILCODE_WIFI_AUTH) {
+        return 0;
+    }
+    switch (step) {
+    case WEAVE_FAILSTEP_JOIN:
+    case WEAVE_FAILSTEP_IP:
+    case WEAVE_FAILSTEP_SESSION:
+    case WEAVE_FAILSTEP_AUTH:
+    case WEAVE_FAILSTEP_ANNOUNCE:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). */
+static void trial_note(node *n, int code, int step)
+{
+    uint32_t window;
+
+    if (!n->fw_pending || n->cfg.trial_windows == 0u || !trial_evidence(code, step)) {
+        return;
+    }
+    window = n->plat.net_window != NULL ? n->plat.net_window(n->plat.ctx) : ++n->trial_seq;
+    if (n->trial_bad == 0u || window != n->trial_window) {
+        ++n->trial_bad;
+        n->trial_window = window;
+    }
 }
 
 static void fail_note(node *n)
@@ -3158,34 +3188,63 @@ static void fail_note(node *n)
     n->fail_raw = 0;
     n->fail_log[n->fail_n].ms = (uint32_t)(now(n) - n->t_start);
     ++n->fail_n;
-    if (n->fw_pending) {
-        ++n->trial_failed;
-    }
+    trial_note(n, code, n->fail_log[n->fail_n - 1u].step);
 }
 
-/* A round failed while the image is still on trial: when enough rounds have failed and enough time has passed, restart (planned) so that the bootloader goes back to the old image. */
+/* A round failed while the image is still on trial: when the evidence has shown in enough different windows, restart (planned) so that the bootloader goes back to the old image. */
 static void trial_check(node *n)
 {
-    const uint32_t need_n = n->cfg.trial_min_failures;
-    uint64_t up_ms;
+    const uint32_t need = n->cfg.trial_windows;
 
-    if (need_n == 0u || !n->fw_pending || n->plat.restart == NULL || n->trial_failed < need_n) {
-        return;
-    }
-    up_ms = (uint64_t)uptime_ms(n);
-    if (up_ms < (uint64_t)n->cfg.trial_min_s * 1000u) {
+    if (need == 0u || !n->fw_pending || n->plat.restart == NULL || n->trial_bad < need) {
         return;
     }
     if (n->plat.trial_busy != NULL && n->plat.trial_busy(n->plat.ctx) != 0) {
         return;                              /* the owner is using the device: not under his finger; the next failed round asks again */
     }
     lock_(n);
-    logf_(n, "trial: %u rounds failed to connect in %lu s and this image was never marked valid, restarting so the bootloader goes back to the old one",
-          (unsigned)n->trial_failed, (unsigned long)(up_ms / 1000u));
+    logf_(n, "trial: %u sync windows had the network and this image failed on it: restarting to go back", (unsigned)n->trial_bad);
     state_save(n);
     unlock_(n);
     (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
     n->plat.restart(n->plat.ctx);            /* planned: the trial boot log writes what is left (plat.restart is wrapped by it); does not return on a device */
+}
+
+int node_trial_accept(node *n)
+{
+    int on_trial;
+
+    lock_(n);
+    on_trial = n->fw_pending && n->plat.ota_mark_valid != NULL;
+    unlock_(n);
+    if (!on_trial) {
+        return -1;
+    }
+    n->plat.ota_mark_valid(n->plat.ctx);     /* the bootloader is told the image is good, as the first accepted session would */
+    lock_(n);
+    n->fw_pending = 0;
+    logf_(n, "trial: the owner kept the new image (not at the Hub yet)");
+    unlock_(n);
+    return 0;
+}
+
+int node_trial_revert(node *n)
+{
+    int on_trial;
+
+    lock_(n);
+    on_trial = n->fw_pending && n->plat.restart != NULL;
+    if (on_trial) {
+        logf_(n, "trial: the owner chose the old image, restarting to go back");
+        state_save(n);
+    }
+    unlock_(n);
+    if (!on_trial) {
+        return -1;
+    }
+    (void)node_persist_flush(n);
+    n->plat.restart(n->plat.ctx);            /* does not return on a device */
+    return 0;
 }
 
 static void link_down(node *n)
@@ -3364,8 +3423,9 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         int pending, rejected;
 
         fw_identity(n, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
-        n->t_init = now(n);
-        n->trial_failed = 0u;                      /* a trial image counts its failed rounds from this boot */
+        n->trial_bad = 0u;                         /* a trial image counts the windows that showed evidence from this boot */
+        n->trial_window = 0u;
+        n->trial_seq = 0u;
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
         n->fail_step = WEAVE_FAILSTEP_UNKNOWN;

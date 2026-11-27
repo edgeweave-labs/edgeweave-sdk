@@ -245,6 +245,27 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
         }
         return w.len;
     }
+    if (strcmp(method, "accept") == 0 || strcmp(method, "revert") == 0) {
+        const int accept = method[0] == 'a';
+        int ok = 0;
+
+        if (s->fg_def == NULL || !s->fg_def->system) {
+            return ew_result_error(s, "denied: 只有系統 app 可以決定新映像的去留");
+        }
+        node_ota_view_get(s->node, &v);
+        if (v.state == NODE_OTA_IDLE && v.pending_verify && record_result(s) == RES_DONE) {      /* confirming: the new image runs and has not been to the Hub */
+            ok = (accept ? node_trial_accept(s->node) : node_trial_revert(s->node)) == 0;       /* revert does not return on a device */
+        }
+        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+        ncbor_w_map(&w, ok ? 1u : 2u);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, ok);
+        if (!ok) {
+            ncbor_w_text(&w, "error");
+            ncbor_w_text(&w, "not_confirming: the new image is not waiting for the owner's answer");
+        }
+        return w.len;
+    }
     if (strcmp(method, "ack") == 0) {
         if (s->fg_def == NULL || !s->fg_def->system) {
             return ew_result_error(s, "denied: 只有系統 app 可以確認更新的結果");
