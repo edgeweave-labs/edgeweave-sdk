@@ -65,8 +65,24 @@ typedef struct {
 
 typedef struct {
     uint32_t heap_limit;                /* the Lua heap of the overlay's own Lua state (bytes); 0 = EW_OVERLAY_DEFAULT_HEAP. Smaller than a normal app's, it lives next to the paused foreground app. */
-    uint16_t max_elements;              /* the scene elements an overlay may draw (counted apart from the foreground scene's); 0 = EW_OVERLAY_DEFAULT_ELEMENTS */
+    uint16_t max_elements;              /* the scene elements an overlay may draw, counted apart from the foreground scene's: the node takes this many more than the app-visible spec.max_elements
+                                         * (the board profile's `system_elements`, capability-gating.md); 0 = EW_OVERLAY_DEFAULT_ELEMENTS; never more than the room the board gives (overlay.c) */
 } ew_overlay_cfg;
+
+/* ---------------------------------------------------------------- blobs (blob.c) and the microphone (audio_mic.c) */
+
+#define EW_BLOB_DEFAULT_COUNT 4u                  /* the blobs that may exist at once when the shell gives none */
+#define EW_BLOB_DEFAULT_BYTES (1024u * 1024u)     /* and their bytes together */
+#define EW_MIC_DEFAULT_SECONDS 10u                /* the longest recording when the shell gives none */
+
+typedef struct {
+    uint16_t max_blobs;                 /* blobs (sys.capture pictures, recordings) that may exist at once, all apps together; 0 = EW_BLOB_DEFAULT_COUNT; at most EW_BLOBS_MAX (ew_sys_priv.h) */
+    uint32_t max_bytes;                 /* the bytes of all blobs together (they live in PSRAM); 0 = EW_BLOB_DEFAULT_BYTES. A recording reserves its longest size when it starts. */
+} ew_blob_cfg;
+
+typedef struct {
+    uint16_t max_seconds;               /* the longest recording of audio.mic (16 kHz, 16 bit, mono: 32,000 bytes a second); 0 = EW_MIC_DEFAULT_SECONDS. Only used when the board declares audio.mic. */
+} ew_mic_cfg;
 
 /* ---------------------------------------------------------------- 整份描述 */
 
@@ -75,6 +91,8 @@ typedef struct {
     ew_lock_geom lock;
     ew_power_profile power;
     ew_overlay_cfg overlay;             /* the overlay's limits; all zero = the defaults (only used when the board declares sys.overlay) */
+    ew_blob_cfg blob;                   /* how many blobs and how many bytes of them at once; all zero = the defaults (only used when the board declares sys.capture or audio.mic) */
+    ew_mic_cfg mic;                     /* the longest recording; zero = the default (only used when the board declares audio.mic) */
     ew_wifi_profile wifi;               /* 狀態列 Wi-Fi 圖示的訊號門檻（dBm）與遲滯（wifi_level.h）；全 0＝這台沒有給門檻，圖示一律是「好」 */
     const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
 } ew_shell;

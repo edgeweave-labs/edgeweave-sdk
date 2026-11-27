@@ -69,6 +69,7 @@ usb_by_id  = "usb-1a86_USB_Serial"
 | `id` | text, `^[A-Za-z0-9][A-Za-z0-9_.-]*$` | yes | Unique inside the board. Apps ask for a capability by kind, never by this id. |
 | `kind` | text such as `display.scene` | yes | A capability kind of the contract ([`contract/capabilities.toml`](../../contract/capabilities.toml)) or of a loaded plugin. An unknown kind is an error. |
 | `spec` | table | depends on the kind | The kind's own fields, written as `[capability.spec]` under the capability. Checked against the contract: an unknown field or a value of the wrong type is an error. For `display.scene` and `input.touch` every non-optional field of the contract is required, because the board file is the only place that says how big the screen is. Other kinds may leave fields out (the simulated device fills in its own defaults). |
+| `system_elements` | integer 0–1024 | no | Only for `display.scene`. How many scene elements the node renders **on top of** `spec.max_elements`, for what the device's own system layer adds to the app's scene (the room of an overlay, [capability-gating.md](../design/capability-gating.md)). Apps and the Hub read only `spec.max_elements`; the node's own capacity (`NODE_MAX_ELEMENTS`, the board layer's `node_limits.h`) has to hold both. Default 0. |
 
 Example of a screen:
 

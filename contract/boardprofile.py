@@ -153,6 +153,8 @@ def _capability_rules(data, contract_=None):
         if cdef is None or kind.startswith("hub."):
             out.append(problem(base + ".kind", "unknown_kind", kind=kind))
             continue
+        if "system_elements" in cap and kind != "display.scene":
+            out.append(problem(base + ".system_elements", "system_elements_only_for_screen", kind=kind))
         spec = cap.get("spec", {})
         if not isinstance(spec, dict):
             continue                                # the schema already said it

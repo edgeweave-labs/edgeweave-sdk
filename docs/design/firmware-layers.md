@@ -141,3 +141,6 @@ The system layer does not compile every provider for every board: a board that d
 `sys.overlay` runs a second app in its own Lua state next to the paused foreground app. It does not copy the app host: the fields of one running app (`EW_SESSION_FIELDS` in `ew_sys_priv.h`) are the overlay's while it is open and the foreground app's block is parked, and the code that
 composes, inspects or captures puts the foreground block back for a moment. What stays the system's and is never copied: the input queue, notices, widgets, the app catalogue, settings. Which app owns the side key, its long press mode, the key that closes an overlay and the overlay's heap and element
 limits are shell data (`ew_keys.assistant_app`, `assistant_long_mode`, `overlay_close_pkey`, `ew_shell.overlay`); no system-layer file names an app.
+
+Big data (a picture of the screen, a recording from `audio.mic`) is a **blob**: it lives in PSRAM (`blob.c`) and the app holds a handle. The upload to the Hub and the rest of the rules are in [blob.md](blob.md).
+A permission question raised by an overlay asks every class the app's needs will use at once (`perm.c`), and the answer brings back the app that was under the overlay and opens the overlay again (`overlay.c`).

@@ -29,6 +29,9 @@ static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
 #if EW_CAP_SYS_OVERLAY
 static const char *const M_OVERLAY[] = {"open", "show", "close"};
+#if EW_CAP_AUDIO_MIC
+static const char *const M_MIC[] = {"start", "stop"};
+#endif
 #endif
 #if EW_CAP_SYS_INSPECT
 static const char *const M_INSPECT[] = {"at"};
@@ -180,6 +183,9 @@ void ew_apphost_build_caps(ew_system *s)
 #endif
 #if EW_CAP_SYS_CAPTURE
     add_cap(s, "capture", "sys.capture", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAPTURE, EW_ROLE_NONE, M_CAPTURE, 1);
+#endif
+#if EW_CAP_AUDIO_MIC
+    add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 2);
 #endif
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
         add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);
@@ -419,9 +425,16 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         }
     }
     if (strcmp(def->id, "ask") == 0 && s->ask_app[0] != '\0') {      /* 詢問頁：哪個 app、問哪一類權限（只用一次） */
-        char arg[48];
+        char arg[96];
         uint8_t *t;
-        snprintf(arg, sizeof(arg), "%s:%s", s->ask_app, ew_perm_name(s->ask_perm));
+        int cls, first = 1, pos;
+        pos = snprintf(arg, sizeof(arg), "%s:", s->ask_app);       /* the classes of this question, comma separated: net,control,... */
+        for (cls = 0; cls < EW_PERM_COUNT; ++cls) {
+            if ((s->ask_perms >> cls) & 1u) {
+                pos += snprintf(arg + pos, sizeof(arg) - (size_t)pos, "%s%s", first ? "" : ",", ew_perm_name(cls));
+                first = 0;
+            }
+        }
         if (ew_cbor_map_set_text(cur, slen, "ask", arg, spare, 4096, &slen) != 0) {
             return 0;
         }
@@ -782,7 +795,10 @@ static int do_call(ew_system *s, ew_pending *c)
                     out_len = clen;
                 }
             }
-            if (node_local_call(s->node, cap->id, c->method, out_args, out_len, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
+            if (is_show && ew_scene_element_count(out_args, out_len) > (int)ew_scene_fg_max(s)) {
+                /* the node takes more than the app-visible limit (the room the board keeps for an overlay): the foreground is held to the limit here, in the words the node uses */
+                rlen = ew_result_error(s, "element #-1: too_many_elements");
+            } else if (node_local_call(s->node, cap->id, c->method, out_args, out_len, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
                 reply_error(s, c->id, "local_call_failed");
                 return 0;
             }
@@ -837,6 +853,11 @@ static int do_call(ew_system *s, ew_pending *c)
 #if EW_CAP_SYS_CAPTURE
     case EW_PROV_CAPTURE:
         rlen = ew_prov_capture(s, c->method, c->args, c->args_len);
+        break;
+#endif
+#if EW_CAP_AUDIO_MIC
+    case EW_PROV_MIC:
+        rlen = ew_prov_mic(s, c->method, c->args, c->args_len);
         break;
 #endif
     case EW_PROV_UPDATE:

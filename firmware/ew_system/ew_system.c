@@ -57,6 +57,7 @@ void ew_system_free(ew_system *s)
     }
     ew_overlay_close(s, "stop");           /* an open overlay first: the running app is the overlay's, the foreground app is parked */
     ew_fg_stop(s);
+    ew_blob_free_all(s);
     ew_remote_free(s);
     ew_free(s, s->argbuf);
     ew_free(s, s->outbuf);
@@ -928,6 +929,7 @@ void ew_system_step(ew_system *s)
         handle_event_measured(s, &e);
     }
     ew_rescue_step(s, now);
+    ew_mic_step(s);                         /* a recording: take the samples that came and tell the app (only a board with a microphone) */
     if (s->rt != NULL && rt_timeout_ms(s->rt) == 0) {
         rt_tick(s->rt);
         ew_fg_after_turn(s);
@@ -984,6 +986,7 @@ int ew_system_wait_ms(ew_system *s)
         w = 0;
     }
     w = min_wait(w, ew_rescue_wait_ms(s, now));
+    w = min_wait(w, ew_mic_wait_ms(s));
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery")) {
         const int32_t d = (int32_t)(s->last_sample + EW_SAMPLE_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);
@@ -992,6 +995,13 @@ int ew_system_wait_ms(ew_system *s)
 }
 
 /* ---- 觀察 */
+
+void ew_system_blob_stats(ew_system *s, unsigned *count, uint32_t *bytes)
+{
+    ew_lock(s);
+    ew_blob_stats(s, count, bytes);
+    ew_unlock(s);
+}
 
 void ew_system_info_get(const ew_system *s, ew_system_info *out)
 {

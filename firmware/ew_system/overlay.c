@@ -100,6 +100,7 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
         ew_free(s, scratch);
         return -1;
     }
+    ew_mic_drop(s);                                    /* a recording of the foreground app stops here: the microphone belongs to the app that is running (its blobs stay with it) */
     memset(scratch, 0, sizeof(*scratch));
     sess_swap(s, parked, scratch);                     /* the foreground app is parked: its Lua state is kept, nothing runs it until the overlay is closed; the running app is an empty slot for the overlay */
     s->ovl.parked = parked;
@@ -110,6 +111,7 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
     s->ovl.n = 0;
     s->ovl.scene_len = 0;
     s->ovl.close_req = 0;
+    s->ovl.notice[0] = '\0';
     memcpy(s->next_launch, launch, w.len);
     s->next_launch_len = w.len;
     s->fg_reason = "overlay";
@@ -164,7 +166,12 @@ void ew_overlay_close(ew_system *s, const char *why)
     s->ovl.open_req = 0;
     s->ovl.closing = 0;
     ew_logf(s, "overlay closed: %s", why);
+    if (strcmp(why, "app") == 0 && s->ovl.notice[0] != '\0') {
+        snprintf(s->banner, sizeof(s->banner), "%s", s->ovl.notice);       /* the redraw below puts it at the top of the foreground; the draw after that does not have it */
+    }
+    s->ovl.notice[0] = '\0';
     if (strcmp(why, "switch") == 0 || strcmp(why, "lock") == 0) {
+        s->banner[0] = '\0';
         return;                                        /* another app or the lock screen is drawn next: no picture of the foreground in between, no waiting for the Hub */
     }
     (void)ew_present_last_ex(s, NULL, NULL, 0);        /* the covered area is drawn again from the foreground scene (the node refreshes what changed) */
@@ -191,6 +198,54 @@ void ew_overlay_scene_elements(const ew_system *s, const uint8_t **p, size_t *le
     *p = s->ovl.open ? s->ovl.scene : NULL;
     *len = s->ovl.open ? s->ovl.scene_len : 0u;
     *n = s->ovl.open ? s->ovl.n : 0u;
+}
+
+/* ---- a permission question raised by the overlay
+
+ * The question page replaces the foreground (perm.c); when it is answered it starts the app again. For an overlay that would start the app as an ordinary foreground app and leave the user on
+ * a screen they did not ask for. So the overlay writes down what it was (the app under it, its own app and mode) when it raised the question, and the start the page asks for is turned into:
+ * the app that was under the overlay comes back, then the overlay opens again in the same mode. */
+void ew_overlay_note_ask(ew_system *s)
+{
+    ncbor_r r;
+    const uint8_t *v;
+    size_t vn;
+
+    s->ovl.ask_mode[0] = '\0';
+    if (!s->ovl.open || s->ovl.parked == NULL || s->ovl.parked->fg_def == NULL || s->fg_def == NULL) {
+        return;
+    }
+    snprintf(s->ovl.ask_under, sizeof(s->ovl.ask_under), "%s", s->ovl.parked->fg_def->id);
+    snprintf(s->ovl.ask_ret, sizeof(s->ovl.ask_ret), "%s", s->fg_def->id);
+    snprintf(s->ovl.ask_mode, sizeof(s->ovl.ask_mode), "overlay");
+    if (ew_cbor_map_find(s->launch, s->launch_len, "mode", &v, &vn) == 0) {          /* the mode the overlay was started with */
+        const char *t;
+        size_t tl;
+
+        ncbor_r_init(&r, v, vn);
+        if (ew_r_str(&r, &t, &tl) == 0 && tl > 0 && tl < sizeof(s->ovl.ask_mode)) {
+            memcpy(s->ovl.ask_mode, t, tl);
+            s->ovl.ask_mode[tl] = '\0';
+        }
+    }
+}
+
+int ew_overlay_after_ask(ew_system *s, const char *id)
+{
+    char under[EW_APP_ID_MAX], app[EW_APP_ID_MAX], mode[EW_OVL_MODE_MAX];
+
+    if (s->ovl.ask_mode[0] == '\0' || s->fg_def == NULL || strcmp(s->fg_def->id, "ask") != 0 || strcmp(id, s->ovl.ask_ret) != 0) {
+        return 0;
+    }
+    snprintf(under, sizeof(under), "%s", s->ovl.ask_under);
+    snprintf(app, sizeof(app), "%s", s->ovl.ask_ret);
+    snprintf(mode, sizeof(mode), "%s", s->ovl.ask_mode);
+    s->ovl.ask_mode[0] = '\0';
+    ew_fg_launch(s, under, NULL);                       /* what the user was looking at */
+    if (s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, under) == 0 && !s->ovl.open) {
+        (void)ew_overlay_open(s, app, mode);            /* and the overlay on it again, now with the answer */
+    }
+    return 1;
 }
 
 /* ---- the end of a turn */
@@ -434,8 +489,26 @@ size_t ew_prov_overlay(ew_system *s, const char *method, const uint8_t *args, si
     const char *gate;
 
     if (strcmp(method, "close") == 0) {
+        const uint8_t *v;
+        size_t vn;
+
         if (!s->ovl.open) {
             return ew_result_error(s, "not_supported: no overlay is open (only an overlay closes itself)");
+        }
+        s->ovl.notice[0] = '\0';
+        if (n > 0 && ew_cbor_map_find(args, n, "notice", &v, &vn) == 0) {
+            ncbor_r r;
+            const char *t;
+            size_t tl;
+
+            ncbor_r_init(&r, v, vn);
+            if (ew_r_str(&r, &t, &tl) == 0) {            /* a Lua string arrives as bytes: both forms are text here */
+                if (tl > 40u) {
+                    return ew_result_error(s, "bad_args: notice is at most 40 bytes");
+                }
+                memcpy(s->ovl.notice, t, tl);
+                s->ovl.notice[tl] = '\0';
+            }
         }
         s->ovl.close_req = 1;                           /* done when this turn is over: the app that asks is the one that is stopped */
         return ok_result(s, 0, 0);

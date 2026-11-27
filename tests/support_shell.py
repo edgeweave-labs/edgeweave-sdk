@@ -40,12 +40,20 @@ class OverlayCfg(ctypes.Structure):
     _fields_ = [("heap_limit", ctypes.c_uint32), ("max_elements", ctypes.c_uint16)]
 
 
+class BlobCfg(ctypes.Structure):
+    _fields_ = [("max_blobs", ctypes.c_uint16), ("max_bytes", ctypes.c_uint32)]
+
+
+class MicCfg(ctypes.Structure):
+    _fields_ = [("max_seconds", ctypes.c_uint16)]
+
+
 class WifiProfile(ctypes.Structure):
     _fields_ = [("good_dbm", ctypes.c_int), ("fair_dbm", ctypes.c_int), ("hyst_db", ctypes.c_int)]
 
 
 class Shell(ctypes.Structure):
-    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
+    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
 
 
 class PowerInput(ctypes.Structure):

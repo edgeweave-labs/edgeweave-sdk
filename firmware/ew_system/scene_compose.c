@@ -248,6 +248,48 @@ static int app_refresh_is(const uint8_t *src, size_t n, const char *what)
     return ew_r_str(&r, &t, &tl) == 0 && key_is(t, tl, what);
 }
 
+/* The one line an overlay left when it closed (sys.overlay.close{notice}): a white band right under the status bar, the text, a line below. It is part of this draw only: the line is taken out of
+ * the system's state as it is put into the scene, so the next draw (any app, any redraw) does not have it and the node refreshes the band back to what the app drew. */
+#define BANNER_PX 28
+#define BANNER_H 44
+static void build_banner(ew_items *c)
+{
+    ew_system *s = c->s;
+    const int w = ew_screen_w(s), y = (int)EW_CHROME_BAR_H;
+
+    if (c->n + 3u > EW_ITEMS_MAX) {
+        return;
+    }
+    ew_items_rect(c, 0, y, w, BANNER_H, "white", 1, 0);
+    (void)ew_items_text(c, BANNER_PX, s->banner, 20, y + 6, w - 40, 0, NULL);
+    ew_items_rect(c, 20, y + BANNER_H - 2, w - 40, 2, "black", 1, 0);
+    s->banner[0] = '\0';
+}
+
+/* The elements the foreground may use (the app's own and the system's chrome): the app-visible spec.max_elements of the screen. The node takes more than that when the board declares
+ * `system_elements` (the room of an overlay); a foreground scene is held to this number here, so the room stays free for the overlay. */
+unsigned ew_scene_fg_max(const ew_system *s)
+{
+    unsigned i;
+
+    for (i = 0; i < s->nlcaps; ++i) {
+        const ew_cap *c = &s->lcaps[i];
+        const uint8_t *v;
+        size_t vn;
+        ncbor_r r;
+        uint64_t m;
+
+        if (strcmp(c->kind, "display.scene") != 0 || ew_cbor_map_find(c->spec, c->spec_len, "max_elements", &v, &vn) != 0) {
+            continue;
+        }
+        ncbor_r_init(&r, v, vn);
+        if (ncbor_r_uint(&r, &m) == 0 && m > 0u && m <= s->node->cfg.board->scene.max_elements) {
+            return (unsigned)m;
+        }
+    }
+    return s->node->cfg.board->scene.max_elements;
+}
+
 size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *refresh, uint8_t *dst, size_t cap)
 {
     ew_items c;
@@ -268,6 +310,9 @@ size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *
     if (s->fg_kind == EW_FG_APP) {
         ew_chrome_build(&c);
         ew_lock_build(&c);
+        if (s->banner[0] != '\0' && !s->banner_hold) {
+            build_banner(&c);
+        }
     }
     if (!c.ok) {                                     /* something did not fit: add nothing at all */
         ew_chrome_forget_hits(s);

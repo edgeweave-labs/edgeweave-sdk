@@ -143,13 +143,64 @@ const char *ew_perm_gate(ew_system *s, int perm)
     return "ask: asking the owner first; the app restarts after the answer";
 }
 
-/* 排好詢問頁：這一輪處理完才換前景；答案寫回 kv（ew_perm_set）之後 app 重啟，下一次綁定與呼叫就照答案走（遠端能力：Hub 回 ask 時也走這裡）。 */
+/* The permission class that using a kind asks for (the contract's category of the kind: control, network, overlay, mic; reading data asks for nothing): -1 = none. One table for the device and the Hub (hub/devbind.py). */
+int ew_perm_of_kind(const char *kind)
+{
+    unsigned i;
+
+    for (i = 0; i < ew_catalog_count; ++i) {
+        if (strcmp(ew_catalog[i].kind, kind) == 0) {
+            const char *c = ew_catalog[i].permission;
+
+            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : -1)));
+        }
+    }
+    return -1;
+}
+
+static int has_local_kind(const ew_system *s, const char *kind)
+{
+    unsigned i;
+
+    for (i = 0; i < s->nlcaps; ++i) {
+        if (strcmp(s->lcaps[i].kind, kind) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The classes one question covers: the one that was just refused, and every other class that the app's declared needs will ask for and that still says "ask" (so the owner answers once, not once per class).
+ * Which needs count: overlay and mic are classes of the device's own providers (the need counts when the device has the kind), control is the class of what the Hub lends (the need counts when the kind is not
+ * a local one: drawing on the device's own screen asks for nothing), network counts either way. */
+static unsigned ask_mask(ew_system *s, int first)
+{
+    const ew_app_def *def = s->fg_def;
+    unsigned mask = 1u << first, i;
+
+    for (i = 0; def != NULL && i < def->nneeds; ++i) {
+        const char *kind = def->needs[i].kind;
+        const int cls = ew_perm_of_kind(kind), local = has_local_kind(s, kind);
+
+        if (cls < 0 || cls == first || ew_perm_state(s, def, cls) != EW_PERM_ASK) {
+            continue;
+        }
+        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
+            mask |= 1u << cls;
+        }
+    }
+    return mask;
+}
+
+/* 排好詢問頁：這一輪處理完才換前景；答案寫回 kv（ew_perm_set）之後 app 重啟，下一次綁定與呼叫就照答案走（遠端能力：Hub 回 ask 時也走這裡）。
+ * An overlay that asks is remembered (overlay.c): after the answer the app under it comes back and the overlay opens again. */
 void ew_perm_ask(ew_system *s, int perm)
 {
     if (s->fg_def == NULL || perm < 0 || perm >= EW_PERM_COUNT || ew_app_find(s, "ask") == NULL) {
         return;
     }
     snprintf(s->ask_app, sizeof(s->ask_app), "%s", s->fg_def->id);
-    s->ask_perm = (uint8_t)perm;
+    s->ask_perms = (uint8_t)ask_mask(s, perm);
+    ew_overlay_note_ask(s);
     snprintf(s->pending_launch, sizeof(s->pending_launch), "ask");
 }

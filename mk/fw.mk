@@ -34,15 +34,18 @@ $(BUILD)/rt_embed.c: $(SDK)/runtime/embed.py $(SDK)/runtime/luastrip.c $(sort $(
 $(SDK_LUA_OBJS): $(BUILD)/lua/%.o: $(SDK)/deps/lua/src/%.c
 	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@
 
-# BOARD_HEADER(key, board profile path): $(BUILD)/gen/board_<key>.h from the board profile, and next to it what the capabilities the board declares decide (capability gating,
+# BOARD_HEADER(key, board profile path[, kinds]): $(BUILD)/gen/board_<key>.h from the board profile, and next to it what the capabilities the board declares decide (capability gating,
 # docs/design/capability-gating.md): board_<key>_caps.h (EW_CAP_<KIND> macros, give the system layer -DEW_CAPS_HEADER='"board_<key>_caps.h"'), board_<key>_syssrc.mk (defines
 # EW_SYS_SRC_<key>: the SDK's system-layer sources this board compiles) and board_<key>_syssrc.cmake (EW_SYS_SDK_SRCS for ESP-IDF).
+# The optional third argument is only for a simulated host build: kinds of the system layer that the board does not declare but the host provides with a fake source (`audio.mic` before the board has the driver);
+# they join the EW_CAP_* macros and the source list of that key, never the board header (nothing is announced to the Hub), and a real firmware build never has them.
 #   $(eval $(call BOARD_HEADER,metalio,board.toml))
+#   $(eval $(call BOARD_HEADER,metalio_sim,board.toml,audio.mic))     # the simulated host: the same board plus a fake microphone
 #   include $(BUILD)/gen/board_metalio_syssrc.mk
 #   SYS_SRC = $(EW_SYS_SRC_metalio) ...        # never a wildcard over firmware/ew_system
 define BOARD_HEADER
 $(BUILD)/gen/board_$(1).h: $(2) $(SDK)/firmware/tools/gen_board.py $(SDK)/firmware/ew_system/CAPGATE.toml $(BUILD)/gen/contract_defs.py
-	$$(PY) $(SDK)/firmware/tools/gen_board.py $(2) $$@
+	$$(PY) $(SDK)/firmware/tools/gen_board.py $(2) $$@ $(if $(3),--also-declare $(3))
 $(BUILD)/gen/board_$(1)_caps.h $(BUILD)/gen/board_$(1)_syssrc.mk $(BUILD)/gen/board_$(1)_syssrc.cmake: $(BUILD)/gen/board_$(1).h
 	@test -e $$@
 endef

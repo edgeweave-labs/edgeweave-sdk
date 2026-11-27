@@ -17,7 +17,11 @@ GATED = {
                                 "ew_overlay_with_foreground", "ew_overlay_scene_elements", "ew_overlay_is_open", "ew_fg_start_overlay"], "strings": ["sys.overlay"]},
     "sys.inspect": {"symbols": ["ew_prov_inspect"], "strings": ["sys.inspect"]},
     "sys.capture": {"symbols": ["ew_prov_capture"], "strings": ["sys.capture"]},
+    "audio.mic": {"symbols": ["ew_prov_mic", "ew_mic_step", "ew_mic_wait_ms", "ew_mic_drop"], "strings": ["audio.mic"]},
 }
+# the blob store belongs to every capability that makes blobs (CAPGATE.toml lists blob.c under both): it is in the build when either is declared and in none otherwise
+BLOB_KINDS = ("sys.capture", "audio.mic")
+BLOB_SYMBOLS = ["ew_blob_new", "ew_blob_seal", "ew_blob_release", "ew_blob_session_end", "ew_bup_next", "ew_bup_reply", "ew_bup_scan", "ew_bup_begin"]
 
 
 class Compiled:
@@ -73,7 +77,14 @@ def compile_system_layer(board_toml, work, extra_flags=()):
 
 
 def check_gated(testcase, compiled, declared):
-    """For every gated capability: declared -> its provider is defined; not declared -> not one of its symbols or words is in the objects."""
+    """For every gated capability: declared -> its provider is defined; not declared -> not one of its symbols or words is in the objects. The blob store follows `BLOB_KINDS`."""
+    has_blob = any(k in declared for k in BLOB_KINDS)
+    for sym in BLOB_SYMBOLS:
+        if has_blob:
+            testcase.assertIn(sym, compiled.defined, "a capability that makes blobs is declared but %s is not compiled" % sym)
+        else:
+            testcase.assertFalse(compiled.mentions(sym), "nothing that makes blobs is declared, yet %s is in the build" % sym)
+            testcase.assertNotIn(sym, compiled.image_symbols)
     for kind, what in GATED.items():
         if kind in declared:
             testcase.assertTrue(any(s in compiled.defined for s in what["symbols"]), "%s is declared but not compiled" % kind)

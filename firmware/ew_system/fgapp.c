@@ -104,6 +104,7 @@ void ew_fg_stop(ew_system *s)
     rt *old;
 
     ew_store_flush(s);                      /* 這個 app 的 weave.store 改過還沒存的先存好 */
+    ew_blob_session_end(s);                 /* its blobs and its recording go with it (the generation is still its own) */
     ew_lock(s);
     old = s->rt;
     s->rt = NULL;                           /* 先在鎖裡拿掉指標：投遞 HOME 的 task 不會再碰到快被釋放的 rt */
@@ -453,7 +454,9 @@ static void after_turn_inner(ew_system *s)
         if (s->pending_launch[0] != '\0') {
             snprintf(id, sizeof(id), "%s", s->pending_launch);
             s->pending_launch[0] = '\0';
-            ew_fg_launch(s, id, NULL);
+            if (!ew_overlay_after_ask(s, id)) {          /* the answer of a question an overlay raised: back to the overlay, not to the app in the foreground */
+                ew_fg_launch(s, id, NULL);
+            }
             return;
         }
         if (s->npend == 0) {

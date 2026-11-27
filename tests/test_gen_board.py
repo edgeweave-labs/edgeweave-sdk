@@ -53,6 +53,51 @@ class GenBoard(unittest.TestCase):
         self.assertIn('"unit-test-board"', text)
         self.assertIn("#define EDGEWEAVE_FB_BYTES %d" % (64 * 32), text)
 
+    def test_the_room_of_the_system_is_added_to_what_the_node_renders_and_not_to_what_apps_are_told(self):
+        prof = self.dir / "p.toml"
+        prof.write_text(PROFILE.replace('kind = "display.scene"\n', 'kind = "display.scene"\nsystem_elements = 6\n'), encoding="utf-8")
+        out = self.dir / "board.h"
+        r = run(str(prof), str(out), env={"EDGEWEAVE_BUILD": str(self.dir / "build")})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("{64, 32, EDGEWEAVE_PALETTE, 2, EDGEWEAVE_TIERS, 2, 22, 64, 0}", text)         # the node: 16 + 6
+        from contract import cbor
+        blob = text.split("CAP0_SPEC[] = {")[1].split("}")[0]
+        spec = cbor.loads(bytes(int(x, 16) for x in blob.split(",")))
+        self.assertEqual(spec["max_elements"], 16)                                                    # the spec that apps and the Hub read: unchanged
+        self.assertNotIn("system_elements", spec)
+
+    def test_a_profile_without_system_elements_is_what_it_was(self):
+        prof = self.dir / "p.toml"
+        prof.write_text(PROFILE, encoding="utf-8")
+        out = self.dir / "board.h"
+        run(str(prof), str(out), env={"EDGEWEAVE_BUILD": str(self.dir / "build")})
+        self.assertIn("{64, 32, EDGEWEAVE_PALETTE, 2, EDGEWEAVE_TIERS, 2, 16, 64, 0}", out.read_text(encoding="utf-8"))
+
+    def test_system_elements_belong_to_the_screen_only(self):
+        from contract import boardprofile
+        import tomllib
+        data = tomllib.loads(PROFILE + '\n[[capability]]\nid = "t"\nkind = "sense.temperature"\nsystem_elements = 4\n')
+        problems = boardprofile.validate(data)
+        self.assertIn("system_elements_only_for_screen", [p["code"] for p in problems])
+
+    def test_also_declare_adds_a_kind_of_the_system_layer_to_the_macros_and_the_sources_and_nothing_else(self):
+        prof = self.dir / "p.toml"
+        prof.write_text(PROFILE, encoding="utf-8")
+        out = self.dir / "gen" / "board_s.h"
+        plain = self.dir / "gen" / "board_p.h"
+        env = {"EDGEWEAVE_BUILD": str(self.dir / "build")}
+        self.assertEqual(run(str(prof), str(plain), env=env).returncode, 0)
+        r = run(str(prof), str(out), "--also-declare", "audio.mic", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(plain.read_text(encoding="utf-8"), out.read_text(encoding="utf-8"))          # the board header (what the Hub is told) is the same
+        self.assertNotIn("EW_CAP_AUDIO_MIC", (self.dir / "gen" / "board_p_caps.h").read_text(encoding="utf-8"))
+        self.assertIn("#define EW_CAP_AUDIO_MIC 1", (self.dir / "gen" / "board_s_caps.h").read_text(encoding="utf-8"))
+        self.assertIn("audio_mic.c", (self.dir / "gen" / "board_s_syssrc.mk").read_text(encoding="utf-8"))
+        self.assertNotIn("audio_mic.c", (self.dir / "gen" / "board_p_syssrc.mk").read_text(encoding="utf-8"))
+        bad = run(str(prof), str(out), "--also-declare", "display.scene", env=env)
+        self.assertNotEqual(bad.returncode, 0)                                                        # only kinds of the system layer
+
     def test_a_board_pack_is_found_by_id(self):
         """A board pack is a directory with a board.toml; EDGEWEAVE_BOARD_DIRS lists such directories."""
         pack = self.dir / "pack"

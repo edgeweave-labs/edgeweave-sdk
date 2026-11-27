@@ -37,8 +37,18 @@ declares none, and fails when one of the symbols or words (`nm`, `strings`) of a
 | Provider | Where | Moved? | Why not |
 |---|---|---|---|
 | `sys.overlay`, `sys.inspect`, `sys.capture` | `overlay.c`, `inspect.c`, `capture.c` | yes, gated from the start | |
+| `audio.mic` | `audio_mic.c` | yes, gated from the start | The board layer's driver (`ew_sysplat.mic`) is the board's; a board declares the kind only when it has the driver. |
+| the blob store (`sys.capture` and `audio.mic` make blobs) | `blob.c` | yes: compiled when either capability is declared (listed under both in `CAPGATE.toml`), in no other build | The hooks in `remote.c`, `fgapp.c` and `ew_system.c` are empty macros without it. |
 | `sys.softkeys` | `softkeys.c`, the strip in `chrome.c`, the route in `keyroute.c`, `ew_system.c` | no | The usable rectangle of every app (`ew_chrome_rect`) is computed from the strip; the keys are already data (`soft_pkey = -1` means none). Gating would put stubs in four files for a few hundred bytes. |
 | `net.http` through the host (borrowed network) | `borrow_net.c`, `prov_net.c` | no | `prov_net.c` holds `net.status`, `net.http` and `net.wifi` with shared state; `ew_sysplat.borrow` is a public type; BorrowLink's HTTP profile is also compiled for the node hosts (`mk/fw.mk`). The runtime already drops the capability when the platform gives no provider. |
 | `net.wifi` | `prov_net.c`, `wifi_select.c`, `wifi_store.c` | no | The two pure files are also compiled by board layers and the rescue image; the provider shares `prov_net.c`. |
 | `haptic.pulse` | `prov_app.c` | no | A dozen lines; a board that has a motor says so with the platform's `haptic` function, and the simulated host tests that with a flag, not with a declaration. |
 | `sys.install`, `ui.widget`, `sys.update`, `sys.settings`, `sys.notify` | `install.c`, `prov_widget.c`, `ew_update.c`, ... | no | Called unconditionally from the step loop, the catalogue and the settings; the system apps need them. `sys.install` and `ui.widget` are declared by the board already: the first candidates once their call sites are behind a few hooks. |
+
+## The room of an overlay, and a fake source for a host build
+
+- `system_elements` on the `display.scene` entry of a board profile ([board-profile.md](../reference/board-profile.md)): the node renders that many elements **on top of** `spec.max_elements`. Apps and the Hub see only `spec.max_elements`; the system layer holds the foreground
+  (the app's elements and the system's status bar and title row) to it (`ew_scene_fg_max`) and the overlay draws in the extra room, so a full foreground never keeps the overlay from drawing. How many the overlay may draw is shell data (`ew_shell.overlay.max_elements`).
+  A scene a Hub app draws on a device directly (a remote foreground) is validated by the node against the larger number: the node's core does not know the difference (a gap to close in `node_core`, where scenes from the Hub are validated).
+- `gen_board.py <profile> <out> --also-declare audio.mic` (`BOARD_HEADER(key, profile, kinds)` in `mk/fw.mk`): only for a simulated host build. The kinds join the `EW_CAP_*` macros and the source list of that key, never the board header, so a simulator can provide a capability with a
+  fake source (the microphone, before the board has a driver) while the firmware, which does not pass the option, compiles none of it.

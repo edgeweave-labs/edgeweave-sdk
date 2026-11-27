@@ -1,0 +1,45 @@
+# Blobs: big data of the system layer
+
+A request of a device to the Hub carries at most about 3,600 bytes of arguments (`EW_RARGS_MAX`; the node's send buffer is 4,096). A picture of a whole screen is 48,000 bytes, a recording much more, and putting them into Lua would eat the heap of an overlay.
+So big data never goes through Lua or through one call. It is a **blob**.
+
+## What an app sees
+
+A capability of the system layer that makes big data returns a handle, not the bytes:
+
+```lua
+local shot = capture:screen()          -- { ok, w, h, blob = { ["$blob"] = 7, size = 48000, type = "image/1bpp" } }
+local rec  = mic:stop()                -- { ok, blob = { ["$blob"] = 8, size = 64000, type = "audio/pcm16" }, seconds, samples, rate }
+assist:submit({ screen = { w = shot.w, h = shot.h, bits = shot.blob }, audio = rec.blob })     -- the handle where the provider takes bytes
+```
+
+- A handle is a map with the reserved key `$blob` (contract type `Blob`). An app can only pass it on. It is not a string, so it is not a copy: nothing can read the bytes.
+- Where the handle stands in the arguments of a call to another node (or to the Hub), the provider sees **plain bytes** in the field it declared (`bytes`), exactly as if the caller had sent them. Any depth, up to three handles in one call.
+- A handle is single use: when its bytes have been handed to the Hub the blob is released on the device (and on the Hub as soon as the call that names it is forwarded).
+- A blob belongs to the session that made it (an app, or an overlay). It is dropped when that session stops: the app stops, the overlay closes, another app comes to the front. A foreground app that is parked under an overlay keeps its blobs.
+- How many blobs at once and how many bytes together are **shell data** (`ew_shell.blob`; Metalio: 4 blobs, 1.5 MB). Over the limit the capability answers `busy: too many blobs` or `busy: not enough room for blobs`; no memory is `no_memory`.
+
+## What the system layer does with it (`firmware/ew_system/blob.c`, `remote.c`)
+
+1. `ew_remote_call` finds the handles in the arguments (`ew_bup_scan`) and checks that the running session owns them and they are ready (`no_such_blob` otherwise, nothing is sent).
+2. The call is **held** in the remote call queue. For each handle the system layer sends the Hub `hub.blob`: `begin { id, size, type }`, `chunk { id, offset, data }` (3,072 bytes each, up to three in flight, the link keeps the order),
+   `commit { id, sha256 }`. These are ordinary `RpcRequest`s to the Hub (`to` = the Hub, `cap` = `blob`), the same shape as the Hub's push of an app to a device; the wire format of BorrowLink and the manifest are not touched.
+3. When the last blob is committed the held call goes out with its arguments unchanged (the handles are still in them). The Hub puts the bytes in place (`hub/blob.py`, called from `Hub._rpc_request`) and forwards the call; the provider never learns that a blob existed.
+4. A step that fails (the Hub refuses, goes away, the app stops) fails the held call with `blob_upload: <reason>`; a blob that was not committed stays with the app until the session ends, so the app may try again.
+
+## What the Hub does (`hub/blob.py`)
+
+Holds what a node sent: at most 1,000,000 bytes per blob (30 s of 16 kHz 16 bit sound is 960,000; a provider's request is one Message of 1 MiB) and 2,500,000 per node; drops a blob that is not used after 120 s, on `abort` and when the node goes offline;
+checks the length and the hash at `commit` (`bad_blob`); refuses a chunk out of order (`bad_chunk`). A handle names a blob **of the node that calls**: another node's blob is `no_such_blob`. The permission of the call that carries the handle is checked as for any call;
+`hub.blob` itself needs only the `read` class (the Hub's own policy), because it only stages bytes.
+
+## The microphone (`audio_mic.c`)
+
+`audio.mic` records into a blob that the system layer reserved at `start` for the longest time the shell allows (`ew_shell.mic.max_seconds`, Metalio 30 s). The driver is the board layer's (`ew_sysplat.mic`: `open`, `read`, `close`; 16 kHz, 16 bit, mono;
+`read` does not wait). The ui task takes the samples on its own turns, tells the app `level` (at most once a second) and `ended` (the longest time was reached; the blob waits for `stop`), and `stop` returns the handle and gives back the rest of the reservation.
+One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver; a simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
+
+## Not covered
+
+- A blob is not a stream: nothing reads it while it is being made, and a call cannot take a blob that is still `FILLING`.
+- The Hub's side of a call that names a handle is single-owner: a call with a handle that goes to a provider through a gate that rewrites arguments (`rpc_gates`) sees the bytes, because the handle is replaced before the gates run.

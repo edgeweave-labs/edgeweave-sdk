@@ -1,8 +1,8 @@
-/* sys.capture: the picture of the foreground scene as a 1 bit bitmap.
+/* sys.capture: the picture of the foreground scene as a 1 bit bitmap, kept as a blob (blob.c).
  *
  * Only compiled for a board that declares the capability (CAPGATE.toml). The picture is made when asked for, from the foreground app's last scene with the chrome of the system (the same compose
- * that put it on the screen) and without the overlay; it is drawn by the same renderer the node uses (scene/weave_scene.c), into a buffer that is freed before the call returns. The result goes
- * through the ordinary reply buffer, so a whole 480x800 screen (48,000 bytes) fits and a bigger one needs a rect. */
+ * that put it on the screen) and without the overlay; it is drawn by the same renderer the node uses (scene/weave_scene.c), into a buffer that is freed before the call returns. The bits go into a
+ * blob in PSRAM (a whole 480x800 screen is 48,000 bytes) and the app gets the handle, never the bytes: it passes the handle on as an argument of a call to the host (docs/design/blob.md). */
 #include <stdio.h>
 #include <string.h>
 
@@ -94,6 +94,8 @@ static size_t capture_here(ew_system *s, const rect_args *ra)
     const uint8_t *src = s->lastshow, *scene;
     size_t alen = s->lastshow_len, scene_n, clen, pts_off, pool_off, fb_off, mem_n, stride, bits_n;
     uint8_t *mem, *fb, *out;
+    ew_blob *blob;
+    const char *why = "";
     node_scene_ws ws;
     weave_scene sc;
     weave_status st;
@@ -118,19 +120,20 @@ static size_t capture_here(ew_system *s, const rect_args *ra)
     }
     stride = ((size_t)cw + 7u) / 8u;
     bits_n = stride * (size_t)ch;
-    if (bits_n + 160u > EW_OUT_MAX) {
-        return ew_result_error(s, "too_large: crop it with rect");
-    }
 #if EW_CAP_SYS_OVERLAY
     {   /* the picture is the foreground without the overlay */
         const unsigned saved_n = s->ovl.n;
 
         s->ovl.n = 0;
+        s->banner_hold = 1;                                /* and without the one-time line of a closed overlay: that is not part of the app's screen */
         clen = ew_scene_compose(s, src, alen, NULL, s->msgbuf, EW_MSG_MAX);
+        s->banner_hold = 0;
         s->ovl.n = saved_n;
     }
 #else
+    s->banner_hold = 1;
     clen = ew_scene_compose(s, src, alen, NULL, s->msgbuf, EW_MSG_MAX);
+    s->banner_hold = 0;
 #endif
     if (clen > 0 && clen <= EW_ARG_MAX) {
         src = s->msgbuf;
@@ -165,21 +168,12 @@ static size_t capture_here(ew_system *s, const rect_args *ra)
         return ew_result_error(s, "no_scene: the last scene cannot be drawn");
     }
     bg = palette_index(spec, sc.background);
-    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 4);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 1);
-    ncbor_w_text(&w, "w");
-    ncbor_w_int(&w, cw);
-    ncbor_w_text(&w, "h");
-    ncbor_w_int(&w, ch);
-    ncbor_w_text(&w, "bits");
-    ncbor_w_bytes_head(&w, bits_n);
-    if (w.overflow || w.len + bits_n > w.cap) {
+    blob = ew_blob_new(s, (uint32_t)bits_n, "image/1bpp", &why);
+    if (blob == NULL) {
         ew_free(s, mem);
-        return ew_result_error(s, "too_large: crop it with rect");
+        return ew_result_error(s, why);
     }
-    out = w.buf + w.len;
+    out = blob->data;
     memset(out, 0, bits_n);
     for (row = 0; row < ch; ++row) {                   /* the top row first, each row padded to a byte, the high bit on the left; a set bit is a pixel that is not the background */
         for (col = 0; col < cw; ++col) {
@@ -188,9 +182,19 @@ static size_t capture_here(ew_system *s, const rect_args *ra)
             }
         }
     }
-    w.len += bits_n;
+    ew_blob_seal(s, blob, (uint32_t)bits_n);
     ew_free(s, mem);
-    return w.len;
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 4);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "w");
+    ncbor_w_int(&w, cw);
+    ncbor_w_text(&w, "h");
+    ncbor_w_int(&w, ch);
+    ncbor_w_text(&w, "blob");
+    (void)ew_blob_put_handle(&w, blob);
+    return w.overflow ? ew_result_error(s, "internal: the result did not fit") : w.len;
 }
 
 size_t ew_prov_capture(ew_system *s, const char *method, const uint8_t *args, size_t n)

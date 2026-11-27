@@ -128,7 +128,7 @@ the platform's capabilities and for a plugin's alike).
 | `capture` | Microphone and camera |
 | `network` | Borrowing a network connection |
 | `overlay` | Drawing over the foreground app and looking at what is on the screen (`sys.overlay`, `sys.inspect`, `sys.capture`; device-local kinds) |
-| `mic` | Reserved for a capability that records sound (nothing uses it yet; `capture` stays the class of the existing microphone-and-camera wording) |
+| `mic` | Recording sound (`audio.mic`, a device-local kind; `capture` stays the class of the existing microphone-and-camera wording) |
 
 ## Versioning
 
@@ -213,6 +213,7 @@ Strictness is unchanged for known fields and for app and CI checks. It was only 
 | `hub.apps` | The apps that live on devices: catalogue, install, roll back, remove | The Hub; not in the pool, but the Hub lends it: an app on a device can `need` it and is bound to it ([apps that use the Hub](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-remote.md)) | `control` |
 | `hub.firmware` | The firmware update the Hub offers this device: `offer` (is there a newer version, and where the Hub stands), `update` (now) | The Hub; not in the pool, but the Hub lends it like `hub.apps`: the update screens on a device `need` it | `control` |
 | `hub.bind` | A device's system layer binds an app's needs (`bind`) and ends it (`release`); the Hub's one rule of binding, the node's own providers first | The Hub; for the device's system layer, apps cannot `need` it | `read` |
+| `hub.blob` | A device's system layer sends a blob (a picture of its screen, a recording) in chunks: `begin`, `chunk`, `commit`, `abort`; the Hub holds it for that node until a forwarded call that names its handle takes it ([blob.md](design/blob.md)) | The Hub; for the device's system layer, apps cannot `need` it | `read` |
 
 The generated [`build/gen/api.md`](#one-file-everything-else-generated) has the exact `spec` fields, methods and types of each kind.
 

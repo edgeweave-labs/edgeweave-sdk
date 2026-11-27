@@ -143,6 +143,14 @@ typedef struct {
     int (*space)(void *ctx, uint32_t *total_kb, uint32_t *used_kb);         /* 這個儲存的總量與已用（KB）；0＝成功。可為 NULL（不知道）。由系統層在背景量，不在 app 的呼叫裡呼叫 */
 } ew_fs;
 
+/* The microphone of the board (audio.mic; only a board that declares the kind and has the driver gives it): 16 kHz, 16 bit, mono. The driver does not wait: `read` returns what has been captured since the
+ * last call (0 = nothing yet), so the ui task can take it on its own turns. All three run on the ui task. */
+typedef struct {
+    int (*open)(void *ctx);                                  /* start capturing; 0 = it runs, other = the microphone cannot be opened */
+    int (*read)(void *ctx, int16_t *pcm, size_t max_samples);   /* the samples captured since the last call (at most max_samples), 0 = none yet, < 0 = the driver failed */
+    void (*close)(void *ctx);                                /* stop capturing and let the hardware go */
+} ew_mic_ops;
+
 typedef struct {
     void *ctx;
     uint32_t (*now_ms)(void *ctx);                           /* 單調時間（毫秒，會繞回） */
@@ -189,6 +197,8 @@ typedef struct {
     int (*discharge_ma)(void *ctx, int *ma);
     /* ---- 在裝置上選 Wi-Fi（net.wifi）：NULL＝這台沒有，能力不出現（只有系統 app 能用，一般 app 看不到也叫不到）。 */
     const ew_wifi_ops *wifi;
+    /* ---- the microphone (audio.mic): NULL = none; start then fails with `unavailable`. Only used when the board declares the kind. */
+    const ew_mic_ops *mic;
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u
@@ -285,6 +295,9 @@ void ew_system_notify_post(ew_system *s, const char *kind, const char *title, co
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
 void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
+/* How many blobs the system layer holds and the bytes they reserve (sys.capture pictures, recordings; 0, 0 on a board without them): for tests and the log. */
+void ew_system_blob_stats(ew_system *s, unsigned *count, uint32_t *bytes);
+
 /* ui task 最久可以睡多久（毫秒）：有 app 的睡眠要到期、欠著的洗殘影到期（互動中延後的）、救援組合鍵的時間等等；沒有事回 -1（等 plat.wake）。 */
 int ew_system_wait_ms(ew_system *s);
 

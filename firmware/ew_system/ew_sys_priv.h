@@ -30,6 +30,11 @@
 #ifndef EW_CAP_SYS_CAPTURE
 #define EW_CAP_SYS_CAPTURE 0
 #endif
+#ifndef EW_CAP_AUDIO_MIC
+#define EW_CAP_AUDIO_MIC 0
+#endif
+/* The blob store (blob.c) exists for a board that has something that makes blobs: a picture of the screen or a recording. */
+#define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC)
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
@@ -48,7 +53,7 @@
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -74,7 +79,7 @@ enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 #define EW_SK_LABEL_MAX 40
 
 /* ---- 向 Hub 借能力（remote.c） */
-#define EW_RCALLS 6                  /* 同時在路上的遠端呼叫（含綁定）：滿了回 busy */
+#define EW_RCALLS 8                  /* 同時在路上的遠端呼叫（含綁定、含 blob 上傳的每一步）：滿了回 busy */
 #define EW_ROPS 24                   /* 排著的訂閱／取消訂閱 */
 #define EW_RDATAQ 4                  /* 排著等 ui task 處理的遠端數據點（滿了丟新的：數據點是盡力而為） */
 #define EW_RDATA_MAX 8               /* 一個能力種類最多幾個數據點（契約目錄裡最多的是 touch 的 3 個）：遠端能力記每個數據點的 topic */
@@ -88,6 +93,8 @@ typedef struct {
     uint8_t sync;                    /* 綁定：ui task 站在那裡等（不走事件） */
     uint8_t orphan;                  /* 沒人要這個回覆了（app 停了、等逾時）：回來就丟掉 */
     uint8_t is_release;
+    uint8_t hold;                    /* queued but not to be sent yet: its arguments carry blob handles that are still being sent to the Hub (blob.c) */
+    uint8_t bx;                      /* this slot is one step of a blob upload (hub.blob begin, chunk or commit), not a call of an app (blob.c) */
     uint32_t token;
     uint32_t gen;                    /* 發出時的前景代數（ew_system.fg_gen）：換過 app 的回覆不交給新的 app */
     int64_t lua_id;                  /* app 的呼叫編號 */
@@ -367,12 +374,17 @@ typedef struct {
 } ew_sess;
 
 #define EW_OVL_MODE_MAX 16
+#define EW_NOTICE_MAX 48                     /* the notice of a closing overlay: at most 40 bytes of text are accepted (with the \0 it fits) */
 typedef struct {
     uint8_t open;                        /* an overlay session is the running app */
     uint8_t closing;                     /* ew_overlay_close is running */
     uint8_t open_req;                    /* the foreground app asked for an overlay (sys.overlay.open): done when its turn is over */
     uint8_t close_req;                   /* the overlay asked to be closed (sys.overlay.close): done when its turn is over */
     uint8_t dropped;                     /* the last compose left the overlay out (the scene would have had too many elements) */
+    char notice[EW_NOTICE_MAX];          /* sys.overlay.close{notice}: the line to put at the top of the foreground when the overlay closes by its own request */
+    char ask_under[EW_APP_ID_MAX];       /* a permission question was raised by the overlay: the app that was under it ... */
+    char ask_ret[EW_APP_ID_MAX];         /* ... the overlay's own app ... */
+    char ask_mode[EW_OVL_MODE_MAX];      /* ... and the mode it was open in; after the answer the app under comes back and the overlay opens again (empty = no question is waiting) */
     char open_mode[EW_OVL_MODE_MAX];     /* the `mode` of the pending open request */
     ew_sess *parked;                     /* the foreground app's session (heap) */
     ew_sess *scratch;                    /* the overlay's session while the foreground's is the running one (heap) */
@@ -381,6 +393,51 @@ typedef struct {
     size_t scene_len;
     unsigned n;                          /* how many elements that is */
 } ew_ovl;
+#endif
+
+/* ---- blobs (blob.c) and the microphone (audio_mic.c): big data of the system layer lives in PSRAM, the app holds a handle */
+#define EW_BLOBS_MAX 6                   /* the table's size; the shell's max_blobs is at most this */
+#define EW_BLOB_REFS 3                   /* handles one call may carry */
+#define EW_BLOB_CHUNK 3072u              /* bytes of a blob in one hub.blob.chunk (the request has to fit EW_RARGS_MAX) */
+#define EW_BLOB_WINDOW 3                 /* chunks in flight at once (the link keeps their order) */
+#define EW_BLOB_TYPE_MAX 20
+#define EW_MIC_RATE 16000u               /* audio/pcm16: 16 kHz, 16 bit, mono */
+enum { BLOB_FREE = 0, BLOB_FILLING, BLOB_READY };
+
+typedef struct {
+    uint32_t id;                         /* not reused while the device runs; 0 = a free entry */
+    uint32_t gen;                        /* the session (fg_gen) that owns it: dropped when that session stops */
+    uint8_t state;                       /* BLOB_* */
+    uint32_t len;                        /* bytes that are there */
+    uint32_t cap;                        /* bytes reserved */
+    char type[EW_BLOB_TYPE_MAX];
+    uint8_t *data;                       /* PSRAM (ew_alloc) */
+} ew_blob;
+
+enum { BUP_IDLE = 0, BUP_BEGIN, BUP_DATA, BUP_COMMIT };
+typedef struct {
+    uint8_t active;                      /* a call with handles waits for its blobs to reach the Hub (one at a time) */
+    uint32_t main_token;                 /* the held call */
+    uint8_t n, cur;                      /* the handles of that call and the one that is going now */
+    uint32_t id[EW_BLOB_REFS];
+    uint8_t phase;                       /* BUP_* for blob `cur` */
+    uint8_t wait;                        /* a begin or a commit is in flight */
+    uint32_t sent, acked;                /* bytes of the current blob handed to the net task / answered by the Hub */
+    uint8_t inflight;
+    node_sha256 sha;
+    uint8_t *buf;                        /* the request that is being built (the net task encodes it before it asks for the next one) */
+} ew_bup;
+
+#if EW_CAP_AUDIO_MIC
+typedef struct {
+    uint8_t active;                      /* a recording is going on */
+    uint8_t ended;                       /* it stopped by itself and the blob waits for `stop` */
+    uint32_t id;                         /* its blob */
+    uint32_t gen;                        /* the session that started it */
+    uint32_t samples, max_samples;
+    uint32_t level_at;                   /* samples at the last `level` event */
+    int peak;                            /* the loudest sample since the last `level` event (0 to 32768) */
+} ew_mic;
 #endif
 
 struct ew_system {
@@ -392,6 +449,16 @@ struct ew_system {
 #if EW_CAP_SYS_OVERLAY
     ew_ovl ovl;
 #endif
+#if EW_HAS_BLOB
+    ew_blob blobs[EW_BLOBS_MAX];         /* ew_lock protects the table (the net task reads a blob to send it); the bytes of a READY blob never change */
+    uint32_t blob_seq;
+    ew_bup bup;
+#endif
+#if EW_CAP_AUDIO_MIC
+    ew_mic mic;
+#endif
+    char banner[48];                     /* sys.overlay.close{notice}: the one line the next draw of the foreground puts at its top (scene_compose.c); empty = none */
+    uint8_t banner_hold;                 /* the draw in progress is not a present (capture, inspect): leave the banner for the next one */
     ew_keyroute kr;
     uint32_t boot_ms;
 
@@ -462,7 +529,7 @@ struct ew_system {
 
     /* 權限（perm.c）與第一次使用的詢問 */
     char ask_app[EW_APP_ID_MAX];         /* 等使用者回答的 app 與權限（空＝沒有）：詢問頁（ask app）從它讀 */
-    uint8_t ask_perm;
+    uint8_t ask_perms;                   /* the classes the question asks about, one bit each (1 << EW_PERM_*): every class of the app's needs that is still "ask" is asked at once */
 
     /* weave.store（store.c）：前景 app 的整份存放（CBOR map），啟動時讀、改了就存 */
 
@@ -583,6 +650,7 @@ int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state);      
 void ew_perm_load(ew_system *s, const ew_app_def *def);                           /* 啟動時讀進 s->fg_perm */
 int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
 const char *ew_perm_name(int perm);
+int ew_perm_of_kind(const char *kind);                                            /* the class that using a kind asks for (EW_PERM_*), -1 = none */
 const char *ew_perm_state_label(int state);                                       /* 自動／先問我／不允許 */
 /* 檢查前景 app 能不能用這類權限：回 NULL＝可以；否則回錯誤文字（"denied: …" 或 "ask: …"，後者同時排好詢問頁） */
 const char *ew_perm_gate(ew_system *s, int perm);
@@ -746,6 +814,8 @@ size_t ew_prov_overlay(ew_system *s, const char *method, const uint8_t *args, si
 void ew_overlay_scene_elements(const ew_system *s, const uint8_t **p, size_t *len, unsigned *n);   /* what scene_compose.c appends: the overlay's elements (none when no overlay is open) */
 void ew_fg_start_overlay(ew_system *s, const ew_app_def *def);                /* fgapp.c: start the overlay app in the running-app fields (the foreground app is parked) */
 void ew_overlay_with_foreground(ew_system *s, int on);                       /* 1: put the foreground app's session back for a moment (the overlay's waits in scratch); 0: undo. Pairs; no-op without an overlay */
+void ew_overlay_note_ask(ew_system *s);                                      /* perm.c: a permission question is raised; when the running app is the overlay, remember how to come back to it after the answer */
+int ew_overlay_after_ask(ew_system *s, const char *id);                      /* fgapp.c: the question page asked to start `id`; when that is the overlay that raised the question, the app under it is started and the overlay opened again (1 = done) */
 #else
 #define ew_overlay_is_open(s) 0
 #define ew_overlay_open(s, id, mode) (-1)
@@ -754,6 +824,8 @@ void ew_overlay_with_foreground(ew_system *s, int on);                       /* 
 #define ew_overlay_key(s, pkey, code) 0
 #define ew_overlay_touch(s, e) ((void)0)
 #define ew_overlay_with_foreground(s, on) ((void)0)
+#define ew_overlay_note_ask(s) ((void)0)
+#define ew_overlay_after_ask(s, id) 0
 #define ew_overlay_scene_elements(s, p, l, n) (*(p) = NULL, *(l) = 0, *(n) = 0)
 #endif
 #if EW_CAP_SYS_INSPECT
@@ -762,8 +834,46 @@ size_t ew_prov_inspect(ew_system *s, const char *method, const uint8_t *args, si
 #if EW_CAP_SYS_CAPTURE
 size_t ew_prov_capture(ew_system *s, const char *method, const uint8_t *args, size_t n);
 #endif
+/* ---- blobs and the microphone. Where nothing makes blobs the calls below are no-ops, so the files that are always compiled need no #if of their own. */
+#if EW_HAS_BLOB
+ew_blob *ew_blob_new(ew_system *s, uint32_t cap, const char *type, const char **why);    /* reserve `cap` bytes for a new blob of the running app (FILLING); NULL and *why = "busy: ..." or "no_memory" */
+void ew_blob_seal(ew_system *s, ew_blob *b, uint32_t len);                              /* it holds `len` bytes now (the rest of the reservation is given back) and is READY */
+size_t ew_blob_put_handle(ncbor_w *w, const ew_blob *b);                               /* the handle map { "$blob" = id, size, type } */
+ew_blob *ew_blob_get(ew_system *s, uint32_t id);                                        /* NULL = no such blob */
+void ew_blob_release(ew_system *s, uint32_t id);
+void ew_blob_session_end(ew_system *s);                                                 /* the running app stops: its blobs are dropped (and its recording) */
+void ew_blob_free_all(ew_system *s);
+void ew_blob_stats(const ew_system *s, unsigned *count, uint32_t *bytes);
+int ew_bup_scan(const uint8_t *args, size_t n, uint32_t *ids, unsigned cap, unsigned *count);   /* the blob handles inside call arguments: 0 = read, -1 = not CBOR, -2 = more than cap */
+const char *ew_bup_check(ew_system *s, const uint32_t *ids, unsigned n);                /* NULL = the running app owns them all, they are READY, and no other upload is going; else the error text */
+void ew_bup_begin(ew_system *s, uint32_t main_token, const uint32_t *ids, unsigned n);  /* start sending them; the held call goes out when the last one is committed */
+int ew_bup_next(ew_system *s, node_remote_req *out);                                    /* the net task asks (ew_lock held): the next hub.blob request, 1 = filled */
+int ew_bup_reply(ew_system *s, ew_rcall *step, int ok, const char *error);              /* a step was answered (ew_lock held; the slot is freed here); 1 = the held call failed and its app has to be told (post the event after unlocking) */
+void ew_bup_cancel(ew_system *s);                                                       /* ew_lock held: the call was dropped, the Hub went away */
+#else
+#define ew_blob_session_end(s) ((void)0)
+#define ew_blob_free_all(s) ((void)0)
+#define ew_blob_stats(s, c, b) (*(c) = 0u, *(b) = 0u)
+#define ew_bup_scan(args, n, ids, cap, count) ((void)(ids), *(count) = 0u, 0)
+#define ew_bup_check(s, ids, n) ((void)(ids), (const char *)0)
+#define ew_bup_begin(s, tok, ids, n) ((void)(ids))
+#define ew_bup_next(s, out) 0
+#define ew_bup_reply(s, step, ok, err) 0
+#define ew_bup_cancel(s) ((void)0)
+#endif
+#if EW_CAP_AUDIO_MIC
+size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_mic_step(ew_system *s);                                                         /* ui task, every turn of the loop: take the samples that came, tell the app */
+int ew_mic_wait_ms(const ew_system *s);                                                 /* how long the ui task may sleep while a recording goes on (-1 = nothing to wait for) */
+void ew_mic_drop(ew_system *s);                                                         /* stop the recording of the running app and let its blob go */
+#else
+#define ew_mic_step(s) ((void)0)
+#define ew_mic_wait_ms(s) (-1)
+#define ew_mic_drop(s) ((void)0)
+#endif
 /* scene_compose.c */
 int ew_scene_element_count(const uint8_t *args, size_t n);                    /* the elements of the scene in a show's args map; -1 when it has none */
+unsigned ew_scene_fg_max(const ew_system *s);                                 /* the elements the foreground (the app and the system's chrome) may use: the app-visible spec.max_elements; the node takes more when the board gives the overlay its own room */
 /* fgapp.c: start an app with launch arguments (a CBOR map, may be NULL) */
 void ew_fg_launch_with(ew_system *s, const char *id, const uint8_t *launch, size_t launch_len);
 /* apphost.c: ew_present_last, with the reason when the node refuses the scene (err may be NULL); 1 = shown, 0 = the node refused, -1 = nothing to show */

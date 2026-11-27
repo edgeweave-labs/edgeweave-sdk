@@ -94,7 +94,8 @@
       "properties": {
         "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$", "maxLength": 64, "description": "Unique inside the board; an app asks for a capability by kind, never by this id."},
         "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", "description": "Capability kind from contract/capabilities.toml (or a loaded plugin), for example display.scene."},
-        "spec": {"type": "object", "description": "The kind's own fields (contract: [capability.\"<kind>\".spec]); checked against the contract."}
+        "spec": {"type": "object", "description": "The kind's own fields (contract: [capability.\"<kind>\".spec]); checked against the contract."},
+        "system_elements": {"type": "integer", "minimum": 0, "maximum": 1024, "description": "Only for `display.scene`: how many scene elements the node renders on top of `spec.max_elements`, for the ones the device's own system layer adds on top of the app's scene (the room of an overlay). Apps and the Hub see only `spec.max_elements`; the node's own capacity (`NODE_MAX_ELEMENTS`) has to hold the sum. Default 0."}
       },
       "additionalProperties": false
     }

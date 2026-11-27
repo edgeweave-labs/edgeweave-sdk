@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """boards/<id>.toml → 韌體用的 C 標頭（node_board）。板子資料只有 boards/*.toml 那一份；韌體不另外寫第二份。
 
-用法：gen_board.py <板子 id 或 .toml 路徑> <輸出的 .h>
+用法：gen_board.py <板子 id 或 .toml 路徑> <輸出的 .h> [--also-declare kind,kind]
+--also-declare：只給模擬主機建置用：把板子沒有宣告、但系統層自己提供的能力（CAPGATE.toml 裡的種類）也算進 EW_CAP_* 與原始檔清單，例如板子還沒有麥克風的驅動、
+模擬主機用一個假的錄音來源驗證整條路（audio.mic）。板子標頭本身不變、不對 Hub 宣告任何東西；真正的韌體建置不帶這個選項。
 只收韌體做得到的能力（見 FW_METHODS）；板子描述裡有韌體不會做的能力（例如 raster.text）就拒絕，不靜默略過。
 每個能力的 spec 先用契約檢查過，再編成 CBOR；數據點的名稱與順序取自契約（Hub 與模擬節點用同一個順序分配 topic）。
 
@@ -91,7 +93,7 @@ def generate(board_ref, extra_dirs=()):
     b = load_board(board_ref, extra_dirs)
     out = ["/* 由 firmware/tools/gen_board.py 從 boards/%s.toml 產生，不要手改。 */" % b["id"],
            "#include \"node_core.h\"", ""]
-    descs, screen = [], None
+    descs, screen, system_elements = [], None, 0
     gated = capgate()
     n_desc = 0
     for d in b["capability"]:
@@ -121,6 +123,7 @@ def generate(board_ref, extra_dirs=()):
             if screen is not None:
                 raise SystemExit("韌體目前只支援一個螢幕")
             screen = (d["id"], spec)
+            system_elements = int(d.get("system_elements", 0))
         out.append("")
     if screen is None:
         raise SystemExit("板子 %s 沒有 display.scene" % b["id"])
@@ -131,9 +134,9 @@ def generate(board_ref, extra_dirs=()):
     out.append("static const node_board EDGEWEAVE_BOARD = {")
     out.append("    %s," % cstr(b["id"]))
     out.append("    EDGEWEAVE_CAPS, %d," % len(descs))
-    out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d, %d}," % (
-        sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"], sp["max_mask_bytes"],
-        sp.get("max_image_bytes", 0)))
+    out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d, %d},   /* max_elements: what the node renders = the app-visible %d + the system's own %d (board.toml system_elements) */" % (
+        sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"] + system_elements, sp["max_mask_bytes"],
+        sp.get("max_image_bytes", 0), sp["max_elements"], system_elements))
     out.append("    %s," % cstr(sid))
     out.append("    %d," % (1 if sp.get("emissive") else 0))
     out.append("    %d," % int(sp.get("ghost_low") or 0))
@@ -213,6 +216,12 @@ def write_if_changed(path, text):
 
 
 def main(argv):
+    argv = list(argv)
+    also = []
+    if "--also-declare" in argv:
+        i = argv.index("--also-declare")
+        also = [k for k in argv[i + 1].split(",") if k] if i + 1 < len(argv) else []
+        del argv[i:i + 2]
     if len(argv) != 3:
         raise SystemExit(__doc__)
     text = generate(argv[1])
@@ -221,6 +230,12 @@ def main(argv):
     out.write_text(text, encoding="utf-8")
     stem = out.with_suffix("")
     kinds = declared_kinds(argv[1])
+    gated = capgate()
+    for k in also:
+        if k not in gated:
+            raise SystemExit("--also-declare: %s is not a kind of the system layer (firmware/ew_system/CAPGATE.toml)" % k)
+        if k not in kinds:
+            kinds.append(k)
     key = stem.name[len("board_"):] if stem.name.startswith("board_") else stem.name
     mk, cm = generate_syssrc(kinds, key)
     write_if_changed(str(stem) + "_caps.h", generate_caps(kinds))

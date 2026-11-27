@@ -30,39 +30,6 @@ static const char *perm_mode(int state)
     return state == EW_PERM_AUTO ? "auto" : (state == EW_PERM_ASK ? "ask" : "deny");
 }
 
-static const ew_kind_def *kind_def(const char *kind)
-{
-    unsigned i;
-    for (i = 0; i < ew_catalog_count; ++i) {
-        if (strcmp(ew_catalog[i].kind, kind) == 0) {
-            return &ew_catalog[i];
-        }
-    }
-    return NULL;
-}
-
-/* 契約的權限類別（read、control、capture、network、overlay、mic）換成 app 的權限類別（EW_PERM_*）；沒有對應的（讀數據不用問）回 -1。和 Hub 的 hub/devbind.py 同一張表。 */
-static int perm_of_kind(const char *kind)
-{
-    const ew_kind_def *d = kind_def(kind);
-    if (d == NULL) {
-        return -1;
-    }
-    if (strcmp(d->permission, "control") == 0) {
-        return EW_PERM_CONTROL;
-    }
-    if (strcmp(d->permission, "network") == 0) {
-        return EW_PERM_NET;
-    }
-    if (strcmp(d->permission, "overlay") == 0) {
-        return EW_PERM_OVERLAY;
-    }
-    if (strcmp(d->permission, "mic") == 0) {
-        return EW_PERM_MIC;
-    }
-    return -1;
-}
-
 static void rcall_release(ew_system *s, ew_rcall *c)
 {
     ew_free(s, c->args);
@@ -72,8 +39,8 @@ static void rcall_release(ew_system *s, ew_rcall *c)
 
 /* ---- 呼叫的佇列（ui task 排、net task 取、net task 回覆） */
 
-/* 排一個呼叫。app 是 NULL＝系統自己的（綁定）。回 NULL＝滿了或記憶體不足。 */
-static ew_rcall *queue_call(ew_system *s, uint64_t node, const char *cap, const char *method, const uint8_t *args, size_t args_len, const ew_app_def *app, int64_t lua_id, int perm, int sync)
+/* 排一個呼叫。app 是 NULL＝系統自己的（綁定）。hold：先不送（它的引數帶著還在送去 Hub 的 blob，blob.c 放行）。回 NULL＝滿了或記憶體不足。 */
+static ew_rcall *queue_call(ew_system *s, uint64_t node, const char *cap, const char *method, const uint8_t *args, size_t args_len, const ew_app_def *app, int64_t lua_id, int perm, int sync, int hold)
 {
     uint8_t *copy = (uint8_t *)ew_alloc(s, args_len > 0 ? args_len : 1u);
     ew_rcall *c = NULL;
@@ -97,6 +64,7 @@ static ew_rcall *queue_call(ew_system *s, uint64_t node, const char *cap, const 
     memset(c, 0, sizeof(*c));
     c->state = RC_QUEUED;
     c->sync = (uint8_t)sync;
+    c->hold = (uint8_t)hold;
     c->token = ++s->rtoken;
     c->gen = s->fg_gen;
     c->lua_id = lua_id;
@@ -134,9 +102,13 @@ int ew_system_remote_next(void *sv, node_remote_req *out)
         ew_unlock(s);
         return 1;
     }
+    if (ew_bup_next(s, out)) {                                 /* a blob of a call that is held is on its way to the Hub: the next chunk first (blob.c) */
+        ew_unlock(s);
+        return 1;
+    }
     for (i = 0; i < EW_RCALLS; ++i) {
         ew_rcall *c = &s->rcalls[i];
-        if (c->state == RC_QUEUED && (pick == NULL || (int32_t)(c->token - pick->token) < 0)) {
+        if (c->state == RC_QUEUED && !c->hold && (pick == NULL || (int32_t)(c->token - pick->token) < 0)) {
             pick = c;
         }
     }
@@ -185,6 +157,18 @@ void ew_system_remote_done(void *sv, uint32_t token, int ok, const uint8_t *resu
         }
         ew_unlock(s);
         ew_free(s, copy);
+        return;
+    }
+    if (c->bx) {                                               /* one step of a blob upload: blob.c moves on (or fails the held call) */
+        post = ew_bup_reply(s, c, ok, error);
+        ew_unlock(s);
+        ew_free(s, copy);
+        if (post) {
+            ew_ev e;
+            memset(&e, 0, sizeof(e));
+            e.type = EW_EV_REMOTE;
+            ew_push_event(s, &e);
+        }
         return;
     }
     if (ok && (len > EW_OUT_MAX || (len > 0 && copy == NULL))) {
@@ -282,9 +266,30 @@ int ew_remote_call(ew_system *s, const ew_pending *p, const ew_cap *cap, char *e
         snprintf(err, err_cap, "too_large: the arguments do not fit in one request (%u bytes at most)", (unsigned)EW_RARGS_MAX);
         return -1;
     }
-    if (queue_call(s, rc->node_id, cap->id, p->method, s->argbuf, alen, s->fg_def, p->id, perm_of_kind(cap->kind), 0) == NULL) {
-        snprintf(err, err_cap, "busy: too many requests to the Hub are waiting");
-        return -1;
+    {
+        uint32_t ids[EW_BLOB_REFS];
+        unsigned nref = 0;
+        const char *why;
+        ew_rcall *c;
+        const int scan = ew_bup_scan(s->argbuf, alen, ids, EW_BLOB_REFS, &nref);
+
+        if (scan == -2) {
+            snprintf(err, err_cap, "too_many_blobs: a call carries at most %u blob handles", (unsigned)EW_BLOB_REFS);
+            return -1;
+        }
+        why = nref > 0 && scan == 0 ? ew_bup_check(s, ids, nref) : NULL;
+        if (why != NULL) {
+            snprintf(err, err_cap, "%s", why);
+            return -1;
+        }
+        c = queue_call(s, rc->node_id, cap->id, p->method, s->argbuf, alen, s->fg_def, p->id, ew_perm_of_kind(cap->kind), 0, nref > 0);
+        if (c == NULL) {
+            snprintf(err, err_cap, "busy: too many requests to the Hub are waiting");
+            return -1;
+        }
+        if (nref > 0) {
+            ew_bup_begin(s, c->token, ids, nref);                      /* the call waits until the Hub has the blobs */
+        }
     }
     return 0;
 }
@@ -731,7 +736,7 @@ static int ask_hub(ew_system *s, int release, const ew_app_def *def, uint8_t **r
         ew_logf(s, "remote: the %s request of %s does not fit (%u bytes)", release ? "release" : "bind", def->id, (unsigned)alen);
         return -1;
     }
-    c = queue_call(s, s->node->hub_id, "bind", release ? "release" : "bind", s->argbuf, alen, NULL, 0, -1, !release);
+    c = queue_call(s, s->node->hub_id, "bind", release ? "release" : "bind", s->argbuf, alen, NULL, 0, -1, !release, 0);
     if (c == NULL) {
         return -1;
     }
@@ -834,6 +839,7 @@ void ew_remote_unbind(ew_system *s)
     }
     s->rbound = 0;
     ew_lock(s);
+    ew_bup_cancel(s);                                            /* the upload of a held call that is dropped below */
     for (i = 0; i < EW_RCALLS; ++i) {
         ew_rcall *c = &s->rcalls[i];
         if (c->state == RC_FREE || c->orphan) {
@@ -900,11 +906,13 @@ void ew_remote_hub_changed(ew_system *s, int connected)
 
     if (!connected) {
         ew_lock(s);                                              /* 還沒被 node_core 取走的請求：不會有人送了，現在就以 offline 結束 */
+        ew_bup_cancel(s);                                        /* a blob on its way to the Hub stops (the blob stays with the app until it stops) */
         for (i = 0; i < EW_RCALLS; ++i) {
             ew_rcall *c = &s->rcalls[i];
             if (c->state != RC_QUEUED) {
                 continue;
             }
+            c->hold = 0;
             if (c->orphan || c->sync) {
                 rcall_release(s, c);
             } else {

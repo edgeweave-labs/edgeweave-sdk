@@ -16,6 +16,7 @@ EXTRA = {
     "sys.overlay": '\n[[capability]]\nid = "overlay"\nkind = "sys.overlay"\n',
     "sys.inspect": '\n[[capability]]\nid = "inspect"\nkind = "sys.inspect"\n',
     "sys.capture": '\n[[capability]]\nid = "capture"\nkind = "sys.capture"\n',
+    "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
 }
 
 
@@ -52,7 +53,7 @@ class ContractShape(unittest.TestCase):
         self.assertIn("overlay", self.c["permissions"])
         self.assertIn("mic", self.c["permissions"])
         for kind in GATED:
-            self.assertEqual(self.c["capabilities"][kind]["permission"], "overlay", kind)
+            self.assertEqual(self.c["capabilities"][kind]["permission"], "mic" if kind == "audio.mic" else "overlay", kind)
             self.assertTrue(self.c["capabilities"][kind]["local"], kind)
 
     def test_the_methods_and_data_points_are_the_ones_the_spec_names(self):
@@ -63,7 +64,11 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(list(caps["sys.capture"]["methods"]), ["screen"])
         self.assertIn("page", caps["sys.app"]["methods"])
         self.assertIn("launch", caps["sys.app"]["methods"]["get"]["result"])
-        self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]) , {"ok", "error", "w", "h", "bits"})
+        self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]), {"ok", "error", "w", "h", "blob"})        # the bytes are a blob, never in the result
+        self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["start", "stop"])
+        self.assertEqual(sorted(caps["audio.mic"]["data"]), ["ended", "level"])
+        self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
+        self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 
     def test_the_assistant_names_do_not_move_the_contract_version(self):
         # all new names and optional fields of the assistant; nothing a device sends to the Hub. The one rise since is the optional woke.fail_log (version 3), which a device does send.

@@ -198,6 +198,14 @@
 #     這是裝置送給 Hub 的選用欄位：依 docs/capability-contract.md 的演進規則，contract_version 2 → 3，舊 Hub（有這條規則的）因為看到節點宣告的版本較新而容忍它、略過這個欄位。
 #   - sys.app.get 加選用的 from（text?）：系統開這個 app 之前在前景的 app 的 id；系統自己開的（開機、通知）省略。「從哪裡進來就回哪裡」的 app 讀它。這是裝置本機的能力，不送給 Hub。
 #   - 試用中的新映像太久沒確認就退回（node_config.trial_min_failures／trial_min_s）是裝置自己的行為：沒有新的方法或欄位。
+# Large data of the system layer, the microphone and a few rules of the overlay (2026-11-27, personal assistant round 2; docs/design/blob.md):
+#   - A blob is a block of data that the system layer keeps in PSRAM (an id, a size, a type); the app holds only a handle `{ ["$blob"] = id, size = n, type = "..." }` (type Blob) and never the bytes. sys.capture.screen and audio.mic return handles.
+#     An app puts a handle where an argument of a call to another node (or the Hub) takes bytes; the system layer sends the bytes to the Hub in chunks (new Hub kind hub.blob: begin, chunk, commit; the same shape as the install push)
+#     and the Hub puts them in place before it forwards the call, so the provider sees plain bytes in the field it declared. No wire format changes: every step is an ordinary RpcRequest.
+#   - sys.capture.screen returns `blob` instead of `bits` (the bits are the blob's bytes; w and h stay in the result). The method had no user outside the system layer's own tests.
+#   - New local kind audio.mic (permission class mic, which was reserved): start, stop (returns the recording as a blob), data points level and ended. A board declares it only when it has the driver (capability gating).
+#   - sys.overlay.close takes an optional `notice` (one line the system draws at the top of the foreground app once, until the next refresh).
+#   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
 contract_version = 3
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -214,7 +222,7 @@ control = "控制輸出"
 capture = "麥克風與相機"
 network = "借網路"
 overlay = "疊在畫面上、看畫面"
-mic     = "麥克風"             # reserved: a capability that records sound asks for it; no kind uses it yet
+mic     = "麥克風"             # audio.mic asks for it (the owner answers once for the app, like the other classes)
 
 # ---------------------------------------------------------------- 列舉與色表
 
@@ -1408,8 +1416,8 @@ local = true            # only the system layer of the device provides it (not d
   result = { ok = "bool", error = "text?", elements = "int?" }
 
   [capability."sys.overlay".methods.close]
-  summary = "Close the overlay (the one that calls it). The foreground app goes on; the covered area is drawn again from the foreground scene."
-  args   = {}
+  summary = "Close the overlay (the one that calls it). The foreground app goes on; the covered area is drawn again from the foreground scene. `notice` (at most 40 bytes of text) is one line that the system draws at the top of the foreground app together with that redraw and leaves out of the next one (a one-time hint of the system, not an element of the app's scene)."
+  args   = { notice = "text?" }
   result = { ok = "bool", error = "text?" }
 
   [capability."sys.overlay".data.touch]
@@ -1447,13 +1455,48 @@ rect  = "Rect"
 text  = "text?"
 
 [capability."sys.capture"]
-summary = """The picture of the foreground scene (the one under the overlay when the caller is an overlay; the chrome of the system is part of it, the overlay is not) as a 1 bit bitmap. The permission class `overlay` is checked."""
+summary = """The picture of the foreground scene (the one under the overlay when the caller is an overlay; the chrome of the system is part of it, the overlay is not) as a 1 bit bitmap, kept by the system layer as a blob. The permission class `overlay` is checked."""
 permission = "overlay"
 local = true
   [capability."sys.capture".methods.screen]
-  summary = "The foreground scene as a bitmap: w, h, and `bits` (1 bpp, each row padded to a whole byte, the top row first, the high bit on the left; a set bit is ink, a pixel whose colour differs from the scene's background colour: black on the white page of an e-paper screen). `rect` crops it (clamped to the screen); without it the whole screen. The bytes are made when asked for and are not kept."
+  summary = "The foreground scene as a blob (type `image/1bpp`): w, h, and `blob`, whose bytes are 1 bpp, each row padded to a whole byte, the top row first, the high bit on the left; a set bit is ink, a pixel whose colour differs from the scene's background colour: black on the white page of an e-paper screen. `rect` crops it (clamped to the screen); without it the whole screen. The handle is passed on as an argument (the bytes go to the Hub in chunks and arrive at the provider as bytes) and is released when it has been sent, when the app stops or when the overlay closes; at most as many blobs and bytes at a time as the device's shell allows (`busy: too many blobs` otherwise)."
   args   = { rect = "Rect?" }
-  result = { ok = "bool", error = "text?", w = "int", h = "int", bits = "bytes" }
+  result = { ok = "bool", error = "text?", w = "int", h = "int", blob = "Blob" }
+
+# A handle of a blob (a block of data in the PSRAM of the device that only the system layer reads). `$blob` is the reserved key that tells the system layer and the Hub that this map stands for the bytes:
+# anywhere inside the arguments of a call, a map that has the key `$blob` is replaced by the blob's bytes before the provider sees it. Whoever holds the handle can only pass it on; size and type are for display and checks.
+[types.Blob]
+"$blob" = "int"                  # the blob's id on this device (not reused while the device runs); a handle of another app or of a blob that is already gone is refused (no_such_blob)
+size    = "int"                  # bytes
+type    = "text"                 # a media type such as image/1bpp or audio/pcm16 (16 kHz, 16 bit, mono, little endian)
+
+[capability."audio.mic"]
+summary = """The microphone. `start` begins a recording into a blob (the system layer reads the samples; the app never sees them), `stop` ends it and returns the handle of a blob of type `audio/pcm16` (16 kHz, 16 bit, mono, little endian). A recording stops by itself after
+`max_seconds` (the device's shell gives the longest value; a shorter one may be asked for); the app is told with `ended` and takes the blob with `stop`. While recording, `level` says how loud it is (at most once a second, so the screen need not be redrawn often).
+Only one recording at a time, and a recording belongs to the app that started it: when the app stops or the overlay closes the recording and its blob are dropped. The permission class `mic` is checked on `start`. A board declares the kind only when its driver exists."""
+permission = "mic"
+local = true
+  [capability."audio.mic".methods.start]
+  summary = "Start recording. `max_seconds` (1 to the shell's longest, default the longest) is when it stops by itself. Fails with busy when a recording is going on, with no_memory or `busy: too many blobs` when the blob store has no room for a recording of that length, with unavailable when the microphone cannot be opened."
+  args   = { max_seconds = "int?" }
+  result = { ok = "bool", error = "text?", max_seconds = "int?" }
+
+  [capability."audio.mic".methods.stop]
+  summary = "Stop and return the recording: `blob` (audio/pcm16), `seconds` (its length), `samples`. After an automatic stop this takes the blob that was kept for the app. Fails with not_recording when nothing was started."
+  args   = {}
+  result = { ok = "bool", error = "text?", blob = "Blob?", seconds = "float?", samples = "int?", rate = "int?" }
+
+  [capability."audio.mic".data.level]
+  type = "MicLevel"                # while recording, at most once a second
+  [capability."audio.mic".data.ended]
+  type = "MicEnded"                # the recording stopped by itself (the blob waits for `stop`)
+
+[types.MicLevel]
+level   = "int"                  # 0 to 100 (the loudest sample of the last stretch, as a share of full scale)
+seconds = "float"                # how long the recording is so far
+
+[types.MicEnded]
+why = "text"                     # max (the longest time was reached), error (the microphone failed)
 
 [capability."haptic.pulse"]
 summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」只管 decide 通知會不會震，不影響 app 直接呼叫 play。"
@@ -1719,6 +1762,34 @@ needs 是 app.toml 的 needs；own 是裝置自己的系統層提供的能力（
   [capability."hub.bind".methods.release]
   summary = "這個 app 停了：Hub 忘掉這個節點的綁定與權限紀錄，它的訂閱一起收回。不是這個節點目前綁著的 app 就什麼都不做。"
   args   = { app = "AppIdentity" }
+  result = { ok = "bool" }
+
+# ---------------------------------------------------------------- 裝置把大資料交給 Hub（hub/blob.py）
+
+# A device cannot put 48 KB of a picture or a recording into one request (a request carries at most about 3,600 bytes of arguments). The system layer of the device sends a blob to the Hub in chunks, the way the Hub pushes an app to a device
+# (begin, chunk, commit); the Hub keeps it for the node that sent it until a forwarded call takes it (an argument that is a Blob handle `{ "$blob" = id }` is replaced by the bytes) or it is dropped (an abort, the node going offline, no use for a while).
+# The call goes to the Hub like hub.bind: the RPC's `to` is the Hub's node_id and `cap` is `blob`. Only the system layer of a device calls it; the permission is checked on the call that carries the handle, not here.
+[capability."hub.blob"]
+summary = "Blobs from a device: begin, chunk, commit and abort. The bytes are held for the node that sent them until one forwarded call takes them."
+permission = "read"
+  [capability."hub.blob".methods.begin]
+  summary = "Open a blob. id is the device's blob id; size the bytes to come (at most `max_bytes`, which the answer says); type is for the log. A blob of the same id that is still open is dropped first. Refused when the node already holds too many bytes (`busy: ...`)."
+  args   = { id = "int", size = "int", type = "text?" }
+  result = { ok = "bool", error = "text?", chunk_max = "int?", max_bytes = "int?" }
+
+  [capability."hub.blob".methods.chunk]
+  summary = "The next bytes: `offset` has to be the number of bytes received so far (a chunk that is out of order drops the blob: bad_chunk)."
+  args   = { id = "int", offset = "int", data = "bytes" }
+  result = { ok = "bool", error = "text?", received = "int?" }
+
+  [capability."hub.blob".methods.commit]
+  summary = "All bytes are sent. `sha256` (hex) is the hash of the whole blob; a blob whose size or hash does not match is dropped (bad_blob). After a commit the blob can be named in the arguments of a call."
+  args   = { id = "int", sha256 = "text?" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."hub.blob".methods.abort]
+  summary = "Drop the blob (the app stopped, the user cancelled)."
+  args   = { id = "int" }
   result = { ok = "bool" }
 
 # ---------------------------------------------------------------- 線上的 payload 型別（寫在 [types.*]）
