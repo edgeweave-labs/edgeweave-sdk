@@ -64,6 +64,17 @@ The rule is two conditions at once: **at least N rounds failed since this boot a
 send it back although nothing was ever tried. The restart is planned (it flushes the picture and the trial log first), waits while the owner is using the device (`plat.trial_busy`), and asks again at the next failed round. A board that does not count its sleep in `now_ms` gives
 `plat.uptime_ms`; node_core cannot measure a sleep it does not wake in. The default is 0 = never: a board opts in by giving numbers and writes the reason for them next to the numbers.
 
+## The connection has one owner
+
+Whether the network may be touched now belongs to the platform's radio (on a battery board: the power loop, which opens the radio for a sync window and closes it again). node_core asks once at the start of every round (`plat.net_gate`) and follows the answer:
+
+| The platform says | node_core does |
+|---|---|
+| 0 (the radio is off on purpose) | Nothing: no round, no connection attempt, no failure counted (`failures`, `woke.fail_log`, the trial image's failed rounds), no back-off, no picture. The caller asks again. A round of this kind does not exist; it is not a failed one |
+| 1 | Runs the round. From here on a failure is a real one: the radio was on and the round tried |
+
+The platform wakes node_core when the radio comes up (`wired_wait` answers 1), so the round starts at once and not after the rest of node_core's own waiting time. node_core's own retry timer (`standby_checkin_s`, backed off by `backoff_*`) is still there for a radio that stays on (the device in use): it can start a round only through the gate. Before this there was a second owner (node_core retried by itself every 30 s whether the radio was on or not): a device that slept two hours with the radio off came back with dozens of "could not connect" that nothing had tried, and a good trial image was sent back for them. `tests/test_node_gate.py` pins it.
+
 ## Borrowing capabilities from the Hub
 
 An app on the device may use capabilities of other nodes and of the Hub ([apps that use the Hub](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-remote.md)). The layers split it like this:

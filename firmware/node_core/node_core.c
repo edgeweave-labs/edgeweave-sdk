@@ -3348,6 +3348,9 @@ static int node_cycle_once(node *n)
     size_t mlen;
     int mrc;
 
+    if (n->plat.net_gate != NULL && n->plat.net_gate(n->plat.ctx, NODE_GATE_WAIT_MS) == 0) {
+        return 0;                            /* the platform's link is off on purpose: there is no round (nothing is started, nothing is counted); the caller asks again */
+    }
     lock_(n);                                /* 一輪開頭：重設結果與狀態、從存檔還原畫面（和 node_local_call 共用這些） */
     memset(&n->result, 0, sizeof(n->result));
     n->answered = 0; n->answer_t = 0u; n->answer_sleep_s = 0u; n->fb_dirty = 0; n->refresh_req = NODE_REFRESH_AUTO; n->hold_until = 0u; n->hint_set = 0; n->hub_settled = 0;

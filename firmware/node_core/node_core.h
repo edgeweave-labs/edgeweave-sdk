@@ -183,6 +183,8 @@ typedef struct {
     uint32_t ms;
 } node_fail;
 
+#define NODE_GATE_WAIT_MS 1000           /* node_cycle_once asks net_gate for at most this long at the start of a round */
+
 /* ---- 平台函式表 */
 /* ---- 向別的節點與 Hub 借能力（裝置上的 app 用的）
  * node_core 是裝置上唯一和 Hub 說話的地方：app 要呼叫別的節點（或 Hub 自己）的能力、訂閱別的節點的數據點，系統層（firmware/ew_system/remote.c）把請求交給 node_core，
@@ -217,6 +219,11 @@ typedef struct {
     uint32_t (*uptime_ms)(void *ctx);
     /* trial_busy（可為 NULL＝隨時可以）：試用中的新映像要退回時，先問平台現在可不可以重開機：0＝可以；非 0＝使用者正在用，這一輪先不動（下一次失敗再問）。 */
     int (*trial_busy)(void *ctx);
+    /* net_gate（可為 NULL＝連線隨時可以用）：「現在可不可以碰網路」只有平台說了算（電池板子上是電源迴圈：無線電關著、同步窗口之外就是不可以）。
+     * node_core 每一輪開頭問一次：回 0（最多等 timeout_ms，等無線電開）＝這一輪不開始，node_cycle_once 什麼都不動就回 0——不連線、不記失敗（failures、woke.fail_log、試用映像的失敗輪數都不加）、不退避、
+     * 不動畫面。回 1＝開始這一輪，從這裡起的失敗都是真的失敗（無線電開著，試過了）。沒有「連線核心自己每隔幾秒再試一輪」這回事：鎖定睡著時沒有無線電，這種一輪不是失敗，是不存在。
+     * 平台在無線電開了之後要叫醒正在 wired_wait 裡等的核心（回 1），核心才馬上開始這一輪，不用等完它自己的待命時間。timeout_ms 是等的上限，平台可以回得更早。 */
+    int (*net_gate)(void *ctx, int timeout_ms);
     int (*net_send)(void *ctx, const uint8_t *bytes, size_t n);                       /* 0 成功 */
     int (*net_recv)(void *ctx, uint8_t *buf, size_t cap, int timeout_ms);             /* >0 位元組、0 對方關閉、<0 錯誤、NODE_RECV_TIMEOUT */
     void (*net_close)(void *ctx);

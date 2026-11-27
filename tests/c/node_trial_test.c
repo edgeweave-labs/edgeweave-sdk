@@ -19,7 +19,8 @@
  *   pending <0|1>              the next boot starts as a trial image (ota_info says pending) and the store begins a log
  *   now <ms>, uptime <ms|off>  the platform's now_ms; the uptime hook (off: the hook is not given and the node uses now_ms)
  *   reason <code>              what net_fail answers (a contract FailCode name)
- *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were and the counters
+ *   gate <0|1>                 what the platform's net_gate answers from now on (0: the radio is off on purpose, 1: it is on; the default is 1)
+ *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were, how many times net_connect was called and the counters
  *   woke                       publish_woke: the payload that went to the local subscribers, as hex
  *   quit
  */
@@ -59,7 +60,10 @@ static uint32_t cfg_min_failures, cfg_min_s;
 static unsigned restarts;
 static char woke_hex[2048];
 
-static int p_connect(void *c) { (void)c; return -1; }
+static int gate_on = 1;
+static unsigned connects;
+static int p_connect(void *c) { (void)c; ++connects; return -1; }
+static int p_net_gate(void *c, int timeout_ms) { (void)c; (void)timeout_ms; return gate_on; }
 static int p_net_fail(void *c) { (void)c; return conn_reason; }
 static uint32_t p_uptime(void *c) { (void)c; return up_t; }
 static int p_trial_busy(void *c) { (void)c; return cfg_busy; }
@@ -196,6 +200,7 @@ static void boot(int mode, const char *reset)
     if (capture_log) {
         plat.log = p_log;
         plat.net_fail = p_net_fail;
+        plat.net_gate = p_net_gate;
         plat.trial_busy = p_trial_busy;
         plat.restart = p_restart;
         plat.ota_info = p_ota_info;
@@ -217,6 +222,8 @@ static void boot(int mode, const char *reset)
     SRC.log_tail = p_log_tail;
     SRC.ctx = NULL;
     restarts = 0u;
+    connects = 0u;
+    gate_on = 1;
     woke_hex[0] = '\0';
     nlog = 0u;                                                 /* a boot starts a new remote log (the real one keeps the old lines; the marker line tells them apart, tests/test_ew_triallog.py) */
     if (mode == 1) { (void)ew_tl_end_previous(&TL, reset); }
@@ -340,9 +347,12 @@ int main(void)
             conn_reason = 0;
             for (k = 0; k < WEAVE_FAILCODE__COUNT; ++k) { if (strcmp(names[k], a) == 0) { conn_reason = (int)k; } }
             jbegin("reason"); printf(",\"code\":%d", conn_reason); jend();
+        } else if (sscanf(line, "gate %lu", &v) == 1) {
+            gate_on = v != 0u;
+            jbegin("gate"); jend();
         } else if (strcmp(line, "cycle") == 0) {
             int rc = node_run_cycle(&N);
-            jbegin("cycle"); printf(",\"rc\":%d,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", rc, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
+            jbegin("cycle"); printf(",\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
         } else if (strcmp(line, "woke") == 0) {
             int rc;
             woke_hex[0] = '\0';
