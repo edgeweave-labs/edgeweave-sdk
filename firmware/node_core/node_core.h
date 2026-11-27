@@ -160,6 +160,8 @@ typedef struct {
     uint32_t why[WEAVE_LATKIND__COUNT][WEAVE_LATWHY__COUNT];   /* how many refreshes of each kind of interaction were of each class (contract LatWhy: partial, debt, piggyback, page) */
 } node_lat_record;
 
+#define NODE_IP_LOG 8u                  /* the windows' time-to-IP records one power record carries (PowerRecord.ip) */
+
 /* 電源紀錄（node.sleep.woke 的 power 欄位，契約 PowerRecord）：自開機起累計的值，Hub 用同一次開機裡相鄰兩筆相減。
  * awake_ms 分四層：[0]＝T0 時鐘每分鐘、[1]＝T1 同步、[2]＝T2 使用者、[3]＝T3 維護（OTA 等）。pct、vbus 為 -1＝讀不到。 */
 typedef struct {
@@ -172,6 +174,11 @@ typedef struct {
     uint32_t syncs;
     uint32_t wakes;                   /* 自開機起從 light sleep 醒來的次數（契約 PowerRecord.wakes） */
     uint32_t wifi_ms;                 /* 自開機起 Wi-Fi 無線電開著的毫秒（契約 PowerRecord.wifi_ms） */
+    int has_win;                      /* 1＝平台回報同步窗口的統計（下面三項）：syncs_ok 與 ip 這兩個欄位才送；0（預設）＝舊平台，record 照舊 */
+    uint32_t syncs_ok;                /* 自開機起，同步窗口（syncs）之中有幾個真的連上了 Hub（契約 PowerRecord.syncs_ok） */
+    uint32_t ip_n;                    /* 自上一次成功回報以來，最近幾個窗口拿到 IP 的紀錄（契約 PowerRecord.ip；最舊的在前，最多 NODE_IP_LOG） */
+    uint32_t ip_ms[NODE_IP_LOG];      /* 無線電啟動到拿到 IP 花的毫秒 */
+    int ip_direct[NODE_IP_LOG];       /* 1＝直連上次的基地台（沒有掃描） */
     node_lat_record lat;              /* 互動延遲（契約 PowerRecord.lat）：不是累計值，是自上一次成功回報以來的量；全 0＝這段期間沒有互動，woke 不帶 lat */
 } node_power_record;
 
@@ -180,6 +187,8 @@ typedef struct {
 #define NODE_FAIL_LOG 8u
 typedef struct {
     uint8_t code;
+    uint8_t step;                     /* WEAVE_FAILSTEP_*: how far the round got (WEAVE_FAILSTEP_UNKNOWN = the platform did not say) */
+    int32_t raw;                      /* the raw reason code (the radio's disconnect reason, an errno); 0 = none */
     uint32_t ms;
 } node_fail;
 
@@ -214,6 +223,9 @@ typedef struct {
     /* net_fail（可為 NULL＝原因不明，記成 WEAVE_FAILCODE_OTHER）：net_connect 回非 0 之後問一次，回 WEAVE_FAILCODE_*（為什麼連不上：沒有網路、密碼不對、沒拿到 IP、Hub 拒絕或沒回應、同步窗口到了…）。
      * 連線之後的失敗（session、認證、宣告、中途斷線）node_core 自己知道，不問平台。node_core 只記下來隨 woke 送出，不依它做任何決定。 */
     int (*net_fail)(void *ctx);
+    /* net_fail_detail（可為 NULL＝平台不說）：net_connect 回非 0 之後和 net_fail 一起問：這一輪做到哪一步（WEAVE_FAILSTEP_*：掃描、連基地台、拿 IP、連 Hub）與原始原因碼（無線電的斷線原因碼、連線的 errno；沒有填 0）。
+     * 連上網路之後的步驟（session、認證、宣告、中途斷線）node_core 自己知道，不問平台。node_core 只記下來隨 woke 送出，不依它做任何決定。 */
+    int (*net_fail_detail)(void *ctx, int *step, int *raw);
     /* uptime_ms（可為 NULL＝用 now_ms 從 node_init 起算）：開機以來經過的毫秒，**包含睡著的時間**。試用中的新映像要等多久才退回（node_config.trial_min_s）用它量；
      * 平台的 now_ms 在 light sleep 時前不前進就必須給這個（node_core 在睡眠期間醒不來，不能自己補）。 */
     uint32_t (*uptime_ms)(void *ctx);
@@ -533,6 +545,8 @@ struct node {
     node_fail fail_log[NODE_FAIL_LOG];                /* 最近幾輪沒連上的原因（最舊的在前；滿了擠掉最舊的）：woke 的 fail_log；RAM，不持久 */
     unsigned fail_n;
     int fail_code;                                    /* 下一次 finish_failed 要記的原因（WEAVE_FAILCODE_*）；記完設回 OTHER */
+    int fail_step, fail_raw;                          /* ... and how far the round got (WEAVE_FAILSTEP_*) and the raw code; reset the same way */
+    uint32_t rounds_ok;                               /* 自開機起，連上 Hub 的輪數（平台問 node_rounds_ok 來知道一個同步窗口有沒有連上） */
     uint32_t t_init;                                  /* now_ms at node_init: the uptime of this boot is measured from it (when the platform gives no uptime_ms) */
     uint32_t trial_failed;                            /* 這一次開機、映像還在試用的期間，失敗了幾輪連線（RAM；開機歸零） */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
@@ -597,6 +611,8 @@ int node_local_sample(node *n);
 /* Hub 已經說「這次同步沒有更多東西要送」（node.sleep.settled）了嗎：每次連上 Hub（一輪開始）歸零，收到 settled 設 1。
  * 電源迴圈在待機的計時器醒來時，拿它決定能不能提早睡（舊 Hub 從不送它，電源政策退回時間上限）。任何 task 都可以呼叫。 */
 int node_hub_settled(node *n);
+/* How many rounds reached the Hub (the manifest accepted and the woke out) since boot. A platform that counts its sync windows asks before and after a window to know whether it reached the Hub. Any task may call it. */
+uint32_t node_rounds_ok(node *n);
 /* 把 settled 旗標歸零（電源迴圈每次醒來時呼叫：上一條連線留下的旗標不能算數）。 */
 void node_hub_settled_clear(node *n);
 

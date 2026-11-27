@@ -19,6 +19,9 @@
  *   pending <0|1>              the next boot starts as a trial image (ota_info says pending) and the store begins a log
  *   now <ms>, uptime <ms|off>  the platform's now_ms; the uptime hook (off: the hook is not given and the node uses now_ms)
  *   reason <code>              what net_fail answers (a contract FailCode name)
+ *   detail <0|1>               whether the next "boot" gives the platform's net_fail_detail (the step and the raw code of why net_connect failed); step <name>, raw <n>: what it answers (a contract FailStep name)
+ *   connect <0|1>              net_connect succeeds (1; the session then fails because nothing can be sent: node_core's own step) or fails (0, the default)
+ *   power <has_win 0|1> <syncs_ok> <ip list "ms:direct,ms:direct" or "-">   the platform's power record for the next "boot": the window fields it reports (0: a platform that does not report them)
  *   gate <0|1>                 what the platform's net_gate answers from now on (0: the radio is off on purpose, 1: it is on; the default is 1)
  *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were, how many times net_connect was called and the counters
  *   woke                       publish_woke: the payload that went to the local subscribers, as hex
@@ -62,9 +65,36 @@ static char woke_hex[2048];
 
 static int gate_on = 1;
 static unsigned connects;
-static int p_connect(void *c) { (void)c; ++connects; return -1; }
+static int connect_ok;
+static int p_connect(void *c) { (void)c; ++connects; return connect_ok ? 0 : -1; }
 static int p_net_gate(void *c, int timeout_ms) { (void)c; (void)timeout_ms; return gate_on; }
 static int p_net_fail(void *c) { (void)c; return conn_reason; }
+static int detail_cfg, conn_step, conn_raw;
+static int p_net_fail_detail(void *c, int *step, int *raw) { (void)c; *step = conn_step; *raw = conn_raw; return 0; }
+static int power_cfg, power_ok;
+static unsigned power_ip_n;
+static unsigned power_ip_ms[8];
+static int power_ip_direct[8];
+static int p_power_record(void *c, node_power_record *o)
+{
+    unsigned i;
+
+    (void)c;
+    memset(o, 0, sizeof(*o));
+    o->mv = 3700u; o->pct = 80; o->vbus = -1; o->syncs = 5u;
+    o->has_win = 1;
+    o->syncs_ok = (uint32_t)power_ok;
+    o->ip_n = power_ip_n;
+    for (i = 0; i < power_ip_n; ++i) { o->ip_ms[i] = power_ip_ms[i]; o->ip_direct[i] = power_ip_direct[i]; }
+    return 0;
+}
+static int p_power_record_none(void *c, node_power_record *o)
+{
+    (void)c;
+    memset(o, 0, sizeof(*o));
+    o->mv = 3700u; o->pct = 80; o->vbus = -1; o->syncs = 5u;      /* a platform of the version before: no window fields */
+    return 0;
+}
 static uint32_t p_uptime(void *c) { (void)c; return up_t; }
 static int p_trial_busy(void *c) { (void)c; return cfg_busy; }
 static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
@@ -201,6 +231,9 @@ static void boot(int mode, const char *reset)
         plat.log = p_log;
         plat.net_fail = p_net_fail;
         plat.net_gate = p_net_gate;
+        if (detail_cfg) { plat.net_fail_detail = p_net_fail_detail; }
+        plat.power_record = power_cfg ? p_power_record : NULL;
+        if (power_cfg == 2) { plat.power_record = p_power_record_none; }
         plat.trial_busy = p_trial_busy;
         plat.restart = p_restart;
         plat.ota_info = p_ota_info;
@@ -347,12 +380,40 @@ int main(void)
             conn_reason = 0;
             for (k = 0; k < WEAVE_FAILCODE__COUNT; ++k) { if (strcmp(names[k], a) == 0) { conn_reason = (int)k; } }
             jbegin("reason"); printf(",\"code\":%d", conn_reason); jend();
+        } else if (sscanf(line, "detail %lu", &v) == 1) {
+            detail_cfg = v != 0u;
+            jbegin("detail"); jend();
+        } else if (sscanf(line, "step %63s", a) == 1) {
+            static const char *const names[] = WEAVE_FAILSTEP_NAMES;
+            unsigned k;
+            conn_step = 0;
+            for (k = 0; k < WEAVE_FAILSTEP__COUNT; ++k) { if (strcmp(names[k], a) == 0) { conn_step = (int)k; } }
+            jbegin("step"); printf(",\"code\":%d", conn_step); jend();
+        } else if (sscanf(line, "raw %lu", &v) == 1) {
+            conn_raw = (int)v;
+            jbegin("raw"); jend();
+        } else if (sscanf(line, "connect %lu", &v) == 1) {
+            connect_ok = v != 0u;
+            jbegin("connect"); jend();
+        } else if (strncmp(line, "power ", 6) == 0) {
+            unsigned long hw = 0, ok = 0;
+            char list[256] = "-";
+            char *tok, *save = NULL;
+
+            if (sscanf(line + 6, "%lu %lu %255s", &hw, &ok, list) >= 2) {
+                power_cfg = hw == 0u ? 2 : 1; power_ok = (int)ok; power_ip_n = 0u;
+                for (tok = strcmp(list, "-") == 0 ? NULL : strtok_r(list, ",", &save); tok != NULL && power_ip_n < 8u; tok = strtok_r(NULL, ",", &save)) {
+                    unsigned long ms = 0, d = 0;
+                    if (sscanf(tok, "%lu:%lu", &ms, &d) == 2) { power_ip_ms[power_ip_n] = (unsigned)ms; power_ip_direct[power_ip_n++] = (int)d; }
+                }
+            }
+            jbegin("power"); jend();
         } else if (sscanf(line, "gate %lu", &v) == 1) {
             gate_on = v != 0u;
             jbegin("gate"); jend();
         } else if (strcmp(line, "cycle") == 0) {
             int rc = node_run_cycle(&N);
-            jbegin("cycle"); printf(",\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
+            jbegin("cycle"); printf(",\"rounds_ok\":%u,\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_failed\":%u,\"fail_n\":%u", (unsigned)node_rounds_ok(&N), rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_failed, N.fail_n); jend();
         } else if (strcmp(line, "woke") == 0) {
             int rc;
             woke_hex[0] = '\0';

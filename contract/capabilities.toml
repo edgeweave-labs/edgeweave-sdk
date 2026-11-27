@@ -206,7 +206,13 @@
 #   - New local kind audio.mic (permission class mic, which was reserved): start, stop (returns the recording as a blob), data points level and ended. A board declares it only when it has the driver (capability gating).
 #   - sys.overlay.close takes an optional `notice` (one line the system draws at the top of the foreground app once, until the next refresh).
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
-contract_version = 3
+# 同步失敗要說實話、同步窗口要有統計（2026-11-28，Metalio 階段 0 的 0-4，contract_version 3 → 4）：
+#   - woke 的 fail_log 每筆（FailEntry）加選用的 step（FailStep?：這一輪做到哪一步，掃描、連基地台、拿 IP、連 Hub、開 session、認證、宣告、連上之後斷了）與 raw（int?：原始原因碼，例如無線電斷線的原因碼、連線的 errno；沒有就省略）。
+#     新列舉 FailStep。連不上網路之前的那幾步由平台說（node_core 平台函式表的 net_fail_detail），之後的幾步 node_core 自己知道。「沒拿到 IP」不再是平台沒說時的預設值：沒說就是 other、沒有 step、沒有 raw。
+#   - woke 的 power（PowerRecord）加選用的 syncs_ok（int?：同步窗口 syncs 之中有幾個真的連上了 Hub，自開機起的累計值）與 ip（list<IpEntry>?：最近幾個窗口從無線電啟動到拿到 IP 花了幾毫秒、是不是直連上次的基地台，
+#     和 lat 一樣是自上一次成功回報以來的量）。新型別 IpEntry。舊韌體不帶。
+#   全是選用欄位與新名字：依 docs/capability-contract.md 的演進規則，contract_version 加一；看到節點宣告的版本較新的 Hub 容忍並略過不認得的欄位，舊 Hub（沒有這條規則的）會拒絕帶新欄位的 woke：先更新 Hub 再更新韌體。
+contract_version = 4
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
@@ -261,6 +267,9 @@ WifiResult  = ["joined", "wrong_password", "not_found", "timeout", "busy", "fail
 # 一輪連線為什麼沒成功（Wake.fail_log 的 code）：wifi_no_ap＝附近找不到已知的網路；wifi_auth＝密碼不對或認證沒過；no_ip＝連上了基地台但沒拿到 IP（或等到逾時還在連）；hub_dns＝解不出 Hub 的位址；
 # hub_refused＝連得到網路、Hub 拒絕或不可達；hub_timeout＝Hub 沒回應；window_timeout＝同步窗口到了、電源政策把無線電關了；session＝到 Hub 的連線建不起來；hub_auth＝Hub 的認證沒過；
 # hub_nak＝Hub 沒接受節點的宣告；link_lost＝連上之後中途斷了；other＝不知道（平台沒說）。
+# 這一輪做到哪一步才沒成功（FailEntry.step）：scan＝還在掃描（沒有結論就沒了）；join＝在連基地台（認證、關聯）；ip＝連上基地台、等 IP 或連上之後被斷線；hub_connect＝有 IP、連 Hub 的 TCP；
+# session＝BorrowLink session 沒開起來；auth＝Hub 的認證；announce＝Hub 沒接受節點的宣告；link＝連上之後中途斷了；unknown＝平台沒說。
+FailStep    = ["unknown", "scan", "join", "ip", "hub_connect", "session", "auth", "announce", "link"]
 FailCode    = ["other", "wifi_no_ap", "wifi_auth", "no_ip", "hub_dns", "hub_refused", "hub_timeout", "window_timeout", "session", "hub_auth", "hub_nak", "link_lost"]
 LatKind     = ["tap", "key", "swipe", "unlock"]
 LatPhase    = ["draw", "queue", "epd"]
@@ -660,6 +669,8 @@ ticks     = "int"          # 自開機起累計的時鐘每分鐘重畫次數（
 syncs     = "int"          # 自開機起累計的同步次數（T1）
 wakes     = "int?"         # 自開機起累計、從 light sleep 醒來的次數（計時器、電源鍵、觸控）；舊韌體不帶
 wifi_ms   = "int?"         # 自開機起累計、Wi-Fi 無線電開著的毫秒；舊韌體不帶
+syncs_ok  = "int?"         # 自開機起累計：同步窗口（syncs）之中有幾個真的連上了 Hub（窗口裡節點至少成功一輪）；舊韌體不帶（contract_version 3 以前）
+ip        = "list<IpEntry>?"    # 最近幾個窗口拿到 IP 花的時間：自上一次成功回報以來（不是累計值，最舊的在前、最多 8 筆）；沒有就省略；舊韌體不帶
 lat       = "list<LatEntry>?"   # 互動延遲：自上一次成功回報以來的直方圖（不是累計值，Hub 把各筆合起來）；沒有互動就省略；舊韌體不帶
 lat_why   = "list<LatWhyEntry>?"   # 互動造成的刷新各屬於哪一類（LatWhy）的次數，同樣是自上一次成功回報以來的量；沒有互動就省略；舊韌體不帶（contract_version 1）
 
@@ -700,6 +711,12 @@ fail_log = "list<FailEntry>?" # 自上一次成功回報以來，最近幾輪沒
 [types.FailEntry]
 code = "FailCode"          # 為什麼這一輪沒成功
 ms   = "int"               # 這一輪從開始到失敗花了幾毫秒（連不上時就是那次連線嘗試等了多久）
+step = "FailStep?"         # 這一輪做到哪一步；平台沒說（舊韌體、或這一步它不知道）就省略
+raw  = "int?"              # 原始原因碼（無線電斷線的原因碼、連線的 errno）；沒有就省略
+
+[types.IpEntry]
+ms     = "int"             # 這個同步窗口從 Wi-Fi 無線電啟動到拿到 IP 花了幾毫秒
+direct = "bool"            # 是不是直連上次的基地台（沒有掃描）
 
 # ---------------------------------------------------------------- host 提供：主機動作目錄
 

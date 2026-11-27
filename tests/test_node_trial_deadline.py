@@ -181,7 +181,7 @@ class Reasons(Base):
         v, _ = self.woke()
         contract.checker().check("Wake", v)
         self.assertEqual(self.C["types"]["Wake"]["fail_log"], "list<FailEntry>?")
-        self.assertEqual(self.C["types"]["FailEntry"], {"code": "FailCode", "ms": "int"})
+        self.assertEqual({k: v for k, v in self.C["types"]["FailEntry"].items() if k in ("code", "ms")}, {"code": "FailCode", "ms": "int"})      # step and raw came with contract_version 4: tests/test_node_fail_detail.py
         self.assertIn("window_timeout", self.C["enums"]["FailCode"])
         self.assertEqual(self.C["enums"]["FailCode"][0], "other")
 

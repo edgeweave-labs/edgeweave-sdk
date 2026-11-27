@@ -962,19 +962,32 @@ static int publish_woke(node *n, int reason)
 
         ncbor_w_text(&w, "fail_log");
         ncbor_w_array(&w, n->fail_n);
+        static const char *const steps[] = WEAVE_FAILSTEP_NAMES;
+
         for (i = 0; i < n->fail_n; ++i) {
-            ncbor_w_map(&w, 2);
+            const node_fail *f = &n->fail_log[i];
+            const int has_step = f->step != WEAVE_FAILSTEP_UNKNOWN && f->step < WEAVE_FAILSTEP__COUNT;
+
+            ncbor_w_map(&w, 2 + (has_step ? 1 : 0) + (f->raw != 0 ? 1 : 0));
             ncbor_w_text(&w, "code");
-            ncbor_w_text(&w, codes[n->fail_log[i].code < WEAVE_FAILCODE__COUNT ? n->fail_log[i].code : WEAVE_FAILCODE_OTHER]);
+            ncbor_w_text(&w, codes[f->code < WEAVE_FAILCODE__COUNT ? f->code : WEAVE_FAILCODE_OTHER]);
             ncbor_w_text(&w, "ms");
-            ncbor_w_uint(&w, n->fail_log[i].ms);
+            ncbor_w_uint(&w, f->ms);
+            if (has_step) {
+                ncbor_w_text(&w, "step");
+                ncbor_w_text(&w, steps[f->step]);
+            }
+            if (f->raw != 0) {
+                ncbor_w_text(&w, "raw");
+                ncbor_w_int(&w, f->raw);
+            }
         }
     }
     if (have_power) {
         ncbor_w_text(&w, "power");
         nlat = lat_entries(&pw.lat);
         nwhy = lat_why_entries(&pw.lat);
-        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0));
+        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0) + (pw.has_win ? 1 : 0) + (pw.has_win && pw.ip_n > 0u ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -1000,6 +1013,23 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.wakes);
         ncbor_w_text(&w, "wifi_ms");
         ncbor_w_uint(&w, pw.wifi_ms);
+        if (pw.has_win) {                     /* the sync windows: how many reached the Hub, and how long the IP took in the last few (a platform of the version before does not report them) */
+            const uint32_t ipn = pw.ip_n < NODE_IP_LOG ? pw.ip_n : NODE_IP_LOG;
+
+            ncbor_w_text(&w, "syncs_ok");
+            ncbor_w_uint(&w, pw.syncs_ok);
+            if (ipn > 0u) {
+                ncbor_w_text(&w, "ip");
+                ncbor_w_array(&w, ipn);
+                for (i = 0; i < ipn; ++i) {
+                    ncbor_w_map(&w, 2);
+                    ncbor_w_text(&w, "ms");
+                    ncbor_w_uint(&w, pw.ip_ms[i]);
+                    ncbor_w_text(&w, "direct");
+                    ncbor_w_bool(&w, pw.ip_direct[i] != 0);
+                }
+            }
+        }
         if (nlat > 0u) {
             put_lat(&w, &pw.lat, nlat);
         }
@@ -3122,6 +3152,10 @@ static void fail_note(node *n)
         --n->fail_n;
     }
     n->fail_log[n->fail_n].code = (uint8_t)code;
+    n->fail_log[n->fail_n].step = (uint8_t)(n->fail_step > 0 && n->fail_step < (int)WEAVE_FAILSTEP__COUNT ? n->fail_step : WEAVE_FAILSTEP_UNKNOWN);
+    n->fail_log[n->fail_n].raw = (int32_t)n->fail_raw;
+    n->fail_step = WEAVE_FAILSTEP_UNKNOWN;
+    n->fail_raw = 0;
     n->fail_log[n->fail_n].ms = (uint32_t)(now(n) - n->t_start);
     ++n->fail_n;
     if (n->fw_pending) {
@@ -3334,6 +3368,8 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         n->trial_failed = 0u;                      /* a trial image counts its failed rounds from this boot */
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
+        n->fail_step = WEAVE_FAILSTEP_UNKNOWN;
+        n->fail_raw = 0;
         n->fw_pending = pending != 0;              /* until ota_mark_valid: the update is not confirmed (node_ota_view.pending_verify) */
         logf_(n, "firmware: fw_version=%s slot=%s image=%s pending_verify=%d previous_update_rejected=%d",
               cfg->fw_version != NULL ? cfg->fw_version : "unknown", slot, image, pending, rejected);
@@ -3378,18 +3414,28 @@ static int node_cycle_once(node *n)
 
     if (n->plat.net_connect(n->plat.ctx) != 0) {
         n->fail_code = n->plat.net_fail != NULL ? n->plat.net_fail(n->plat.ctx) : WEAVE_FAILCODE_OTHER;
+        if (n->plat.net_fail_detail != NULL) {
+            int step = WEAVE_FAILSTEP_UNKNOWN, raw = 0;
+
+            if (n->plat.net_fail_detail(n->plat.ctx, &step, &raw) == 0) {
+                n->fail_step = step;
+                n->fail_raw = raw;
+            }
+        }
         logf_(n, "cycle: cannot reach the hub (failure %u)", (unsigned)(n->failures + 1u));
         finish_failed(n);
         goto sleep_now;
     }
     if (session_start(n) != 0) {
         n->fail_code = WEAVE_FAILCODE_SESSION;
+        n->fail_step = WEAVE_FAILSTEP_SESSION;
         logf_(n, "cycle: BorrowLink session did not open");
         finish_failed(n);
         goto sleep_now;
     }
     if (n->cfg.key != NULL && do_auth(n) != 0) {
         n->fail_code = WEAVE_FAILCODE_HUB_AUTH;
+        n->fail_step = WEAVE_FAILSTEP_AUTH;
         finish_failed(n);
         goto sleep_now;
     }
@@ -3399,6 +3445,7 @@ static int node_cycle_once(node *n)
     unlock_(n);
     if (mrc != 0 || publish_finish(n, 5000) != 0) {
         n->fail_code = WEAVE_FAILCODE_HUB_NAK;
+        n->fail_step = WEAVE_FAILSTEP_ANNOUNCE;
         logf_(n, "cycle: manifest was not accepted");
         finish_failed(n);
         goto sleep_now;
@@ -3417,14 +3464,17 @@ static int node_cycle_once(node *n)
     lock_(n);
     if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
         n->fail_code = WEAVE_FAILCODE_LINK_LOST;
+        n->fail_step = WEAVE_FAILSTEP_LINK;
         unlock_(n);
         finish_failed(n);
         goto sleep_now;
     }
     n->failures = 0u;                        /* 連上了 */
+    n->rounds_ok = n->rounds_ok + 1u;
     if (publish_sensors(n) != 0 ||
         (reason == NODE_WAKE_BUTTON && publish_wake_button(n))) {
         n->fail_code = WEAVE_FAILCODE_LINK_LOST;
+        n->fail_step = WEAVE_FAILSTEP_LINK;
         unlock_(n);
         finish_failed(n);
         goto sleep_now;
@@ -3571,6 +3621,7 @@ static int node_cycle_once(node *n)
         close_session(n);
     } else if (!n->answered) {                  /* 連線中途斷了、還沒有人答覆 */
         n->fail_code = WEAVE_FAILCODE_LINK_LOST;
+        n->fail_step = WEAVE_FAILSTEP_LINK;
         finish_failed(n);
         goto sleep_now;
     } else {
@@ -3836,6 +3887,16 @@ int node_hub_settled(node *n)
 
     lock_(n);
     v = n->hub_settled;
+    unlock_(n);
+    return v;
+}
+
+uint32_t node_rounds_ok(node *n)
+{
+    uint32_t v;
+
+    lock_(n);
+    v = n->rounds_ok;
     unlock_(n);
     return v;
 }

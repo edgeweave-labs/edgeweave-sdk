@@ -71,9 +71,11 @@ class ContractShape(unittest.TestCase):
         self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 
     def test_the_assistant_names_do_not_move_the_contract_version(self):
-        # all new names and optional fields of the assistant; nothing a device sends to the Hub. The one rise since is the optional woke.fail_log (version 3), which a device does send.
-        self.assertEqual(self.c["version"], 3)
+        # all new names and optional fields of the assistant; nothing a device sends to the Hub. The rises since are the optional woke.fail_log (version 3) and the optional step and raw of its entries with the
+        # window counts of the power record (version 4), which a device does send.
+        self.assertEqual(self.c["version"], 4)
         self.assertIn("fail_log", self.c["types"]["Wake"])
+        self.assertIn("step", self.c["types"]["FailEntry"])
 
 
 class Generator(unittest.TestCase):
