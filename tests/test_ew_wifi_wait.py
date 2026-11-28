@@ -16,19 +16,33 @@ PENDING, IP, NONE_IN_RANGE, ALL_TRIED, WINDOW_OVER = 0, 1, 2, 3, 4          # EW
 
 class View(ctypes.Structure):
     _fields_ = [("got_ip", ctypes.c_int), ("window_over", ctypes.c_int), ("known", ctypes.c_int), ("scan_done", ctypes.c_int),
-                ("candidates", ctypes.c_int), ("untried", ctypes.c_int), ("attempting", ctypes.c_int)]
+                ("candidates", ctypes.c_int), ("untried", ctypes.c_int), ("attempting", ctypes.c_int), ("seen", ctypes.c_int), ("associated", ctypes.c_int)]
 
 
-def verdict(**facts):
+AT_SCAN, AT_JOIN, AT_IP = 0, 1, 2                                         # EW_WIFI_AT_*
+STEP_NAME = {AT_SCAN: "scan", AT_JOIN: "join", AT_IP: "ip"}                # the contract's FailStep (contract/capabilities.toml) that the platform maps them to
+
+
+def _lib():
     L = ctypes.CDLL(str(build("build/libew_wifiwait.so")))
     L.ew_wifi_wait_verdict.argtypes = [ctypes.POINTER(View)]
     L.ew_wifi_wait_verdict.restype = ctypes.c_int
-    return L.ew_wifi_wait_verdict(ctypes.byref(View(**facts)))
+    L.ew_wifi_wait_step.argtypes = [ctypes.POINTER(View)]
+    L.ew_wifi_wait_step.restype = ctypes.c_int
+    return L
+
+
+def verdict(**facts):
+    return _lib().ew_wifi_wait_verdict(ctypes.byref(View(**facts)))
+
+
+def step(**facts):
+    return _lib().ew_wifi_wait_step(ctypes.byref(View(**facts)))
 
 
 def play(timeline, until_ms, step=100):
     """The verdict at every tick of a window. timeline: [(at_ms, facts that change)]; returns [(t, verdict)] and the first tick whose verdict is not PENDING."""
-    facts = dict(got_ip=0, window_over=0, known=1, scan_done=0, candidates=0, untried=0, attempting=0)
+    facts = dict(got_ip=0, window_over=0, known=1, scan_done=0, candidates=0, untried=0, attempting=0, seen=0, associated=0)
     events = sorted(timeline)
     seen = []
     for t in range(0, until_ms + 1, step):
@@ -86,6 +100,57 @@ class Windows(unittest.TestCase):
         """The whole input is the facts of the view: a struct of ints, no time."""
         names = [f[0] for f in View._fields_]
         self.assertFalse([n for n in names if "ms" in n or "time" in n or "sec" in n], names)
+
+
+DIRECT = [(0, dict(scan_done=1, candidates=1, untried=0, attempting=1))]     # the remembered access point is tried at once: a candidate, nobody has seen it
+
+
+def end_of_window(timeline, until_ms=25000):
+    """The facts of a window that ends without an IP at until_ms: (the verdict, the step the platform records)."""
+    facts = dict(got_ip=0, window_over=0, known=1, scan_done=0, candidates=0, untried=0, attempting=0, seen=0, associated=0)
+    for at, f in sorted(timeline):
+        if at <= until_ms:
+            facts.update(f)
+    facts["window_over"] = 1
+    return verdict(**facts), step(**facts)
+
+
+class HowFarItGot(unittest.TestCase):
+    """The step of a window with no IP is a claim about the network, and it is the connection cycle's facts that make it: JOIN and IP are what a trial image's rollback counts as "the network was there"."""
+
+    def test_a_window_that_ends_in_the_middle_of_a_direct_attempt_does_not_know_whether_the_network_is_there(self):
+        """The remembered access point is tried without a scan (scan_done is 1: nothing to wait for), and the window ends before it answered: SCAN, not JOIN. A good image away from home would otherwise pile up evidence."""
+        v, st = end_of_window(DIRECT)
+        self.assertEqual((v, st), (WINDOW_OVER, AT_SCAN))
+
+    def test_the_same_direct_attempt_is_scan_however_long_it_ran(self):
+        for until in (3000, 12000, 19900):
+            self.assertEqual(end_of_window(DIRECT, until)[1], AT_SCAN, until)
+
+    def test_a_direct_attempt_that_got_associated_and_was_then_cut_off_is_waiting_for_the_ip(self):
+        v, st = end_of_window(DIRECT + [(4000, dict(associated=1))])
+        self.assertEqual((v, st), (WINDOW_OVER, AT_IP))
+
+    def test_an_access_point_that_the_scan_saw_and_would_not_take_us_is_join(self):
+        v, st = end_of_window([(2400, dict(scan_done=1, candidates=1, untried=0, attempting=1, seen=1))], 20000)
+        self.assertEqual((v, st), (WINDOW_OVER, AT_JOIN))
+
+    def test_an_access_point_that_was_seen_and_failed_before_the_window_ended_is_still_join_and_all_tried(self):
+        v, st = end_of_window([(2400, dict(scan_done=1, candidates=1, untried=0, attempting=1, seen=1)), (9000, dict(attempting=0))], 9100)
+        self.assertEqual(st, AT_JOIN)
+        facts = dict(got_ip=0, window_over=0, known=1, scan_done=1, candidates=1, untried=0, attempting=0, seen=1, associated=0)
+        self.assertEqual((verdict(**facts), step(**facts)), (ALL_TRIED, AT_JOIN))
+
+    def test_nothing_in_range_is_scan(self):
+        facts = dict(got_ip=0, window_over=0, known=2, scan_done=1, candidates=0, untried=0, attempting=0, seen=0, associated=0)
+        self.assertEqual((verdict(**facts), step(**facts)), (NONE_IN_RANGE, AT_SCAN))
+
+    def test_a_hidden_network_or_a_scan_that_could_not_be_made_is_a_candidate_that_nobody_has_seen(self):
+        facts = dict(got_ip=0, window_over=0, known=1, scan_done=1, candidates=1, untried=0, attempting=0, seen=0, associated=0)
+        self.assertEqual((verdict(**facts), step(**facts)), (ALL_TRIED, AT_SCAN))
+
+    def test_associated_wins_over_seen(self):
+        self.assertEqual(step(got_ip=0, window_over=1, known=1, scan_done=1, candidates=1, untried=0, attempting=1, seen=1, associated=1), AT_IP)
 
 
 if __name__ == "__main__":

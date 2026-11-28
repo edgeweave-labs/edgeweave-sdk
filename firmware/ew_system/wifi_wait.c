@@ -22,3 +22,14 @@ int ew_wifi_wait_verdict(const ew_wifi_view *v)
     }
     return EW_WIFI_ALL_TRIED;
 }
+
+int ew_wifi_wait_step(const ew_wifi_view *v)
+{
+    if (v->associated) {
+        return EW_WIFI_AT_IP;
+    }
+    if (v->seen) {
+        return EW_WIFI_AT_JOIN;
+    }
+    return EW_WIFI_AT_SCAN;
+}

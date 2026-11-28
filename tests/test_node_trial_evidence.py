@@ -176,6 +176,28 @@ class Rule(Base):
         self.assertEqual(self.failure("no_ip", "ip", window=4)["restarts"], 1)
 
 
+class AwayFromHome(Base):
+    def test_a_good_image_whose_windows_all_end_in_a_direct_attempt_that_nobody_confirmed_is_not_sent_back(self):
+        """The remembered access point is not there (the device is away from home): every window joins it directly, without a scan, and the window ends in the middle of the attempt. The step the connection cycle's facts
+        make of it (ew_wifi_wait_step) is SCAN, and three such windows are no evidence; the same windows with the access point seen by the scan, or associated, are."""
+        from tests.test_ew_wifi_wait import DIRECT, STEP_NAME, end_of_window
+
+        self.boot()
+        for w in (1, 2, 3, 4):
+            verdict, at = end_of_window(DIRECT)
+            r = self.failure("window_timeout", STEP_NAME[at], window=w)
+        self.assertEqual((STEP_NAME[at], r["restarts"], r["trial_bad"]), ("scan", 0, 0), r)
+
+    def test_the_same_windows_with_the_access_point_confirmed_do_send_it_back(self):
+        from tests.test_ew_wifi_wait import DIRECT, STEP_NAME, end_of_window
+
+        self.boot()
+        for w in (1, 2, 3):
+            verdict, at = end_of_window(DIRECT + [(4000, dict(associated=1))])
+            r = self.failure("no_ip", STEP_NAME[at], window=w)
+        self.assertEqual((STEP_NAME[at], r["restarts"], r["trial_bad"]), ("ip", 1, 3), r)
+
+
 class OwnersAnswer(Base):
     def test_accept_marks_the_image_valid_and_it_is_never_sent_back_after(self):
         self.boot()
