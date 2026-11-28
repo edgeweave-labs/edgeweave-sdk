@@ -181,6 +181,18 @@ static int p_log_tail(void *c, int has_after, uint32_t after, uint32_t epoch, ui
 static int h_trial_read(void *c, uint32_t offset, char *text, size_t cap, node_trial *o) { (void)c; return ew_tl_node_read(&TL, offset, text, cap, o); }
 static int h_trial_ack(void *c, uint32_t id) { (void)c; return ew_tl_node_ack(&TL, id); }
 
+/* the platform's Bluetooth address for the manifest: bleaddr <text> gives it (the text is what the platform returns, whatever it is), bleaddr fail makes the hook say it cannot, bleaddr none removes the hook */
+static char ble_text[64];
+static int ble_cfg, ble_rc;
+static int p_ble_addr(void *c, char *out, size_t cap)
+{
+    (void)c;
+    if (ble_rc != 0) { return ble_rc; }
+    memset(out, 0, cap);
+    memcpy(out, ble_text, strlen(ble_text) < cap - 1u ? strlen(ble_text) : cap - 1u);          /* what the platform returns, cut where the buffer ends (as a platform that fills it would) */
+    return 0;
+}
+
 static void p_log(void *c, const char *line)
 {
     (void)c;
@@ -245,6 +257,7 @@ static void boot(int mode, const char *reset)
         plat.on_publish = p_on_publish;
         if (win_hook) { plat.net_window = p_net_window; }
     }
+    if (ble_cfg) { plat.ble_addr = p_ble_addr; }
     if (mode == 1 || mode == 3) { plat.crash_last = p_crash_last; plat.crash_ack = p_crash_ack; }
     if (mode == 1) { plat.trial_read = h_trial_read; plat.trial_ack = h_trial_ack; }
     free(FB);
@@ -379,6 +392,10 @@ int main(void)
         } else if (strcmp(line, "accept") == 0) {
             const int rc = node_trial_accept(&N);
             jbegin("accept"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();
+        } else if (sscanf(line, "bleaddr %63s", a) == 1) {
+            snprintf(ble_text, sizeof(ble_text), "%s", strcmp(a, "none") == 0 ? "" : a);
+            ble_cfg = strcmp(a, "none") != 0; ble_rc = strcmp(a, "fail") == 0 ? 1 : 0;
+            jbegin("bleaddr"); jend();
         } else if (strcmp(line, "back") == 0) {
             char word[16] = "";
             uint32_t tid = 0u;

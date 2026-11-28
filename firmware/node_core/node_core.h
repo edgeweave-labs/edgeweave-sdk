@@ -343,6 +343,9 @@ typedef struct {
      * trial_ack：清掉 id 對得上的那一份，回 1；現在沒有、或現在的是另一份（id 對不上）回 0，什麼都不動；清不掉回 -1。 */
     int (*trial_read)(void *ctx, uint32_t offset, char *text, size_t cap, node_trial *out);
     int (*trial_ack)(void *ctx, uint32_t id);
+    /* ble_addr（可為 NULL＝這台不報）：這台在藍牙上廣播用的位址，寫進 out（"AA:BB:CC:DD:EE:FF"：大寫、冒號，cap 至少 18 位元組含結尾的 NUL），回 0；給不出（沒有藍牙、位址是會變的隨機位址）回非 0。
+     * manifest 的選填欄位 ble 帶它：主機的藍牙橋靠 Hub 清單裡的位址找裝置，裝置自己報到就不必手動登記。只有位址固定的平台該給：會變的位址登記了也找不到。每次宣告（每個 session）問一次，不能依賴藍牙已經在跑。 */
+    int (*ble_addr)(void *ctx, char *out, size_t cap);
     /* ---- 本機入口（系統層用；全部可為 NULL＝行為和以前完全一樣）
      * lock／unlock：兩個 task（網路 task 跑 node_run_cycle、UI task 呼叫 node_local_call）共用 node 的工作區（out、els、pool、fb…）時的互斥。
      *   node_core 在「處理一則收到的訊息、發布、node_local_call、node_local_sample、狀態存取與上屏」全程持鎖；

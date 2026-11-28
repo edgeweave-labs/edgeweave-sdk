@@ -217,7 +217,9 @@
 #     新列舉 FailStep。連不上網路之前的那幾步由平台說（node_core 平台函式表的 net_fail_detail），之後的幾步 node_core 自己知道。「沒拿到 IP」不再是平台沒說時的預設值：沒說就是 other、沒有 step、沒有 raw。
 #   - woke 的 power（PowerRecord）加選用的 syncs_ok（int?：同步窗口 syncs 之中有幾個真的連上了 Hub，自開機起的累計值）與 ip（list<IpEntry>?：最近幾個窗口從無線電啟動到拿到 IP 花了幾毫秒、是不是直連上次的基地台，
 #     和 lat 一樣是自上一次成功回報以來的量）。新型別 IpEntry。舊韌體不帶。
-#   全是選用欄位與新名字：依 docs/capability-contract.md 的演進規則，contract_version 加一；看到節點宣告的版本較新的 Hub 容忍並略過不認得的欄位，舊 Hub（沒有這條規則的）會拒絕帶新欄位的 woke：先更新 Hub 再更新韌體。
+#   - Manifest 加選填的 ble（text?：這台在藍牙上廣播用的位址，「AA:BB:CC:DD:EE:FF」大寫、冒號；平台給得出固定的位址才帶，給不出就省略，不寫成空字串）。主機的藍牙橋只找 Hub 清單裡有 ble 位址的裝置，位址以前只能手動登記；
+#     Hub 看到 manifest 帶 ble 就自動登記（平台 hub/devices.py，手動登記的仍優先，不同就留著提示）。contract_version 4 還沒出版，放進 4，不升到 5。
+#   全是選用欄位與新名字：依 docs/capability-contract.md 的演進規則，contract_version 加一；看到節點宣告的版本較新的 Hub 容忍並略過不認得的欄位，舊 Hub（沒有這條規則的）會拒絕帶新欄位的 woke 與 manifest：先更新 Hub 再更新韌體。
 contract_version = 4
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -1849,6 +1851,7 @@ boot_id = "text"               # 每次開機都不同；驗收時用它證明�
 board = "text"
 caps  = "list<CapDecl>"
 contract_version = "int?"      # 節點建置時的契約版本（WEAVE_CONTRACT_VERSION）；省略＝沒宣告（版本 0 的節點不送）。Hub 用它決定能不能容忍不認得的欄位（docs/capability-contract.md「Evolution rule」）
+ble = "text?"                  # 這台在藍牙上廣播用的位址（AA:BB:CC:DD:EE:FF，大寫、冒號）；平台給得出固定的位址才帶（會變的隨機位址不帶：登記了也找不到），省略＝沒說，Hub 不動既有的登記。用來讓主機的藍牙橋自動知道要找誰
 
 [types.CapDecl]
 id      = "text"               # 節點內唯一

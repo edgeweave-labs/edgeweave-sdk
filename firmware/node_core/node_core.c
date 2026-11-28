@@ -759,14 +759,35 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
     return 1;
 }
 
+/* The platform's Bluetooth address for the manifest, only when it is exactly what the Hub takes ("AA:BB:CC:DD:EE:FF", upper case, colons): a malformed one would be recorded there as a problem, so it is left out. */
+static int manifest_ble(node *n, char *out, size_t cap)
+{
+    unsigned i;
+
+    if (n->plat.ble_addr == NULL || cap < 18u || n->plat.ble_addr(n->plat.ctx, out, cap) != 0) {
+        return 0;
+    }
+    for (i = 0; i < 17u; ++i) {
+        const char c = out[i];
+        const int hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+
+        if (i % 3u == 2u ? c != ':' : !hex) {
+            return 0;
+        }
+    }
+    return out[17] == '\0';
+}
+
 static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
 {
     const node_board *b = n->cfg.board;
     ncbor_w w;
     unsigned i, j;
+    char ble[24];
+    const int has_ble = manifest_ble(n, ble, sizeof(ble));
 
     ncbor_w_init(&w, buf, cap);
-    ncbor_w_map(&w, WEAVE_CONTRACT_VERSION > 0 ? 7 : 6);
+    ncbor_w_map(&w, (WEAVE_CONTRACT_VERSION > 0 ? 7u : 6u) + (has_ble ? 1u : 0u));
     ncbor_w_text(&w, "auth");
     ncbor_w_text(&w, n->cfg.key != NULL ? "" : (n->cfg.token != NULL ? n->cfg.token : ""));
     ncbor_w_text(&w, "name");
@@ -782,6 +803,10 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
     ncbor_w_text(&w, "contract_version");
     ncbor_w_uint(&w, WEAVE_CONTRACT_VERSION);
 #endif
+    if (has_ble) {
+        ncbor_w_text(&w, "ble");
+        ncbor_w_text(&w, ble);
+    }
     ncbor_w_text(&w, "caps");
     ncbor_w_array(&w, b->ncaps);
     for (i = 0; i < b->ncaps; ++i) {
