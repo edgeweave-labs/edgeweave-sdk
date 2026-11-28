@@ -33,3 +33,11 @@ int ew_wifi_wait_step(const ew_wifi_view *v)
     }
     return EW_WIFI_AT_SCAN;
 }
+
+int ew_wifi_attempt_verdict(const ew_wifi_attempt *a)
+{
+    if (a->got_ip || !a->associated || a->dhcp_sent_limit <= 0) {
+        return EW_WIFI_ATTEMPT_ON;
+    }
+    return a->dhcp_sent >= a->dhcp_sent_limit ? EW_WIFI_ATTEMPT_NO_LEASE : EW_WIFI_ATTEMPT_ON;
+}
