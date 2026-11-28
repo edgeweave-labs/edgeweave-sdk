@@ -252,18 +252,23 @@ static int app_refresh_is(const uint8_t *src, size_t n, const char *what)
  * the system's state as it is put into the scene, so the next draw (any app, any redraw) does not have it and the node refreshes the band back to what the app drew. */
 #define BANNER_PX 28
 #define BANNER_H 44
+#define BANNER_SLIM_PX 16                            /* the system's own hint (banner_slim): a line of 16 px text in a band of 30 px */
+#define BANNER_SLIM_H 30
 static void build_banner(ew_items *c)
 {
     ew_system *s = c->s;
     const int w = ew_screen_w(s), y = (int)EW_CHROME_BAR_H;
+    const int slim = s->banner_slim != 0;
+    const int h = slim ? BANNER_SLIM_H : BANNER_H;
 
     if (c->n + 3u > EW_ITEMS_MAX) {
         return;
     }
-    ew_items_rect(c, 0, y, w, BANNER_H, "white", 1, 0);
-    (void)ew_items_text(c, BANNER_PX, s->banner, 20, y + 6, w - 40, 0, NULL);
-    ew_items_rect(c, 20, y + BANNER_H - 2, w - 40, 2, "black", 1, 0);
+    ew_items_rect(c, 0, y, w, h, "white", 1, 0);
+    (void)ew_items_text(c, slim ? BANNER_SLIM_PX : BANNER_PX, s->banner, 20, y + (slim ? 5 : 6), w - 40, 0, NULL);
+    ew_items_rect(c, 20, y + h - 2, w - 40, 2, "black", 1, 0);
     s->banner[0] = '\0';
+    s->banner_slim = 0;
 }
 
 /* The elements the foreground may use (the app's own and the system's chrome): the app-visible spec.max_elements of the screen. The node takes more than that when the board declares

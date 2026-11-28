@@ -69,6 +69,8 @@ there sent a good image back an hour after it was pushed. The default is 0 = nev
 
 The owner can decide too: while the new image has not been to the Hub the system layer offers `sys.update.accept` (keep it: `node_trial_accept` marks it valid) and `sys.update.revert` (go back: `node_trial_revert` restarts at once).
 
+**Why it went back is the last line it writes.** Before its planned restart (the evidence rule or the owner's answer) node_core logs `trial: back why=<word> ...` (`NODE_TRIAL_BACK_TAG`); the board layer's trial log keeps it with the rest of the trial boot, and the image that the bootloader goes back to reads it at its first round (`node_trial_back`, which scans the unacknowledged log page by page and takes the last such line). The word is one of two (the design has no third, `docs/design/metalio-trial-unlock.md` in the product): `ap` when the last counted evidence was a join or an IP that did not come (the network was there), `host` for everything else, which includes the owner's own answer when nothing had been counted (the image had not been to the host). The system layer keeps the word in its update record (`sys.update.state` `back`, once per trial log id, so a log that the Hub has not acknowledged yet is not taken twice) until a system app has shown it and calls `back_seen`. A crash or a power loss writes no such line: nothing to say, and nothing is guessed.
+
 ## The connection has one owner
 
 Whether the network may be touched now belongs to the platform's radio (on a battery board: the power loop, which opens the radio for a sync window and closes it again). node_core asks once at the start of every round (`plat.net_gate`) and follows the answer:

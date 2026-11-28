@@ -154,7 +154,7 @@ class Rule(Base):
         for w in (1, 2, 3):
             self.failure("no_ip", "ip", window=w)
         lines = self.trial_lines()
-        self.assertTrue(any("trial: 3 sync windows" in l and "restarting" in l for l in lines), lines)
+        self.assertTrue(any("trial: back why=" in l and "3 sync windows" in l for l in lines), lines)
         self.assertTrue(all(len(l) < 96 for l in lines if l.startswith("trial:")), "a line of the remote log is short enough to arrive whole")
 
     def test_a_validated_image_is_never_sent_back_and_neither_is_the_default(self):
@@ -196,6 +196,90 @@ class AwayFromHome(Base):
             verdict, at = end_of_window(DIRECT + [(4000, dict(associated=1))])
             r = self.failure("no_ip", STEP_NAME[at], window=w)
         self.assertEqual((STEP_NAME[at], r["restarts"], r["trial_bad"]), ("ip", 1, 3), r)
+
+
+class WhyItWentBack(Base):
+    """The old image says why the new one went back (0-5b): the new image's last line before its planned restart carries a word, `ap` (the network was there and the image could not join it or get an address) or
+    `host` (anything else), and the old image reads it back from the trial boot log with node_trial_back. The owner's own answer is `host` unless evidence already said more. Without that line (a crash, a power
+    loss, a log that was acknowledged) there is nothing to say."""
+
+    def back(self):
+        self.n.ask("pending 0", "pending")                                       # the bootloader has gone back: the old image is not on trial
+        self.n.ask("boot hooks software", "boot")
+        return self.n.ask("back", "back")
+
+    def test_three_windows_where_the_access_point_was_seen_and_the_image_failed_say_ap(self):
+        self.boot()
+        for w in (1, 2, 3):
+            self.failure("no_ip", "join", window=w)
+        b = self.back()
+        self.assertEqual((b["rc"], b["why"]), (1, "ap"), b)
+        self.assertNotEqual(b["id"], 0)
+
+    def test_an_address_that_never_came_is_the_access_point_side_too(self):
+        self.boot()
+        for w in (1, 2, 3):
+            self.failure("no_ip", "ip", window=w)
+        self.assertEqual(self.back()["why"], "ap")
+
+    def test_the_session_the_authentication_and_the_announcement_are_the_host(self):
+        for step, code in (("session", "session"), ("auth", "hub_auth"), ("announce", "hub_nak")):
+            with self.subTest(step=step):
+                self.n.close()
+                self.setUp()
+                self.boot()
+                for w in (1, 2, 3):
+                    self.failure(code, step, window=w)
+                self.assertEqual(self.back()["why"], "host")
+
+    def test_the_last_piece_of_evidence_is_the_one_that_is_told(self):
+        self.boot()
+        self.failure("no_ip", "join", window=1)
+        self.failure("no_ip", "join", window=2)
+        self.failure("session", "session", window=3)
+        self.assertEqual(self.back()["why"], "host")
+
+    def test_the_owner_choosing_the_old_image_says_host_when_nothing_had_been_counted_and_ap_when_it_had(self):
+        self.boot()
+        self.assertEqual(self.n.ask("revert", "revert")["restarts"], 1)
+        self.assertEqual(self.back()["why"], "host")
+        self.n.close()
+        self.setUp()
+        self.boot()
+        self.failure("no_ip", "join", window=1)
+        self.n.ask("revert", "revert")
+        self.assertEqual(self.back()["why"], "ap")
+
+    def test_the_line_is_found_when_the_log_is_many_pages_long(self):
+        """A log of several pages (a page of the read is 2400 bytes): the line at the end is the one that is read."""
+        self.boot()
+        self.n.ask("log 120 noise-noise-noise-noise-noise-noise", "log")
+        for w in (1, 2, 3):
+            self.failure("no_ip", "join", window=w)
+        self.assertEqual(self.back()["why"], "ap")
+
+    def test_no_line_no_reason(self):
+        """An image that was sent back by the bootloader without a planned restart of ours (a crash, the watchdog) left evidence but no such line."""
+        self.boot()
+        self.failure("no_ip", "join", window=1)
+        b = self.back()
+        self.assertEqual((b["rc"], b["why"]), (0, ""), b)
+
+    def test_an_acknowledged_log_says_nothing(self):
+        self.boot()
+        for w in (1, 2, 3):
+            self.failure("no_ip", "join", window=w)
+        first = self.back()
+        self.assertEqual(first["rc"], 1)
+        self.n.ask("ack %d" % first["id"], "ack")
+        b = self.n.ask("back", "back")
+        self.assertEqual((b["rc"], b["why"]), (0, ""), b)
+
+    def test_a_valid_image_leaves_no_reason(self):
+        self.boot()
+        self.n.ask("accept", "accept")
+        b = self.back()
+        self.assertEqual(b["rc"], 0, b)
 
 
 class OwnersAnswer(Base):

@@ -167,6 +167,7 @@ void ew_overlay_close(ew_system *s, const char *why)
     s->ovl.closing = 0;
     ew_logf(s, "overlay closed: %s", why);
     if (strcmp(why, "app") == 0 && s->ovl.notice[0] != '\0') {
+        s->banner_slim = 0;
         snprintf(s->banner, sizeof(s->banner), "%s", s->ovl.notice);       /* the redraw below puts it at the top of the foreground; the draw after that does not have it */
     }
     s->ovl.notice[0] = '\0';

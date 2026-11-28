@@ -3154,6 +3154,18 @@ static int trial_evidence(int code, int step)
     }
 }
 
+/* What a piece of evidence is about, in the two words the owner is told (the design has no third): the network side (an access point that the scan saw would not take us, or gave no address) or the host side (the session,
+ * the authentication, the announcement). The log line carries the word; the old image shows it. */
+static int trial_why_of(int step)
+{
+    return (step == WEAVE_FAILSTEP_JOIN || step == WEAVE_FAILSTEP_IP) ? NODE_TRIAL_WHY_AP : NODE_TRIAL_WHY_HOST;
+}
+
+static const char *trial_why_word(int why)
+{
+    return why == NODE_TRIAL_WHY_AP ? NODE_TRIAL_WHY_AP_WORD : NODE_TRIAL_WHY_HOST_WORD;      /* nothing counted (the owner's own answer) is "the host": the image had not been to it */
+}
+
 /* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). */
 static void trial_note(node *n, int code, int step)
 {
@@ -3167,6 +3179,7 @@ static void trial_note(node *n, int code, int step)
         ++n->trial_bad;
         n->trial_window = window;
     }
+    n->trial_why = trial_why_of(step);
 }
 
 static void fail_note(node *n)
@@ -3203,7 +3216,7 @@ static void trial_check(node *n)
         return;                              /* the owner is using the device: not under his finger; the next failed round asks again */
     }
     lock_(n);
-    logf_(n, "trial: %u sync windows had the network and this image failed on it: restarting to go back", (unsigned)n->trial_bad);
+    logf_(n, NODE_TRIAL_BACK_TAG "%s %u sync windows had the network and this image failed on it", trial_why_word(n->trial_why), (unsigned)n->trial_bad);
     state_save(n);
     unlock_(n);
     (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
@@ -3235,7 +3248,7 @@ int node_trial_revert(node *n)
     lock_(n);
     on_trial = n->fw_pending && n->plat.restart != NULL;
     if (on_trial) {
-        logf_(n, "trial: the owner chose the old image, restarting to go back");
+        logf_(n, NODE_TRIAL_BACK_TAG "%s the owner chose the old image", trial_why_word(n->trial_why));
         state_save(n);
     }
     unlock_(n);
@@ -3245,6 +3258,66 @@ int node_trial_revert(node *n)
     (void)node_persist_flush(n);
     n->plat.restart(n->plat.ctx);            /* does not return on a device */
     return 0;
+}
+
+/* The last "trial: back why=<word>" of the unacknowledged trial boot log, scanned a page at a time (a line can be cut by a page: the scanner keeps the line it is in). */
+int node_trial_back(node *n, char *why, size_t cap, uint32_t *id)
+{
+    char line[96];
+    size_t ll = 0u;
+    uint32_t off = 0u;
+    int rc, found = 0, first = 1;
+    const size_t tag = strlen(NODE_TRIAL_BACK_TAG);
+
+    if (n->plat.trial_read == NULL || why == NULL || cap < 8u) {
+        return 0;
+    }
+    why[0] = '\0';
+    lock_(n);
+    for (;;) {
+        size_t i;
+
+        rc = n->plat.trial_read(n->plat.ctx, off, n->log_text, sizeof(n->log_text), &n->trial);
+        if (rc != 1) {
+            break;
+        }
+        if (first) {
+            if (id != NULL) {
+                *id = n->trial.id;
+            }
+            first = 0;
+        }
+        for (i = 0; i < n->trial.len && i < sizeof(n->log_text); ++i) {
+            const char c = n->log_text[i];
+
+            if (c == '\n') {
+                char *at;
+
+                line[ll] = '\0';
+                at = strstr(line, NODE_TRIAL_BACK_TAG);
+                if (at != NULL) {
+                    size_t k = 0u;
+
+                    at += tag;
+                    while (at[k] >= 'a' && at[k] <= 'z' && k < cap - 1u) {
+                        why[k] = at[k];
+                        ++k;
+                    }
+                    why[k] = '\0';
+                    found = k > 0u;
+                }
+                ll = 0u;
+            } else if (ll < sizeof(line) - 1u) {
+                line[ll++] = c;
+            }
+        }
+        if (!n->trial.more || n->trial.next <= off) {
+            break;
+        }
+        off = n->trial.next;
+    }
+    unlock_(n);
+    return rc < 0 ? -1 : (found ? 1 : 0);
 }
 
 static void link_down(node *n)
@@ -3426,6 +3499,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         n->trial_bad = 0u;                         /* a trial image counts the windows that showed evidence from this boot */
         n->trial_window = 0u;
         n->trial_seq = 0u;
+        n->trial_why = NODE_TRIAL_WHY_NONE;
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
         n->fail_step = WEAVE_FAILSTEP_UNKNOWN;

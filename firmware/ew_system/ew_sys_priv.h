@@ -314,6 +314,9 @@ typedef struct {
     int saw_push;                        /* 這次開機看過那次推送（node_core 回報過下載、檢查、重新開機或失敗） */
     int raised;                          /* 更新的結果頁這次開機已經帶出來過 */
     char notified[32];                   /* 「有新版」通知已經為哪個版本發過（這次開機；ew_lock 保護） */
+    char back[8];                        /* 退回之後第一次解鎖要顯示的原因：node_trial_back 的字（ap、host）；空＝沒有（沒有、或已經顯示過）。存在 kv */
+    uint32_t back_id;                    /* 讀過的那一份試開機 log 的身分：同一份只收一次（Hub ack 之前每次開機都讀得到它）。存在 kv */
+    int back_read;                       /* 這次開機已經讀過試開機 log */
 } ew_upd;
 
 /* The state of one running app (one "session"): the fields below belong to the app that runs now. A second session (the overlay, overlay.c) parks the foreground app by copying this block out,
@@ -458,6 +461,7 @@ struct ew_system {
     ew_mic mic;
 #endif
     char banner[48];                     /* sys.overlay.close{notice}: the one line the next draw of the foreground puts at its top (scene_compose.c); empty = none */
+    uint8_t banner_slim;                 /* the banner is the system's own one-line hint (16 px, ew_update.c: why the old image came back), not an overlay's notice (28 px) */
     uint8_t banner_hold;                 /* the draw in progress is not a present (capture, inspect): leave the banner for the next one */
     ew_keyroute kr;
     uint32_t boot_ms;

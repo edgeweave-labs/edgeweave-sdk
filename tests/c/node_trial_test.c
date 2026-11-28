@@ -379,6 +379,11 @@ int main(void)
         } else if (strcmp(line, "accept") == 0) {
             const int rc = node_trial_accept(&N);
             jbegin("accept"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();
+        } else if (strcmp(line, "back") == 0) {
+            char word[16] = "";
+            uint32_t tid = 0u;
+            const int rc = node_trial_back(&N, word, sizeof(word), &tid);
+            jbegin("back"); printf(",\"rc\":%d,\"why\":\"%s\",\"id\":%u", rc, word, (unsigned)tid); jend();
         } else if (strcmp(line, "revert") == 0) {
             const int rc = node_trial_revert(&N);
             jbegin("revert"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();

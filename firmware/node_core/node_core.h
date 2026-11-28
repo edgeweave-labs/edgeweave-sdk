@@ -548,6 +548,7 @@ struct node {
     uint32_t rounds_ok;                               /* 自開機起，連上 Hub 的輪數（平台問 node_rounds_ok 來知道一個同步窗口有沒有連上） */
     uint32_t trial_bad;                               /* 這一次開機、映像還在試用的期間，出現證據的同步窗口數（RAM；開機歸零） */
     uint32_t trial_window;                            /* the window the last counted evidence was in (net_window) */
+    int trial_why;                                    /* what the last counted evidence was about (NODE_TRIAL_WHY_*): the reason the log carries when the image goes back */
     uint32_t trial_seq;                               /* without net_window every round is its own window: a number that is different each time */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
@@ -618,6 +619,16 @@ uint32_t node_rounds_ok(node *n);
  * once (plat.restart, through the trial boot log) so the bootloader goes back to the old image. Both return 0, or -1 (nothing done) when the image is not on trial or the platform has no way to do it. Called from the ui task. */
 int node_trial_accept(node *n);
 int node_trial_revert(node *n);
+/* Why the image that was on trial went back, as the old image reads it after the rollback. The new image writes one line before its planned restart ("trial: back why=<word> ...": NODE_TRIAL_BACK_TAG); this reads the
+ * trial boot log (plat.trial_read: whatever the Hub has not acknowledged yet) and returns that word: 1 with the word in why (a short NUL-ended string, cap at least 8) and the trial's id (the log's, to remember that this
+ * one was seen), 0 when there is no evidence or the log says nothing of the kind (an image that crashed or lost power wrote no such line), -1 when the log cannot be read. The word is one of NODE_TRIAL_WHY_AP_WORD
+ * (the network was there and the image could not join it or get an address: "the access point") and NODE_TRIAL_WHY_HOST_WORD (anything else: "the host"; also what the owner's own answer says, the image had not been
+ * to the host). Takes the node's lock; call it from the ui task, outside the system layer's lock. */
+int node_trial_back(node *n, char *why, size_t cap, uint32_t *id);
+#define NODE_TRIAL_BACK_TAG "trial: back why="
+#define NODE_TRIAL_WHY_AP_WORD "ap"
+#define NODE_TRIAL_WHY_HOST_WORD "host"
+enum { NODE_TRIAL_WHY_NONE = 0, NODE_TRIAL_WHY_AP, NODE_TRIAL_WHY_HOST };
 /* 把 settled 旗標歸零（電源迴圈每次醒來時呼叫：上一條連線留下的旗標不能算數）。 */
 void node_hub_settled_clear(node *n);
 

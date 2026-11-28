@@ -34,8 +34,8 @@ static int rec_load(ew_system *s)
     size_t vn;
 
     snprintf(full, sizeof(full), "set.%s.%s", NS_SYS, KEY_FW);
-    s->upd.seen[0] = s->upd.target[0] = '\0';
-    s->upd.at = 0;
+    s->upd.seen[0] = s->upd.target[0] = s->upd.back[0] = '\0';
+    s->upd.at = s->upd.back_id = 0;
     if (s->p.kv_get == NULL || s->p.kv_get(s->p.ctx, full, buf, sizeof(buf), &len) != 0 || len == 0 || len > sizeof(buf)) {
         return -1;
     }
@@ -65,12 +65,29 @@ static int rec_load(ew_system *s)
             s->upd.at = x;
         }
     }
+    if (ew_cbor_map_find(buf, len, "back", &v, &vn) == 0) {
+        ncbor_r r;
+        const char *t;
+        size_t tn;
+        ncbor_r_init(&r, v, vn);
+        if (ncbor_r_text(&r, &t, &tn) == 0 && tn < sizeof(s->upd.back)) {
+            snprintf(s->upd.back, sizeof(s->upd.back), "%.*s", (int)tn, t);
+        }
+    }
+    if (ew_cbor_map_find(buf, len, "back_id", &v, &vn) == 0) {
+        ncbor_r r;
+        int64_t x;
+        ncbor_r_init(&r, v, vn);
+        if (ncbor_r_int(&r, &x) == 0 && x > 0 && x <= 0xffffffffll) {
+            s->upd.back_id = (uint32_t)x;
+        }
+    }
     return 0;
 }
 
 static void rec_save(ew_system *s)
 {
-    uint8_t buf[160];
+    uint8_t buf[200];
     char full[32];
     ncbor_w w;
 
@@ -78,13 +95,17 @@ static void rec_save(ew_system *s)
         return;
     }
     ncbor_w_init(&w, buf, sizeof(buf));
-    ncbor_w_map(&w, 3);
+    ncbor_w_map(&w, 5);
     ncbor_w_text(&w, "seen");
     ncbor_w_text(&w, s->upd.seen);
     ncbor_w_text(&w, "target");
     ncbor_w_text(&w, s->upd.target);
     ncbor_w_text(&w, "at");
     ncbor_w_int(&w, s->upd.at);
+    ncbor_w_text(&w, "back");
+    ncbor_w_text(&w, s->upd.back);
+    ncbor_w_text(&w, "back_id");
+    ncbor_w_int(&w, (int64_t)s->upd.back_id);
     if (w.overflow) {
         return;
     }
@@ -134,6 +155,17 @@ void ew_update_step(ew_system *s)
     int dirty = 0;
 
     node_ota_view_get(s->node, &v);              /* 先拿，不在 ew_lock 裡：net task 是先持 node 的鎖、再進 ew_lock（hook），不能反過來 */
+    if (!s->upd.back_read) {                     /* 開機後第一輪：退回來的話，新映像臨走前寫的原因（試開機 log 的最後一行）收進紀錄，等第一次解鎖時給人看一次；同一份 log（id）只收一次 */
+        char why[sizeof(s->upd.back)];
+        uint32_t id = 0u;
+
+        s->upd.back_read = 1;
+        if (node_trial_back(s->node, why, sizeof(why), &id) == 1 && id != s->upd.back_id) {
+            snprintf(s->upd.back, sizeof(s->upd.back), "%s", why);
+            s->upd.back_id = id;
+            dirty = 1;
+        }
+    }
     if (v.state != NODE_OTA_IDLE && v.to[0] != '\0') {
         s->upd.saw_push = 1;
         if (strcmp(s->upd.target, v.to) != 0) {
@@ -159,6 +191,16 @@ void ew_update_step(ew_system *s)
     }
     if (dirty) {
         rec_save(s);
+    }
+    if (s->upd.back[0] != '\0' && s->fg_kind == EW_FG_APP && s->fg_def != NULL && !s->standby && !s->lock_req && !ew_overlay_is_open(s) &&
+        strcmp(s->fg_def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0) {
+        /* The first time the home page is up after the old image came back: one line at its top, "已退回上一版 · <why>", that the next draw does not have (the same one-time band as an overlay's notice, slimmer). Said once: the
+         * word is taken out of the record at the same time (the log's id stays, so the same log is not taken again at the next boot). */
+        snprintf(s->banner, sizeof(s->banner), "已退回上一版 · %s", strcmp(s->upd.back, NODE_TRIAL_WHY_AP_WORD) == 0 ? "連不上基地台" : "連不上主機");
+        s->banner_slim = 1;
+        s->upd.back[0] = '\0';
+        rec_save(s);
+        (void)ew_present_last_ex(s, NULL, NULL, 0);
     }
     if (!s->upd.raised && ew_update_result_pending(s) && s->fg_kind == EW_FG_APP && s->fg_def != NULL && !s->standby && !s->lock_req &&
         strcmp(s->fg_def->id, s->p.home_id != NULL ? s->p.home_id : "home") == 0 && ew_app_find(s, "update") != NULL) {
@@ -223,7 +265,7 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
     ncbor_w w;
     node_ota_view v;
     const char *cur = fw_version(s);
-    const char *state = "idle", *to = NULL;
+    const char *state = "idle", *to = NULL, *prev = NULL;
     int res, can_cancel = 0, nfields;
     int64_t eta = -1;
 
@@ -325,7 +367,8 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
         }
         break;
     }
-    nfields = 8 + (to != NULL ? 1 : 0) + (eta >= 0 ? 1 : 0) + ((s->upd.at > 0 && strcmp(s->upd.seen, cur) == 0) ? 1 : 0);
+    prev = (v.state == NODE_OTA_IDLE && res == RES_DONE && v.pending_verify && s->upd.seen[0] != '\0' && strcmp(s->upd.seen, cur) != 0) ? s->upd.seen : NULL;   /* confirming: the version before the update, where "go back" goes */
+    nfields = 8 + (to != NULL ? 1 : 0) + (eta >= 0 ? 1 : 0) + ((s->upd.at > 0 && strcmp(s->upd.seen, cur) == 0) ? 1 : 0) + (prev != NULL ? 1 : 0);
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     ncbor_w_map(&w, (uint64_t)nfields);
     ncbor_w_text(&w, "ok");
@@ -355,6 +398,10 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
     if (s->upd.at > 0 && strcmp(s->upd.seen, cur) == 0) {
         ncbor_w_text(&w, "installed_at");
         ncbor_w_int(&w, s->upd.at);
+    }
+    if (prev != NULL) {
+        ncbor_w_text(&w, "prev");
+        ncbor_w_text(&w, prev);
     }
     return w.overflow ? ew_result_error(s, "too_large: result does not fit") : w.len;
 }

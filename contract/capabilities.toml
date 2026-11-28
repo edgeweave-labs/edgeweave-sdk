@@ -210,6 +210,8 @@
 #   - sys.update 加 accept（繼續用：新映像還沒連上主機，使用者說好，現在就標成有效）與 revert（退回舊版：立刻重開機回到舊映像）。裝置本機的方法，不送給 Hub，只有系統 app 可以呼叫。
 #   - 試用中的新映像要不要自己退回，從「失敗 3 輪且開機滿 30 分鐘」（node_config.trial_min_failures／trial_min_s，已刪）改成看證據：網路明明在、這個映像卻用不了的失敗輪，出現在 trial_windows 個不同的同步窗口。
 #     這是裝置自己的行為：沒有新的欄位，contract_version 不變。
+#   - 退回之後要讓人看到原因（2026-11-28，補單 0-5b）：sys.update.state 加選填的 prev（confirming 時：更新之前的版本，退回頁用）；沒有別的新方法與欄位，contract_version 不變。原因是新映像臨走前寫進試開機 log 的最後一行（`trial: back why=<ap|host> ...`，node_core 的 NODE_TRIAL_BACK_TAG），
+#     退回的映像開機讀它（node_trial_back），第一次解鎖到首頁時由系統層用頂端的一行提示說一次（系統自己畫，app 不參與）。
 # 同步失敗要說實話、同步窗口要有統計（2026-11-28，Metalio 階段 0 的 0-4，contract_version 3 → 4）：
 #   - woke 的 fail_log 每筆（FailEntry）加選用的 step（FailStep?：這一輪做到哪一步，掃描、連基地台、拿 IP、連 Hub、開 session、認證、宣告、連上之後斷了）與 raw（int?：原始原因碼，例如無線電斷線的原因碼、連線的 errno；沒有就省略）。
 #     新列舉 FailStep。連不上網路之前的那幾步由平台說（node_core 平台函式表的 net_fail_detail），之後的幾步 node_core 自己知道。「沒拿到 IP」不再是平台沒說時的預設值：沒說就是 other、沒有 step、沒有 raw。
@@ -1292,9 +1294,9 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   summary = """state：idle（沒有更新）、downloading（下載，received／size 位元組）、checking（收完、檢查）、rebooting（檢查過、重新開機）、
 failed（沒更新成功：下載中斷、驗證失敗，或新版開不起來回滾；看過 ack 之後變回 idle；使用者自己取消不算）、confirming（重開機之後，新映像在跑、但還沒被標成有效：要等第一次連上 Hub 並宣告成功；這時重開機會退回舊版，不能說更新成功；ack 不清它）、done（新映像被標成有效之後：已更新，看過 ack 之後變回 idle）。
 from 是現在跑的版本；to 是更新的目標版本（idle 時沒有）；eta_s 是約剩幾秒（收到一段時間之後才有）；can_cancel 只有下載中是真的（檢查之後不能取消）；
-can_start 是現在的電量夠不夠開始更新（和 OTA 閘門同一條規則 ew_power_ota_allowed）；mode 是系統設定「更新方式」（自動、先問我）；installed_at 是這個版本裝好的時間（Unix 秒，不知道就沒有）。"""
+can_start 是現在的電量夠不夠開始更新（和 OTA 閘門同一條規則 ew_power_ota_allowed）；mode 是系統設定「更新方式」（自動、先問我）；installed_at 是這個版本裝好的時間（Unix 秒，不知道就沒有）；prev 只在 confirming 時有：更新之前跑的版本（「退回舊版」會回到它）。"""
   args   = {}
-  result = { ok = "bool", state = "text", from = "text", to = "text?", received = "int", size = "int", eta_s = "int?", can_cancel = "bool", can_start = "bool", mode = "text", installed_at = "int?" }
+  result = { ok = "bool", state = "text", from = "text", to = "text?", received = "int", size = "int", eta_s = "int?", can_cancel = "bool", can_start = "bool", mode = "text", installed_at = "int?", prev = "text?" }
 
   [capability."sys.update".methods.cancel]
   summary = """取消下載中的更新：裝置放掉收到一半的映像（舊版不動），這個版本之後 Hub 不再自動推（Hub 從下一塊 chunk 的 ota_cancelled 回覆聽到；使用者再按「現在更新」才推）。只有下載中做得到：
