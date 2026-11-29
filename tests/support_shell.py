@@ -48,12 +48,16 @@ class MicCfg(ctypes.Structure):
     _fields_ = [("max_seconds", ctypes.c_uint16)]
 
 
+class SpeakerCfg(ctypes.Structure):
+    _fields_ = [("volume", ctypes.c_uint8)]
+
+
 class WifiProfile(ctypes.Structure):
     _fields_ = [("good_dbm", ctypes.c_int), ("fair_dbm", ctypes.c_int), ("hyst_db", ctypes.c_int)]
 
 
 class Shell(ctypes.Structure):
-    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
+    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("speaker", SpeakerCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
 
 
 class PowerInput(ctypes.Structure):

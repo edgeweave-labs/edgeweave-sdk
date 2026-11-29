@@ -206,6 +206,9 @@
 #   - New local kind audio.mic (permission class mic, which was reserved): start, stop (returns the recording as a blob), data points level and ended. A board declares it only when it has the driver (capability gating).
 #   - sys.overlay.close takes an optional `notice` (one line the system draws at the top of the foreground app once, until the next refresh).
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
+# The speaker (2026-11-29, Metalio AUD-2): new local kind audio.speaker (permission class speaker, a class of its own like mic): play (a blob of audio/pcm16 that the app holds), stop, set_volume, data point ended.
+#   Playing takes the blob over: the handle is single use, like a handle that was sent. A board declares the kind only when it has the driver, and leaves the driver out on a boot when its hardware is not there.
+#   All new names: contract_version does not change. A device sends the class in the `perms` of hub.bind like the others; a Hub that does not know it ignores the key.
 # 試用中的新映像看事實退回、使用者可以決定（2026-11-28，Metalio 階段 0 的 0-5）：
 #   - sys.update 加 accept（繼續用：新映像還沒連上主機，使用者說好，現在就標成有效）與 revert（退回舊版：立刻重開機回到舊映像）。裝置本機的方法，不送給 Hub，只有系統 app 可以呼叫。
 #   - 試用中的新映像要不要自己退回，從「失敗 3 輪且開機滿 30 分鐘」（node_config.trial_min_failures／trial_min_s，已刪）改成看證據：網路明明在、這個映像卻用不了的失敗輪，出現在 trial_windows 個不同的同步窗口。
@@ -237,6 +240,7 @@ capture = "麥克風與相機"
 network = "借網路"
 overlay = "疊在畫面上、看畫面"
 mic     = "麥克風"             # audio.mic asks for it (the owner answers once for the app, like the other classes)
+speaker = "喇叭"               # audio.speaker asks for it (a class of its own: a sound that nobody asked for is a thing the owner decides)
 
 # ---------------------------------------------------------------- 列舉與色表
 
@@ -1533,6 +1537,35 @@ seconds = "float"                # how long the recording is so far
 
 [types.MicEnded]
 why = "text"                     # max (the longest time was reached), error (the microphone failed)
+
+[capability."audio.speaker"]
+summary = """The speaker: it plays a recording that the app holds as a blob. `play` takes the handle of a blob of type `audio/pcm16` (16 kHz, 16 bit, mono, little endian) that the running app made (a recording of `audio.mic`, or any blob the system layer made for it)
+and starts playing it; the handle is single use, as it is after it was sent: the bytes now belong to the speaker and the blob is not the app's any more. `stop` ends a playback, `set_volume` sets the volume (0 to 100, the same for what plays now and what plays later;
+the shell gives the volume a boot starts with). One playback at a time, and it belongs to the app that started it: when the app stops (or the device is locked, or goes to sleep) the playback stops. When it ends by itself or is cut off the app is told with `ended`.
+The microphone and the speaker share one line on some boards: a recording that is going on refuses `play` with `busy`, and a recording that starts while something plays stops it (`ended` with why `preempted`). The permission class `speaker` is checked on `play`.
+A board declares the kind only when its driver exists; a boot on which the driver is not there leaves the capability out."""
+permission = "speaker"
+local = true
+  [capability."audio.speaker".methods.play]
+  summary = "Play the blob. `volume` (0 to 100) sets the volume first. Fails with busy when something plays or a recording is going on, with no_such_blob when the app does not hold that blob, with bad_args when it is not audio/pcm16 or has no whole sample, with unavailable when the speaker cannot start."
+  args   = { blob = "Blob", volume = "int?" }
+  result = { ok = "bool", error = "text?", seconds = "float?" }
+
+  [capability."audio.speaker".methods.stop]
+  summary = "Stop what plays and let its bytes go. Always ok: stopping nothing is not an error."
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."audio.speaker".methods.set_volume]
+  summary = "Set the volume, 0 to 100 (percent of full scale; the loudness goes with the square, as the factory firmware's). It applies to what plays now."
+  args   = { percent = "int" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."audio.speaker".data.ended]
+  type = "SpeakerEnded"            # the playback ended without the app calling stop
+
+[types.SpeakerEnded]
+why = "text"                     # done (it played to its end), preempted (a recording took the line), error (the speaker failed)
 
 [capability."haptic.pulse"]
 summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」只管 decide 通知會不會震，不影響 app 直接呼叫 play。"

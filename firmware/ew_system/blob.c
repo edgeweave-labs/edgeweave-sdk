@@ -144,6 +144,47 @@ ew_blob *ew_blob_get(ew_system *s, uint32_t id)
     return b;
 }
 
+/* The blob of a playback (audio.speaker): the running app has to hold it, it has to be READY and of the type the caller plays, and no upload may be sending it (the bytes are about to belong to another owner). `unit` is the size of one sample. */
+const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint32_t unit, const uint8_t **data, uint32_t *len)
+{
+    const ew_blob *b;
+    const char *err = NULL;
+    unsigned i;
+
+    ew_lock(s);
+    b = find(s, id);
+    if (b == NULL || b->gen != s->fg_gen) {
+        err = "no_such_blob: the app does not hold that blob";
+    } else if (b->state != BLOB_READY || strcmp(b->type, type) != 0) {
+        err = "bad_args: the blob is not a finished recording of the type this takes";
+    } else if (b->len < unit || b->len % unit != 0u) {
+        err = "bad_args: the blob has no whole sample or ends in half of one";
+    }
+    for (i = 0; err == NULL && s->bup.active && i < s->bup.n; ++i) {
+        if (s->bup.id[i] == id) {
+            err = "busy: the blob is being sent";
+        }
+    }
+    if (err == NULL) {
+        *data = b->data;
+        *len = b->len;
+    }
+    ew_unlock(s);
+    return err;
+}
+
+void ew_blob_take(ew_system *s, uint32_t id)
+{
+    ew_blob *b;
+
+    ew_lock(s);
+    b = find(s, id);
+    if (b != NULL) {
+        memset(b, 0, sizeof(*b));                         /* the bytes stay: they are the caller's now */
+    }
+    ew_unlock(s);
+}
+
 void ew_blob_release(ew_system *s, uint32_t id)
 {
     ew_blob *b;
@@ -161,6 +202,7 @@ void ew_blob_session_end(ew_system *s)
     unsigned i;
 
     ew_mic_drop(s);                                      /* a recording of this session goes with it */
+    ew_speaker_drop(s);                                  /* and so does a playback (its bytes are not in the table any more, but they are this session's) */
     ew_lock(s);
     for (i = 0; i < EW_BLOBS_MAX; ++i) {
         if (s->blobs[i].state != BLOB_FREE && s->blobs[i].gen == s->fg_gen) {

@@ -9,7 +9,7 @@
 
 #include "ew_sys_priv.h"
 
-static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic"};
+static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic", "speaker"};
 
 const char *ew_perm_name(int perm)
 {
@@ -143,7 +143,7 @@ const char *ew_perm_gate(ew_system *s, int perm)
     return "ask: asking the owner first; the app restarts after the answer";
 }
 
-/* The permission class that using a kind asks for (the contract's category of the kind: control, network, overlay, mic; reading data asks for nothing): -1 = none. One table for the device and the Hub (hub/devbind.py). */
+/* The permission class that using a kind asks for (the contract's category of the kind: control, network, overlay, mic, speaker; reading data asks for nothing): -1 = none. One table for the device and the Hub (hub/devbind.py). */
 int ew_perm_of_kind(const char *kind)
 {
     unsigned i;
@@ -152,7 +152,7 @@ int ew_perm_of_kind(const char *kind)
         if (strcmp(ew_catalog[i].kind, kind) == 0) {
             const char *c = ew_catalog[i].permission;
 
-            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : -1)));
+            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : (strcmp(c, "speaker") == 0 ? EW_PERM_SPEAKER : -1))));
         }
     }
     return -1;
@@ -171,7 +171,7 @@ static int has_local_kind(const ew_system *s, const char *kind)
 }
 
 /* The classes one question covers: the one that was just refused, and every other class that the app's declared needs will ask for and that still says "ask" (so the owner answers once, not once per class).
- * Which needs count: overlay and mic are classes of the device's own providers (the need counts when the device has the kind), control is the class of what the Hub lends (the need counts when the kind is not
+ * Which needs count: overlay, mic and speaker are classes of the device's own providers (the need counts when the device has the kind), control is the class of what the Hub lends (the need counts when the kind is not
  * a local one: drawing on the device's own screen asks for nothing), network counts either way. */
 static unsigned ask_mask(ew_system *s, int first)
 {
@@ -185,7 +185,7 @@ static unsigned ask_mask(ew_system *s, int first)
         if (cls < 0 || cls == first || ew_perm_state(s, def, cls) != EW_PERM_ASK) {
             continue;
         }
-        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
+        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC || cls == EW_PERM_SPEAKER) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
             mask |= 1u << cls;
         }
     }

@@ -129,6 +129,7 @@ the platform's capabilities and for a plugin's alike).
 | `network` | Borrowing a network connection |
 | `overlay` | Drawing over the foreground app and looking at what is on the screen (`sys.overlay`, `sys.inspect`, `sys.capture`; device-local kinds) |
 | `mic` | Recording sound (`audio.mic`, a device-local kind; `capture` stays the class of the existing microphone-and-camera wording) |
+| `speaker` | Playing sound that the app holds as a blob (`audio.speaker`, a device-local kind; `audio.tone`'s short beeps stay under `control`) |
 
 ## Versioning
 

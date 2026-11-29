@@ -17,6 +17,7 @@ EXTRA = {
     "sys.inspect": '\n[[capability]]\nid = "inspect"\nkind = "sys.inspect"\n',
     "sys.capture": '\n[[capability]]\nid = "capture"\nkind = "sys.capture"\n',
     "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
+    "audio.speaker": '\n[[capability]]\nid = "speaker"\nkind = "audio.speaker"\n',
 }
 
 
@@ -52,8 +53,9 @@ class ContractShape(unittest.TestCase):
     def test_the_new_permission_classes_exist_and_the_overlay_kinds_use_them(self):
         self.assertIn("overlay", self.c["permissions"])
         self.assertIn("mic", self.c["permissions"])
+        self.assertIn("speaker", self.c["permissions"])
         for kind in GATED:
-            self.assertEqual(self.c["capabilities"][kind]["permission"], "mic" if kind == "audio.mic" else "overlay", kind)
+            self.assertEqual(self.c["capabilities"][kind]["permission"], {"audio.mic": "mic", "audio.speaker": "speaker"}.get(kind, "overlay"), kind)
             self.assertTrue(self.c["capabilities"][kind]["local"], kind)
 
     def test_the_methods_and_data_points_are_the_ones_the_spec_names(self):
@@ -67,6 +69,9 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]), {"ok", "error", "w", "h", "blob"})        # the bytes are a blob, never in the result
         self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["start", "stop"])
         self.assertEqual(sorted(caps["audio.mic"]["data"]), ["ended", "level"])
+        self.assertEqual(sorted(caps["audio.speaker"]["methods"]), ["play", "set_volume", "stop"])
+        self.assertEqual(sorted(caps["audio.speaker"]["data"]), ["ended"])
+        self.assertEqual(caps["audio.speaker"]["methods"]["play"]["args"]["blob"], "Blob")             # the bytes are a blob, never an argument
         self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
         self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 

@@ -38,7 +38,8 @@ declares none, and fails when one of the symbols or words (`nm`, `strings`) of a
 |---|---|---|---|
 | `sys.overlay`, `sys.inspect`, `sys.capture` | `overlay.c`, `inspect.c`, `capture.c` | yes, gated from the start | |
 | `audio.mic` | `audio_mic.c` | yes, gated from the start | The board layer's driver (`ew_sysplat.mic`) is the board's; a board declares the kind only when it has the driver. |
-| the blob store (`sys.capture` and `audio.mic` make blobs) | `blob.c` | yes: compiled when either capability is declared (listed under both in `CAPGATE.toml`), in no other build | The hooks in `remote.c`, `fgapp.c` and `ew_system.c` are empty macros without it. |
+| `audio.speaker` | `audio_speaker.c` | yes, gated from the start | The board layer's driver (`ew_sysplat.speaker`); same rule as the microphone. |
+| the blob store (`sys.capture`, `audio.mic` and `audio.speaker` make or take blobs) | `blob.c` | yes: compiled when either capability is declared (listed under both in `CAPGATE.toml`), in no other build | The hooks in `remote.c`, `fgapp.c` and `ew_system.c` are empty macros without it. |
 | `sys.softkeys` | `softkeys.c`, the strip in `chrome.c`, the route in `keyroute.c`, `ew_system.c` | no | The usable rectangle of every app (`ew_chrome_rect`) is computed from the strip; the keys are already data (`soft_pkey = -1` means none). Gating would put stubs in four files for a few hundred bytes. |
 | `net.http` through the host (borrowed network) | `borrow_net.c`, `prov_net.c` | no | `prov_net.c` holds `net.status`, `net.http` and `net.wifi` with shared state; `ew_sysplat.borrow` is a public type; BorrowLink's HTTP profile is also compiled for the node hosts (`mk/fw.mk`). The runtime already drops the capability when the platform gives no provider. |
 | `net.wifi` | `prov_net.c`, `wifi_select.c`, `wifi_store.c`, `wifi_wait.c` | no | The three pure files are also compiled by board layers and the rescue image; the provider shares `prov_net.c`. |

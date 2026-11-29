@@ -84,6 +84,12 @@ typedef struct {
     uint16_t max_seconds;               /* the longest recording of audio.mic (16 kHz, 16 bit, mono: 32,000 bytes a second); 0 = EW_MIC_DEFAULT_SECONDS. Only used when the board declares audio.mic. */
 } ew_mic_cfg;
 
+#define EW_SPEAKER_DEFAULT_VOLUME 70u            /* the volume a boot starts with when the shell gives none (the factory firmware's output_volume default) */
+
+typedef struct {
+    uint8_t volume;                     /* the volume a boot starts with, 1 to 100; 0 = EW_SPEAKER_DEFAULT_VOLUME. Only used when the board declares audio.speaker. */
+} ew_speaker_cfg;
+
 /* ---------------------------------------------------------------- 整份描述 */
 
 typedef struct {
@@ -93,6 +99,7 @@ typedef struct {
     ew_overlay_cfg overlay;             /* the overlay's limits; all zero = the defaults (only used when the board declares sys.overlay) */
     ew_blob_cfg blob;                   /* how many blobs and how many bytes of them at once; all zero = the defaults (only used when the board declares sys.capture or audio.mic) */
     ew_mic_cfg mic;                     /* the longest recording; zero = the default (only used when the board declares audio.mic) */
+    ew_speaker_cfg speaker;             /* the volume a boot starts with; zero = the default (only used when the board declares audio.speaker) */
     ew_wifi_profile wifi;               /* 狀態列 Wi-Fi 圖示的訊號門檻（dBm）與遲滯（wifi_level.h）；全 0＝這台沒有給門檻，圖示一律是「好」 */
     const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
 } ew_shell;
