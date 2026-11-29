@@ -100,8 +100,24 @@ RUN_UP, RUN_STOPPED, RUN_ABSENT = 0, 1, 2                                      #
 PH_UP, PH_BACKOFF, PH_ABSENT = 4, 5, 6                                         # EW_CELL_UP, EW_CELL_BACKOFF, EW_CELL_ABSENT
 CAUSE_NO_SIM, CAUSE_DENIED, CAUSE_TIMEOUT, CAUSE_ROAMING = 1, 2, 3, 6
 
-# the one rule about a card's identity: no command that asks for it exists
-FORBIDDEN = ("CIMI", "CCID", "ICCID", "CNUM", "SimSimulator", "EUICC", "BF41", "BF31", "E2")
+# The one rule about a card: nothing that asks for its identity and nothing that writes to it is ever sent. It is kept as a list of EVERY command the code can send (an allowlist: a new command is a failing test
+# until somebody has read it and put it here), and as the families of commands that must never be among them (a denylist: the reason it stays closed even if somebody edits the allowlist in a hurry).
+ALLOWED_AT = (
+    r"AT", r"ATE0",                                                    # is anybody there, no echo
+    r"AT\+CFUN=[01]",                                                  # the module's radio (not the card)
+    r"AT\+ECSIMCFG\?", r"AT\+ECSIMCFG=SimSlot,\d",                     # which card holder the module uses (not the card itself)
+    r"AT\+CPIN\?",                                                     # is the card ready (its state, not who it is)
+    r"AT\+CEREG=2", r"AT\+CEREG\?", r"AT\+COPS\?",                     # the network: registration, the operator
+    r'AT\+CGDCONT=1,"IP","[^"]*"',                                     # the APN
+    r"AT\+ECNETCFG\?", r"AT\+ECPCFG=\"usbCtrl\",1", r'AT\+ECNETCFG="nat",1,"[0-9.]+"', r"AT\+ECRST",    # the module's Ethernet port
+    r"AT\+ECNETDEVCTL\?", r"AT\+ECNETDEVCTL=2,1,1",
+    r"AT\+CSIM=\d+,\"[0-9A-F]+\"",                                     # an APDU to the card: its content is checked on its own (ALLOWED_APDU)
+)
+FORBIDDEN_AT = ("CIMI", "CCID", "ICCID", "MICCID", "CNUM", "CGSN", "CRSM", "CPBR", "CPBW", "CLCK", "CPWD", "CPIN=", "SIMSIMULATOR", "EUICC", "ESIM")      # identity (IMSI, ICCID, number, IMEI), raw file access, phonebook, PIN/lock changes, an eSIM profile
+# What an APDU may say, by its instruction byte (the class byte only names the logical channel): channel management, SELECT of the ISD-R by its AID, GetEuiccData for the tag list 5A, GET RESPONSE.
+# Everything that writes (UPDATE BINARY/RECORD D6 DC, PUT DATA DA, STORE DATA E2 with anything but this one read, AUTHENTICATE 88, ES10 enable/disable/delete BF31 BF32 BF33) is not on it.
+ISDR_AID = "A0000005591010FFFFFFFF8900000100"
+GET_EUICC_DATA = "BF3E035C015A"
 
 
 class Modem:
@@ -566,12 +582,69 @@ class Session(unittest.TestCase):
         self.assertEqual(commands(m2, "AT+CGDCONT"), ['AT+CGDCONT=1,"IP","internet"'])
 
     def test_nothing_that_asks_for_a_card_identity_or_writes_to_one_is_ever_sent(self):
-        for cards in ({0: "home"}, {0: None, 1: "home"}, {0: None, 1: "denied"}, {0: "denied"}):
-            m = Modem(cards, slot=0, stop_after_waits=3, euicc={"eid": "89049032" + "0" * 24})
-            run_session(m)
-            for c in m.log:
-                for word in FORBIDDEN[:5]:
-                    self.assertNotIn(word, c, c)
+        """Every command the code sends, over every kind of card and every way a session can end, is on the allowlist; none of them is in a family that asks or writes."""
+        sent = set()
+        for cards in ({0: "home"}, {0: None, 1: "home"}, {0: None, 1: "denied"}, {0: "denied"}, {0: "roaming"}, {0: None, 1: None}):
+            for euicc in (None, {"eid": "89049032" + "0" * 24}):
+                for stop in (1, 3):
+                    m = Modem(cards, slot=0, stop_after_waits=stop, euicc=euicc)
+                    run_session(m, apn=b"internet")
+                    run_session(Modem(cards, slot=0, stop_after_waits=stop, euicc=euicc), roaming=0)
+                    sent.update(m.log)
+        for answers in ({}, {"AT+ECNETCFG?": '\r\n+ECNETCFG: "nat",1,"192.168.10.2"\r\n\r\nOK\r\n', "AT+ECNETDEVCTL?": "\r\n+ECNETDEVCTL: 2,1,1,0\r\n\r\nOK\r\n"}):   # the module's Ethernet port, set up and not
+            m = Modem({0: "home"})
+            base = m.answer
+            m.answer = lambda cmd, base=base, answers=answers: next((v for k, v in answers.items() if cmd.startswith(k)), None) or base(cmd)
+            modem_lib().ew_cell_data_enable(ctypes.byref(m.link), 1000)
+            sent.update(m.log)
+        self.assertGreater(len(sent), 15)                                       # the scenarios did reach the commands (a test that sends nothing proves nothing)
+        for c in sorted(sent):
+            self.assertTrue(any(re.fullmatch(a, c) for a in ALLOWED_AT), "not on the allowlist: %r" % c)
+            for word in FORBIDDEN_AT:
+                self.assertNotIn(word, c.upper(), c)
+
+    def test_every_at_command_in_the_source_is_on_the_allowlist(self):
+        """The commands the scenarios happen to reach are not all the code can send (a branch that no scenario takes): so the source is read too. Each string that starts a command, and each way a command is built (a format with %), is matched."""
+        text = (ROOT / "firmware" / "ew_system" / "cell_modem.c").read_text(encoding="utf-8")
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        found = set(re.findall(r'"(AT[^"\\]*(?:\\.[^"\\]*)*)"', text))
+        self.assertGreater(len(found), 15)
+        for lit in sorted(found):
+            c = lit.replace('\\"', '"')
+            c = re.sub(r"%[ud]", "1", c).replace("%s", "00")                    # a number, or the APN or the APDU text
+            self.assertTrue(any(re.fullmatch(a, c) for a in ALLOWED_AT), "not on the allowlist: %r" % lit)
+            for word in FORBIDDEN_AT:
+                self.assertNotIn(word, lit.upper(), lit)
+
+    def test_every_apdu_the_code_can_build_is_a_read_or_channel_management(self):
+        """The APDUs are built from formats in the eSIM check. Every one is: MANAGE CHANNEL (70), SELECT the ISD-R (A4 with its AID), GetEuiccData for the EID tag (E2 with exactly the read body), GET RESPONSE (C0)."""
+        text = (ROOT / "firmware" / "ew_system" / "cell_modem.c").read_text(encoding="utf-8")
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        body = text[text.index("int ew_cell_esim_check("):text.index("static int slot_now(")]
+        formats = re.findall(r'(?:snprintf\(apdu, sizeof\(apdu\), |csim\(lk, at_ms, )"([0-9A-F%][^"]*)"', body)
+        self.assertEqual(len(formats), 5)                                       # open, select, get data, get response, close: a sixth would have to be read before it is added
+        for f in formats:
+            f = f.replace("%s", ISDR_AID)
+            # the class byte is %02X or two digits; then INS
+            ins = re.match(r"(?:%02X|[0-9A-F]{2})([0-9A-F]{2})", f).group(1)
+            self.assertIn(ins, ("70", "A4", "E2", "C0"), f)
+            if ins == "E2":
+                self.assertTrue(f.endswith("91" + "0006" + GET_EUICC_DATA), f)       # P1 91 (last block, ES10), data = the read, nothing else
+            if ins == "A4":
+                self.assertIn(ISDR_AID, f)
+        for bad in ("BF31", "BF32", "BF33", "BF29", "BF2B", "BF37", "BF38", "BF3F", "BF41"):   # enable, disable, delete, notification, memory reset, ... of the ES10 interface
+            self.assertNotIn(bad, body.upper())
+
+    def test_every_apdu_that_reaches_the_card_in_a_run_is_on_the_list(self):
+        for euicc in ({"eid": "89049032" + "0" * 24}, None):
+            m = Modem({1: "home"}, slot=1, euicc=euicc)
+            modem_lib().ew_cell_esim_check(ctypes.byref(m.link), ctypes.byref(EsimS()), 1000)
+            apdus = [re.search(r'"([0-9A-F]+)"', c).group(1) for c in m.log]
+            self.assertTrue(apdus)
+            for a in apdus:
+                self.assertIn(a[2:4], ("70", "A4", "E2", "C0"), a)
+                if a[2:4] == "E2":
+                    self.assertTrue(a.endswith("0006" + GET_EUICC_DATA), a)
 
 
 # ---- the eSIM check ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
