@@ -43,6 +43,9 @@ static const char *const M_CAMERA[] = {"take", "get", "cancel"};
 #if EW_CAP_SYS_INSPECT
 static const char *const M_INSPECT[] = {"at"};
 #endif
+#if EW_CAP_SENSE_MOTION
+static const char *const M_MOTION[] = {"read"};
+#endif
 #if EW_CAP_SYS_CAPTURE
 static const char *const M_CAPTURE[] = {"screen"};
 #endif
@@ -207,6 +210,11 @@ void ew_apphost_build_caps(ew_system *s)
 #if EW_CAP_CAMERA_STILL
     if (s->p.camera != NULL) {                            /* declared by the board, present on this boot only when the driver is given (a camera was found): a boot without one leaves the capability out */
         add_cap(s, "camera", "camera.still", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAMERA, EW_ROLE_NONE, M_CAMERA, 3);
+    }
+#endif
+#if EW_CAP_SENSE_MOTION
+    if (s->p.motion != NULL) {                            /* the chip did not answer at boot (or the board has none): sense.motion does not appear */
+        add_cap(s, "motion", "sense.motion", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MOTION, EW_ROLE_NONE, M_MOTION, 1);
     }
 #endif
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
@@ -875,6 +883,11 @@ static int do_call(ew_system *s, ew_pending *c)
 #if EW_CAP_SYS_CAPTURE
     case EW_PROV_CAPTURE:
         rlen = ew_prov_capture(s, c->method, c->args, c->args_len);
+        break;
+#endif
+#if EW_CAP_SENSE_MOTION
+    case EW_PROV_MOTION:
+        rlen = ew_prov_motion(s, c->method, c->args, c->args_len);
         break;
 #endif
 #if EW_CAP_AUDIO_MIC

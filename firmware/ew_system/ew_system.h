@@ -243,6 +243,9 @@ typedef struct {
     const ew_speaker_ops *speaker;
     /* ---- the camera (camera.still): NULL = none on this boot: the capability does not appear in the local pool. Only used when the board declares the kind. */
     const ew_camera_ops *camera;
+    /* ---- the accelerometer (sense.motion): one reading of the three axes in milli-g (1000 = 1 g), 0 = ok, -1 = could not read. NULL = the board has no such chip (or it did not answer at boot): the
+     * capability does not appear. Only used when the board declares the kind. The platform owns the chip's power: this is called from the ui task, one call per app request, never in a loop. */
+    int (*motion)(void *ctx, int *x_mg, int *y_mg, int *z_mg);
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u

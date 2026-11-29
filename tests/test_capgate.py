@@ -19,6 +19,7 @@ EXTRA = {
     "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
     "audio.speaker": '\n[[capability]]\nid = "speaker"\nkind = "audio.speaker"\n',
     "camera.still": '\n[[capability]]\nid = "camera"\nkind = "camera.still"\n',
+    "sense.motion": '\n[[capability]]\nid = "motion"\nkind = "sense.motion"\n',
 }
 
 
@@ -56,7 +57,7 @@ class ContractShape(unittest.TestCase):
         self.assertIn("mic", self.c["permissions"])
         self.assertIn("speaker", self.c["permissions"])
         self.assertIn("camera", self.c["permissions"])
-        own = {"audio.mic": "mic", "audio.speaker": "speaker", "camera.still": "camera"}
+        own = {"audio.mic": "mic", "audio.speaker": "speaker", "camera.still": "camera", "sense.motion": "read"}      # reading a measurement asks for nothing; the rest are the overlay family
         for kind in GATED:
             self.assertEqual(self.c["capabilities"][kind]["permission"], own.get(kind, "overlay"), kind)
             self.assertTrue(self.c["capabilities"][kind]["local"], kind)
@@ -79,6 +80,8 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(list(caps["camera.still"]["data"]), ["done"])
         self.assertIn("blob", caps["camera.still"]["methods"]["get"]["result"])       # the picture is a blob, never in the result
         self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
+        self.assertEqual(list(caps["sense.motion"]["methods"]), ["read"])
+        self.assertEqual(set(caps["sense.motion"]["methods"]["read"]["result"]), {"ok", "error", "x", "y", "z"})     # acceleration in milli-g, one reading per call; nothing is streamed
         self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 
     def test_the_assistant_names_do_not_move_the_contract_version(self):

@@ -15,6 +15,9 @@ sources = ["inspect.c"]
 [capability."sys.capture"]
 sources = ["capture.c", "blob.c"]                # blob.c (the blob store and the upload to the Hub) is compiled when any capability that makes blobs is declared: this one or audio.mic
 
+[capability."sense.motion"]
+sources = ["prov_motion.c"]
+
 [capability."audio.mic"]
 sources = ["audio_mic.c", "blob.c"]
 

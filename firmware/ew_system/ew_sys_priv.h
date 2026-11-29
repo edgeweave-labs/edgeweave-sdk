@@ -41,6 +41,9 @@
 #endif
 /* The blob store (blob.c) exists for a board that has something that makes or takes blobs: a picture of the screen, a recording, a playback, a camera picture. */
 #define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC || EW_CAP_AUDIO_SPEAKER || EW_CAP_CAMERA_STILL)
+#ifndef EW_CAP_SENSE_MOTION
+#define EW_CAP_SENSE_MOTION 0
+#endif
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
@@ -59,7 +62,7 @@
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER, EW_PROV_CAMERA };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER, EW_PROV_CAMERA, EW_PROV_MOTION };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -905,6 +908,9 @@ void ew_bup_cancel(ew_system *s);                                               
 #define ew_bup_next(s, out) 0
 #define ew_bup_reply(s, step, ok, err) 0
 #define ew_bup_cancel(s) ((void)0)
+#endif
+#if EW_CAP_SENSE_MOTION
+size_t ew_prov_motion(ew_system *s, const char *method, const uint8_t *args, size_t n);
 #endif
 #if EW_CAP_AUDIO_MIC
 size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t n);

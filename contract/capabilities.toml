@@ -1624,6 +1624,14 @@ local = true            # 裝置上的系統層可以自己提供（沒有的板
   args   = { ms = "int?" }
   result = { ok = "bool", error = "text?" }
 
+[capability."sense.motion"]
+summary = "加速度計（板子有這顆晶片、開機時它回應了才宣告）。read 讀一次三軸加速度，單位毫 g（1000＝一個重力加速度），x、y、z 是晶片的軸（不是螢幕的方向：怎麼對到螢幕是板子的事）。每次呼叫量一次，不串流、不在背景取樣；晶片在兩次讀取之間是斷電的。讀不到回 ok＝false 與 error。讀數據不需要權限。"
+permission = "read"
+local = true            # 裝置上的系統層提供，不宣告給 Hub：CAPGATE.toml 列了它，板子宣告了才編進它的提供者（拿起喚醒、轉向等用途以後再定）
+  [capability."sense.motion".methods.read]
+  args   = {}
+  result = { ok = "bool", error = "text?", x = "int?", y = "int?", z = "int?" }
+
 # ---------------------------------------------------------------- 只有假節點才有
 
 [capability."sim.control"]
