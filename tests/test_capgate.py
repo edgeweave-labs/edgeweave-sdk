@@ -17,6 +17,7 @@ EXTRA = {
     "sys.inspect": '\n[[capability]]\nid = "inspect"\nkind = "sys.inspect"\n',
     "sys.capture": '\n[[capability]]\nid = "capture"\nkind = "sys.capture"\n',
     "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
+    "sense.motion": '\n[[capability]]\nid = "motion"\nkind = "sense.motion"\n',
 }
 
 
@@ -52,8 +53,9 @@ class ContractShape(unittest.TestCase):
     def test_the_new_permission_classes_exist_and_the_overlay_kinds_use_them(self):
         self.assertIn("overlay", self.c["permissions"])
         self.assertIn("mic", self.c["permissions"])
+        classes = {"audio.mic": "mic", "sense.motion": "read"}                # reading a measurement asks for nothing; the rest are the overlay family
         for kind in GATED:
-            self.assertEqual(self.c["capabilities"][kind]["permission"], "mic" if kind == "audio.mic" else "overlay", kind)
+            self.assertEqual(self.c["capabilities"][kind]["permission"], classes.get(kind, "overlay"), kind)
             self.assertTrue(self.c["capabilities"][kind]["local"], kind)
 
     def test_the_methods_and_data_points_are_the_ones_the_spec_names(self):
@@ -68,6 +70,8 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["start", "stop"])
         self.assertEqual(sorted(caps["audio.mic"]["data"]), ["ended", "level"])
         self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
+        self.assertEqual(list(caps["sense.motion"]["methods"]), ["read"])
+        self.assertEqual(set(caps["sense.motion"]["methods"]["read"]["result"]), {"ok", "error", "x", "y", "z"})     # acceleration in milli-g, one reading per call; nothing is streamed
         self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 
     def test_the_assistant_names_do_not_move_the_contract_version(self):
