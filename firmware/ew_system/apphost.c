@@ -29,9 +29,9 @@ static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
 #if EW_CAP_SYS_OVERLAY
 static const char *const M_OVERLAY[] = {"open", "show", "close"};
+#endif
 #if EW_CAP_AUDIO_MIC
 static const char *const M_MIC[] = {"start", "stop"};
-#endif
 #endif
 #if EW_CAP_SYS_INSPECT
 static const char *const M_INSPECT[] = {"at"};
@@ -185,7 +185,9 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "capture", "sys.capture", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAPTURE, EW_ROLE_NONE, M_CAPTURE, 1);
 #endif
 #if EW_CAP_AUDIO_MIC
-    add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 2);
+    if (s->p.mic != NULL) {                               /* the board declares the kind, but its driver may not be there on this boot (the module did not answer): then the capability does not appear, like net.wifi without a radio */
+        add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 2);
+    }
 #endif
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
         add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);

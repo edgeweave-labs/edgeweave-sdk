@@ -37,7 +37,7 @@ checks the length and the hash at `commit` (`bad_blob`); refuses a chunk out of 
 
 `audio.mic` records into a blob that the system layer reserved at `start` for the longest time the shell allows (`ew_shell.mic.max_seconds`, Metalio 30 s). The driver is the board layer's (`ew_sysplat.mic`: `open`, `read`, `close`; 16 kHz, 16 bit, mono;
 `read` does not wait). The ui task takes the samples on its own turns, tells the app `level` (at most once a second) and `ended` (the longest time was reached; the blob waits for `stop`), and `stop` returns the handle and gives back the rest of the reservation.
-One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver; a simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
+One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver, and a board whose hardware may not be there on a given boot (a module that does not answer) leaves `ew_sysplat.mic` NULL: the capability is not in the local pool then, and an app that needs it optionally gets `nil`. A simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
 
 ## Not covered
 

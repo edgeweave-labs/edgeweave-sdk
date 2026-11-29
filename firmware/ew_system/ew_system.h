@@ -197,7 +197,7 @@ typedef struct {
     int (*discharge_ma)(void *ctx, int *ma);
     /* ---- 在裝置上選 Wi-Fi（net.wifi）：NULL＝這台沒有，能力不出現（只有系統 app 能用，一般 app 看不到也叫不到）。 */
     const ew_wifi_ops *wifi;
-    /* ---- the microphone (audio.mic): NULL = none; start then fails with `unavailable`. Only used when the board declares the kind. */
+    /* ---- the microphone (audio.mic): NULL = none on this boot (a board whose hardware may be missing, like a module that does not answer, leaves it NULL): the capability does not appear in the local pool. Only used when the board declares the kind. */
     const ew_mic_ops *mic;
 } ew_sysplat;
 
