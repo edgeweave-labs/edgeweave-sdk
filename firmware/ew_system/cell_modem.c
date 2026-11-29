@@ -647,5 +647,29 @@ int ew_cell_data_enable(const ew_cell_link *lk, uint32_t at_ms)
 
 int ew_cell_wanted(const ew_cell_want_in *in)
 {
-    return in->present != 0 && in->radio_on != 0 && in->wifi_ip == 0 && in->wifi_none_coming != 0 && in->unlocked != 0;
+    return in->halted == 0 && in->present != 0 && in->radio_on != 0 && in->wifi_ip == 0 && in->wifi_none_coming != 0 && in->unlocked != 0;
+}
+
+static uint32_t max_of(uint32_t a, uint32_t b)
+{
+    return a > b ? a : b;
+}
+
+/* The stretches between two looks at the stop request, each as the commands that run in it (at = one command, cf = AT+CFUN, ...); the worst of them, and the board's radio-off after it.
+ *   detect's AT answered (500 ms), then ATE0, ECSIMCFG?, CFUN=1, CPIN? (no card), ECSIMCFG? and CFUN=0 for the built-in card .. until use_slot's wait looks:   500 + 4 at + 2 cf
+ *   (the same start with a card that is ready: CPIN?, CEREG=2 .. until register_net looks:   500 + 4 at + cf, the shorter one)
+ *   after use_slot's wait(500): the slot set, then CFUN=1 refused: that is a failure, and the session turns the radio off itself:   at + 2 cf
+ *   after the wait of a retry ((CPIN? .. the built-in card) ECSIMCFG? + CFUN=0 refused, the same:   at + 2 cf
+ *   after wait_sim's wait: CPIN?, the eSIM check (open, select, read, get response, close), CEREG=2:   8 at (a retry with ECSIMCFG? first)
+ * and the module's Ethernet port: ECNETCFG? ECNETDEVCTL? and the start (5 s), or a port that is set up first (3 commands and ECRST 0.5 s). */
+uint32_t ew_cell_stop_bound_ms(const ew_cell_cfg *cfg)
+{
+    const uint32_t at = cfg->at_ms, cf = cfg->cfun_ms;
+    uint32_t worst = 500u + 4u * at + 2u * cf;
+
+    worst = max_of(worst, at + 2u * cf);
+    worst = max_of(worst, 8u * at);
+    worst = max_of(worst, 2u * at + 5000u);
+    worst = max_of(worst, 3u * at + 500u);
+    return worst + cf;
 }

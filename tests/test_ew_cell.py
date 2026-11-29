@@ -40,7 +40,7 @@ class Cell(ctypes.Structure):
 
 
 class WantIn(ctypes.Structure):
-    _fields_ = [("present", ctypes.c_int), ("radio_on", ctypes.c_int), ("wifi_ip", ctypes.c_int), ("wifi_none_coming", ctypes.c_int), ("unlocked", ctypes.c_int)]
+    _fields_ = [("present", ctypes.c_int), ("radio_on", ctypes.c_int), ("wifi_ip", ctypes.c_int), ("wifi_none_coming", ctypes.c_int), ("unlocked", ctypes.c_int), ("halted", ctypes.c_int)]
 
 
 class FHdr(ctypes.Structure):
@@ -76,6 +76,8 @@ def modem_lib():
     L.ew_cell_radio_off.argtypes = [ctypes.POINTER(Link), ctypes.c_uint32]
     L.ew_cell_data_enable.argtypes = [ctypes.POINTER(Link), ctypes.c_uint32]
     L.ew_cell_data_enable.restype = ctypes.c_int
+    L.ew_cell_stop_bound_ms.argtypes = [ctypes.POINTER(Cfg)]
+    L.ew_cell_stop_bound_ms.restype = ctypes.c_uint32
     L.ew_cell_wanted.argtypes = [ctypes.POINTER(WantIn)]
     L.ew_cell_wanted.restype = ctypes.c_int
     return L
@@ -123,7 +125,7 @@ GET_EUICC_DATA = "BF3E035C015A"
 class Modem:
     """A module on a UART. `cards`: slot -> what the network says to that card: "home" (registers after `search` polls), "denied", "searching" (never answers) or None (no card)."""
 
-    def __init__(self, cards, slot=0, search=2, euicc=None, up=True, stop_after_waits=None):
+    def __init__(self, cards, slot=0, search=2, euicc=None, up=True, stop_after_waits=None, stop_at=None, slow=False):
         self.cards = dict(cards)
         self.slot = slot
         self.search = search
@@ -136,6 +138,9 @@ class Modem:
         self.waits = []                        # every wait the code asked for (ms)
         self.out = b""
         self.stop_after_waits = stop_after_waits          # the stop comes during the n-th back-off wait (a wait of a minute or more)
+        self.stop_at = stop_at                 # the stop comes when the clock reaches this time (a wait is cut short by it, a command in flight is not)
+        self.slow = slow                       # the module answers every command at the last moment (one millisecond before its time is up): the longest every step can take
+        self.fresh = False
         self.stopped = False
         self.operator = "Chunghwa Telecom"
         self.chunk = 7                         # the reply is cut in pieces the reader has to put together
@@ -148,10 +153,19 @@ class Modem:
         return self.t
 
     def _stop(self, _):
+        if self.stop_at is not None and self.t >= self.stop_at:
+            self.stopped = True
         return 1 if self.stopped else 0
 
     def _wait(self, _, ms):
         self.waits.append(ms)
+        if self.stop_at is not None and self.t < self.stop_at <= self.t + ms:        # the sleep ends when the stop comes
+            self.t = self.stop_at
+            self.stopped = True
+            return 1
+        if self.stopped or (self.stop_at is not None and self.t >= self.stop_at):
+            self.stopped = True
+            return 1
         self.t += ms
         if ms >= 60000 and self.stop_after_waits is not None and len([w for w in self.waits if w >= 60000]) >= self.stop_after_waits:     # the n-th back-off wait is cut short by the stop
             self.stopped = True
@@ -161,6 +175,10 @@ class Modem:
         if not self.out:
             self.t += timeout
             return 0
+        if self.fresh:
+            self.fresh = False
+            if self.slow:
+                self.t += max(0, timeout - 1)
         n = min(cap, self.chunk, len(self.out))
         ctypes.memmove(buf, self.out[:n], n)
         self.out = self.out[n:]
@@ -169,6 +187,7 @@ class Modem:
     def _write(self, _, text, n):
         cmd = text[:n].decode().strip("\r\n")
         self.log.append(cmd)
+        self.fresh = True
         if self.up:
             self.out += self.answer(cmd).encode()
         return 0
@@ -726,6 +745,72 @@ class DataPort(unittest.TestCase):
 
 # ---- when the module runs ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+# ---- how long ending takes ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+class StopTime(unittest.TestCase):
+    """A board that is told to stop 4G (the radio goes off, the device powers off) waits for the module's radio to be off, and the wait has to be long enough for the longest thing the session can be in the middle of.
+    ew_cell_stop_bound_ms says how long that is; here a module that answers every command at the last moment is stopped at every moment of a session, and nothing takes longer than it says."""
+
+    SCENES = (
+        ("a card that registers", {0: "home"}, 0, {}),
+        ("a card that registers late", {0: "home"}, 0, {"search": 20}),
+        ("the module on the other slot, with an APN", {0: "home"}, 1, {"apn": b"internet"}),
+        ("no card in the physical slot", {0: None, 1: "home"}, 0, {}),
+        ("a refused card, over and over", {0: "denied"}, 0, {}),
+        ("no card anywhere", {0: None, 1: None}, 0, {}),
+        ("a network that never answers", {0: "searching"}, 0, {}),
+        ("a built-in eSIM", {0: None, 1: "home"}, 0, {"euicc": {"eid": "89049032" + "0" * 24}}),
+    )
+
+    def worst(self, **cfg_over):
+        L, cfg = lib_and_cfg(**cfg_over)
+        bound = L.ew_cell_stop_bound_ms(ctypes.byref(cfg))
+        seen = 0
+        for name, cards, slot, kw in self.SCENES:
+            apn = kw.get("apn")
+            for at in range(0, 90000, 233):
+                m = Modem(cards, slot=slot, search=kw.get("search", 2), euicc=kw.get("euicc"), stop_at=at, slow=True)
+                cell = Cell()
+                L.ew_cell_init(ctypes.byref(cell))
+                c = Cfg()
+                ctypes.memmove(ctypes.byref(c), ctypes.byref(cfg), ctypes.sizeof(Cfg))
+                c.apn = apn
+                rc = L.ew_cell_run(ctypes.byref(cell), ctypes.byref(c), ctypes.byref(m.link))
+                if rc != RUN_STOPPED:
+                    continue                                               # it ended by itself before the stop came
+                L.ew_cell_radio_off(ctypes.byref(m.link), cfg.cfun_ms)     # what the board does next
+                took = m.t - at
+                self.assertLessEqual(took, bound, "%s, stopped at %d ms: %d ms (the bound says %d)" % (name, at, took, bound))
+                seen = max(seen, took)
+        return seen, bound
+
+    def test_ending_a_session_never_takes_longer_than_the_bound_whenever_the_stop_comes(self):
+        seen, bound = self.worst()
+        self.assertGreater(seen, bound // 2)                              # the bound is the real worst case, not a number so large that it could not fail
+
+    def test_the_bound_follows_the_times_of_the_configuration(self):
+        seen, bound = self.worst(at_ms=2000, cfun_ms=8000)
+        self.assertGreater(seen, bound // 2)
+        _, default = lib_and_cfg()
+        self.assertGreater(bound, modem_lib().ew_cell_stop_bound_ms(ctypes.byref(default)))
+
+    def test_the_ethernet_port_setup_fits_in_the_bound_too(self):
+        L, cfg = lib_and_cfg()
+        bound = L.ew_cell_stop_bound_ms(ctypes.byref(cfg))
+        for answers in ({}, {"AT+ECNETCFG?": '\r\n+ECNETCFG: "nat",1,"192.168.10.2"\r\n\r\nOK\r\n', "AT+ECNETDEVCTL?": "\r\n+ECNETDEVCTL: 2,1,1,0\r\n\r\nOK\r\n"}):
+            m = Modem({0: "home"}, slow=True)
+            base = m.answer
+            m.answer = lambda cmd, base=base, answers=answers: next((v for k, v in answers.items() if cmd.startswith(k)), None) or base(cmd)
+            L.ew_cell_data_enable(ctypes.byref(m.link), cfg.at_ms)
+            L.ew_cell_radio_off(ctypes.byref(m.link), cfg.cfun_ms)
+            self.assertLessEqual(m.t, bound)
+
+    def test_a_session_that_is_over_before_the_stop_is_not_a_problem(self):
+        m = Modem({0: "home"}, stop_at=10 ** 9, slow=True)
+        rc, cell = run_session(m)
+        self.assertEqual((rc, cell.phase), (RUN_UP, PH_UP))
+
+
 class Wanted(unittest.TestCase):
     def want(self, **kw):
         base = dict(present=1, radio_on=1, wifi_ip=0, wifi_none_coming=1, unlocked=1)
@@ -734,6 +819,13 @@ class Wanted(unittest.TestCase):
 
     def test_it_runs_only_when_every_condition_holds(self):
         self.assertEqual(self.want(), 1)
+
+    def test_a_board_that_ended_4g_for_good_never_wants_it_again(self):
+        import itertools
+        for bits in itertools.product((0, 1), repeat=5):
+            kw = dict(zip(("present", "radio_on", "wifi_ip", "wifi_none_coming", "unlocked"), bits))
+            self.assertEqual(self.want(halted=1, **kw), 0, kw)
+        self.assertEqual(self.want(halted=0), 1)
 
     def test_wifi_that_has_an_ip_means_no_4g(self):
         self.assertEqual(self.want(wifi_ip=1), 0)

@@ -107,6 +107,12 @@ enum { EW_CELL_DATA_READY = 0, EW_CELL_DATA_RESET = 1, EW_CELL_DATA_ALREADY = 2,
  * and the module is resetting itself (the board starts again from the session). */
 int ew_cell_data_enable(const ew_cell_link *lk, uint32_t at_ms);
 
+/* ---- how long ending it takes
+ * The longest time from the moment a stop is asked (link->stop turns non-zero) until the module's radio is off: the longest stretch of commands in a session that has no look at the stop request in it (an AT
+ * command in flight is answered or times out first; the session's own radio-off after a failed step counts), the module's Ethernet port setup (ew_cell_data_enable, which is not interruptible either), and then the
+ * radio-off the board does once the session has returned. A board that waits for 4G to stop waits at least this long, and has an answer when it is over: the wait is not a guess. */
+uint32_t ew_cell_stop_bound_ms(const ew_cell_cfg *cfg);
+
 /* ---- when the module runs */
 typedef struct {
     int present;                       /* a module answered (the board's one fact from the session) */
@@ -114,6 +120,7 @@ typedef struct {
     int wifi_ip;                       /* Wi-Fi has an IP */
     int wifi_none_coming;              /* Wi-Fi has concluded that no IP is coming (nothing known in range, or every known network tried and failed) */
     int unlocked;                      /* somebody is using the device: a net.http request can come (a locked device's windows only talk to the Hub, which 4G does not reach) */
+    int halted;                        /* the board ended 4G for good (the device is powering off): once true it is never true-to-false, and nothing else in this struct can make 4G run again */
 } ew_cell_want_in;
 int ew_cell_wanted(const ew_cell_want_in *in);
 
