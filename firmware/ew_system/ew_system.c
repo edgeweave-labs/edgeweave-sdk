@@ -742,7 +742,7 @@ static void handle_event(ew_system *s, const ew_ev *e)
         ew_chrome_resample(s);                  /* 4G、借網路的狀態（和電量同一份快取） */
         if (s->fg_kind == EW_FG_APP && !s->standby) {
             const ew_cap *cap = ew_apphost_find_cap(s, "netstatus");
-            uint8_t buf[64];
+            uint8_t buf[96];
             ncbor_w w;
             ncbor_w_init(&w, buf, sizeof(buf));
             (void)ew_net_state_put(s, &w);

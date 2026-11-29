@@ -20,7 +20,20 @@ Configuration (TOML), owned by the product:
     keep_kb = 0                            # extra room to keep free after the start (0 = the component's EW_BLE_KEEP_INTERNAL)
     floor_kb = 60                          # the lowest the internal heap may fall to with everything running (the plan: 60 KB), only reported
 
-The exit code is 0 when the need fits, 1 when it does not, 2 when the input is not usable."""
+Other things of the product that hold internal RAM (a modem's tasks and receive ring, an audio path, a camera) are declared one by one, so that their sum is not a surprise at the first merge:
+
+    [[consumer]]
+    name = "cell"                          # who
+    kb = 8                                 # whole kilobytes, rounded up: the internal RAM it holds while it holds it
+    when = "standing"                      # "standing" (from the boot on) or "in-use" (only while something uses it)
+    with_ble = "always"                    # "always": it can hold its RAM when BLE starts, so the tool takes it off what BLE finds. "never": code makes the two exclusive (below)
+    excluded_by = "idf/main/x.cpp:fn"      # only with "never": the file and the function that really keep the two from happening together (not a convention); the file has to exist and name the function,
+                                           # and a test of the product has to run it. A consumer that stands from the boot on cannot be "never"
+    source = "estimate: ..."               # how the number was got; "measured..." once a board has been read
+
+The verdict: the "always" consumers' kb come off internal_free_kb before the BLE need is compared with it, and each consumer is listed. Reported next to it: the lowest water mark with EVERY consumer there at
+once (internal_free_kb minus all of them, "never" ones included, the BLE stack itself aside: that is the verdict's part) against floor_kb. A product without [[consumer]] behaves as before.
+The exit code is 0 when the need fits, 1 when it does not, 2 when the input is not usable (a consumer that is not written as above included)."""
 import argparse
 import os
 import re
@@ -59,6 +72,54 @@ def read_sdkconfig(path):
         if m:
             cfg[m.group(1)] = m.group(2).strip('"')
     return cfg
+
+
+CONSUMER_KEYS = {"name", "kb", "when", "with_ble", "excluded_by", "source"}
+
+
+def read_consumers(conf, root):
+    """[[consumer]] tables, checked: nothing is guessed, a table that is not complete is a refusal (Unusable)."""
+    raw = conf.get("consumer", [])
+    if not isinstance(raw, list) or any(not isinstance(c, dict) for c in raw):
+        raise Unusable("[[consumer]] has to be an array of tables")
+    out, names = [], set()
+    for i, c in enumerate(raw):
+        where = "[[consumer]] #%d" % (i + 1)
+        extra = sorted(set(c) - CONSUMER_KEYS)
+        if extra:
+            raise Unusable("%s: unknown key %s (known: %s)" % (where, ", ".join(extra), ", ".join(sorted(CONSUMER_KEYS))))
+        name = c.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise Unusable("%s needs a name" % where)
+        where = "[[consumer]] %s" % name
+        if name in names:
+            raise Unusable("%s: the name is used twice" % where)
+        names.add(name)
+        kb = c.get("kb")
+        if isinstance(kb, bool) or not isinstance(kb, int) or kb <= 0:
+            raise Unusable("%s: kb has to be a whole number of kilobytes above zero (rounded up)" % where)
+        if c.get("when") not in ("standing", "in-use"):
+            raise Unusable('%s: when has to be "standing" or "in-use"' % where)
+        if c.get("with_ble") not in ("always", "never"):
+            raise Unusable('%s: with_ble has to be "always" or "never"' % where)
+        if not isinstance(c.get("source"), str) or not c["source"].strip():
+            raise Unusable("%s: needs a source (how the number was got: estimate: ... or measured ...)" % where)
+        by = c.get("excluded_by")
+        if c["with_ble"] == "never":
+            if c["when"] == "standing":
+                raise Unusable('%s: a standing consumer is there when BLE starts: with_ble cannot be "never"' % where)
+            if not isinstance(by, str) or by.count(":") != 1 or not all(x.strip() for x in by.split(":")):
+                raise Unusable('%s: with_ble = "never" needs excluded_by = "<file>:<function>", the code that really keeps the two apart' % where)
+            path, func = (x.strip() for x in by.split(":"))
+            f = Path(root) / path
+            if not f.is_file():
+                raise Unusable("%s: excluded_by names %s, which is not a file under %s" % (where, path, root))
+            if not re.search(r"\b%s\b" % re.escape(func), f.read_text(encoding="utf-8", errors="replace")):
+                raise Unusable("%s: excluded_by names %s, and %s does not have it" % (where, func, path))
+        elif by is not None:
+            raise Unusable('%s: excluded_by is only for with_ble = "never"' % where)
+        out.append({"name": name, "kb": kb, "when": c["when"], "with_ble": c["with_ble"], "excluded_by": by, "source": c["source"].strip()})
+    return out
 
 
 def need_from_header(cfg, keep_kb):
@@ -102,6 +163,7 @@ def main(argv=None):
     ap.add_argument("--sdkconfig", required=True)
     ap.add_argument("--elf")
     ap.add_argument("--objdump", default="objdump")
+    ap.add_argument("--root", help="where the files named by excluded_by are (default: the folder above the one with the config)")
     a = ap.parse_args(argv)
     try:
         if tomllib is None:
@@ -114,24 +176,41 @@ def main(argv=None):
         if cfg.get("CONFIG_BT_NIMBLE_ENABLED") != "y":
             print("ram_budget: NimBLE is not enabled in this image: nothing to check")
             return 0
+        consumers = read_consumers(conf, a.root or Path(a.config).resolve().parent.parent)
         need = need_from_header(cfg, int(ble.get("keep_kb", 0)))
         statics = static_sizes(a.elf, a.objdump) if a.elf else {}
     except Unusable as e:
         print("ram_budget: %s" % e, file=sys.stderr)
         return 2
-    have = int(ble["internal_free_kb"]) * 1024
+    stated = int(ble["internal_free_kb"]) * 1024
+    held = sum(c["kb"] for c in consumers if c["with_ble"] == "always") * 1024      # what the consumers that can be there when BLE starts already hold
+    have = stated - held
     kb = lambda n: "%.1f KB" % (n / 1024.0)
     est = not str(ble["source"]).strip().lower().startswith("measured")
     print("ram_budget: BLE start, internal RAM")
     print("  host memory (pools and tables) %s, placed in %s (CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_%s)" % (kb(need["host"]), "PSRAM" if need["host_external"] else "internal RAM", "EXTERNAL" if need["host_external"] else "INTERNAL/other"))
     print("  needs internal %s (controller + NimBLE objects + room to keep%s), PSRAM %s" % (kb(need["internal"]), " + the host's pools" if not need["host_external"] else "", kb(need["external"])))
-    print("  the product says %s are free when BLE starts (%s%s)" % (kb(have), "ESTIMATE, not measured: " if est else "", ble["source"]))
+    print("  the product says %s are free when BLE starts (%s%s)" % (kb(stated), "ESTIMATE, not measured: " if est else "", ble["source"]))
+    if consumers:
+        print("  other holders of internal RAM (%d):" % len(consumers))
+        for c in consumers:
+            e = not c["source"].lower().startswith("measured")
+            print("    %-10s %3d KB  %-8s with BLE: %-6s%s  (%s%s)" % (c["name"], c["kb"], c["when"], c["with_ble"], " by " + c["excluded_by"] if c["excluded_by"] else "", "ESTIMATE: " if e else "", c["source"]))
+        print("  taken off before the BLE start (with_ble = always): %s; BLE finds %s" % (kb(held), kb(have)))
+        low = stated - sum(c["kb"] for c in consumers) * 1024
+        if "floor_kb" in ble:
+            fl = int(ble["floor_kb"]) * 1024
+            print("  lowest water with every holder there at once (the BLE stack aside): %s; the plan's floor is %s: %s" % (kb(low), kb(fl), "above it by " + kb(low - fl) if low >= fl else "BELOW it by " + kb(fl - low) + " (reported, not a failure)"))
+        else:
+            print("  lowest water with every holder there at once (the BLE stack aside): %s" % kb(low))
     if statics:
         print("  static in the image: " + ", ".join("%s %s" % (s, kb(statics[s])) for s in SECTIONS if s in statics))
     keep = int(ble.get("keep_kb", 0)) * 1024 or 16384
     print("  free after the start: %s (the room to keep is %s)%s" % (kb(have - (need["internal"] - keep)), kb(keep), "" if "floor_kb" not in ble else "; the plan's floor with everything running is %d KB" % int(ble["floor_kb"])))
     if need["internal"] > have:
-        print("ram_budget: FAILED: the stack needs %s of internal RAM and the product has %s when BLE starts (%s short)." % (kb(need["internal"]), kb(have), kb(need["internal"] - have)), file=sys.stderr)
+        print("ram_budget: FAILED: the stack needs %s of internal RAM and the product has %s when BLE starts (%s short)%s." % (kb(need["internal"]), kb(have), kb(need["internal"] - have), " after %s that the other holders keep" % kb(held) if held else ""), file=sys.stderr)
+        if held:
+            print("  The fix is in the use, not in the numbers: move what can go to PSRAM (stacks, buffers) or shrink to what was measured; internal_free_kb, keep_kb and floor_kb are not for passing the check.", file=sys.stderr)
         if not need["host_external"]:
             print("  The host's pools (%s) are in the internal RAM: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL puts them in PSRAM (the board has it: CONFIG_SPIRAM)." % kb(need["host"]), file=sys.stderr)
         return 1

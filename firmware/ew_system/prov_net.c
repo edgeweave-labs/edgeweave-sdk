@@ -54,17 +54,28 @@ static const char *link_name(int l)
     return l == EW_LINK_WIFI ? "wifi" : (l == EW_LINK_CELLULAR ? "cellular" : (l == EW_LINK_BORROW ? "borrow" : "none"));
 }
 
+static const char *const k_cell_names[] = {"absent", "idle", "no_sim", "searching", "denied", "roaming_off", "up"};     /* CellState (the contract), the order of EW_CELLST_* */
+
+static const char *cell_name(const ew_system *s)
+{
+    return k_cell_names[s->cell_state < sizeof(k_cell_names) / sizeof(k_cell_names[0]) ? s->cell_state : 0];
+}
+
 size_t ew_net_state_put(ew_system *s, ncbor_w *w)
 {
     const int link = ew_net_link(s);
 
-    ncbor_w_map(w, 3);
+    ncbor_w_map(w, s->p.cellular != NULL ? 4 : 3);
     ncbor_w_text(w, "link");
     ncbor_w_text(w, link_name(link));
     ncbor_w_text(w, "online");
     ncbor_w_bool(w, link != EW_LINK_NONE);
     ncbor_w_text(w, "hub");
     ncbor_w_bool(w, s->hub != 0);
+    if (s->p.cellular != NULL) {                     /* the 4G module's state is part of what the `changed` event carries: a refusal is a change the settings page shows */
+        ncbor_w_text(w, "cell");
+        ncbor_w_text(w, cell_name(s));
+    }
     return w->len;
 }
 
@@ -231,7 +242,7 @@ static size_t status_get(ew_system *s)
     const int link = ew_net_link(s);
 
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, s->p.borrow != NULL ? 5 : 4);
+    ncbor_w_map(&w, (s->p.borrow != NULL ? 5 : 4) + (s->p.cellular != NULL ? 2 : 0) + (link == EW_LINK_CELLULAR ? 2 : 0));
     ncbor_w_text(&w, "link");
     ncbor_w_text(&w, link_name(link));
     ncbor_w_text(&w, "online");
@@ -240,6 +251,18 @@ static size_t status_get(ew_system *s)
     ncbor_w_bool(&w, s->hub != 0);
     ncbor_w_text(&w, "last_sync");
     ncbor_w_int(&w, s->last_sync);
+    if (s->p.cellular != NULL) {                     /* only a device with a 4G module: the module's state and the owner's setting (the settings page keeps neither: it reads them here) */
+        ncbor_w_text(&w, "cell");
+        ncbor_w_text(&w, cell_name(s));
+        ncbor_w_text(&w, "roaming_on");
+        ncbor_w_bool(&w, s->p.cellular->roaming_get(s->p.cellular->ctx) != 0);
+    }
+    if (link == EW_LINK_CELLULAR) {                  /* only while 4G is the way out: whether it is a roaming network (it may cost money) and the operator's name (empty when the module did not say) */
+        ncbor_w_text(&w, "roaming");
+        ncbor_w_bool(&w, s->cell_roaming != 0);
+        ncbor_w_text(&w, "carrier");
+        ncbor_w_text(&w, s->cell_carrier);
+    }
     if (s->p.borrow != NULL) {                       /* 只有能借主機網路的裝置才有這個欄位；狀態從系統層已有的兩個事實來：借網路的線起來了、有沒有配過對（平台的 bond） */
         ncbor_w_text(&w, "borrow");
         ncbor_w_text(&w, link == EW_LINK_BORROW ? "using" : (s->borrow_fault ? "unavailable" : (s->borrow_paired ? "ready" : "unpaired")));
@@ -568,8 +591,64 @@ void ew_wifi_run(ew_system *s)
     ew_fg_after_turn(s);                                     /* the reply is in the app: its next step (a new call, a picture) is handled now */
 }
 
+/* net.cellular: the one setting of the 4G module, changed by a system app (the settings page). The module and the setting are the board's (ew_cell_ops); nothing is kept here. */
+static size_t cellular_call(ew_system *s, const char *method, const uint8_t *args, size_t n)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int on = -1;
+    ncbor_w w;
+
+    if (!ew_caller_is_system(s)) {
+        return ew_result_error(s, "denied: only the system apps may use net.cellular");
+    }
+    if (s->p.cellular == NULL) {
+        return ew_result_error(s, "not_supported: this device has no 4G");
+    }
+    if (strcmp(method, "set_roaming") != 0) {
+        return ew_result_not_supported(s, "net.cellular", method);
+    }
+    ncbor_r_init(&r, args, n);
+    if (n == 0 || ncbor_r_map(&r, &pairs) != 0) {
+        return ew_result_error(s, "bad_args: need a map");
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ew_r_str(&r, &k, &kl) != 0) {
+            return ew_result_error(s, "bad_args");
+        }
+        if (kl == 2 && memcmp(k, "on", 2) == 0) {
+            int b = 0;
+            if (ncbor_r_bool(&r, &b) != 0) {
+                return ew_result_error(s, "bad_args: on must be true or false");
+            }
+            on = b != 0;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return ew_result_error(s, "bad_args");
+        }
+    }
+    if (on < 0) {
+        return ew_result_error(s, "bad_args: on is needed");
+    }
+    if (s->p.cellular->roaming_set(s->p.cellular->ctx, on) != 0) {
+        return ew_result_error(s, "failed: the setting was not saved");
+    }
+    ew_net_post_changed(s);                      /* the module's owner looks at the rule again; the page reads net.status again */
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "roaming_on");
+    ncbor_w_bool(&w, on);
+    return w.len;
+}
+
 size_t ew_prov_net(ew_system *s, const ew_cap *cap, const char *method, int64_t call_id, const uint8_t *args, size_t n)
 {
+    if (strcmp(cap->kind, "net.cellular") == 0) {
+        return cellular_call(s, method, args, n);
+    }
 
     if (strcmp(cap->kind, "net.wifi") == 0) {
         return wifi_call(s, method, call_id, args, n);
