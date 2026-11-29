@@ -33,8 +33,11 @@
 #ifndef EW_CAP_AUDIO_MIC
 #define EW_CAP_AUDIO_MIC 0
 #endif
-/* The blob store (blob.c) exists for a board that has something that makes blobs: a picture of the screen or a recording. */
-#define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC)
+#ifndef EW_CAP_AUDIO_SPEAKER
+#define EW_CAP_AUDIO_SPEAKER 0
+#endif
+/* The blob store (blob.c) exists for a board that has something that makes or takes blobs: a picture of the screen, a recording, a playback. */
+#define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC || EW_CAP_AUDIO_SPEAKER)
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
@@ -53,7 +56,7 @@
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -69,8 +72,9 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
 #define EW_PERM_NOTIFY 1
 #define EW_PERM_CONTROL 2
 #define EW_PERM_OVERLAY 3            /* sys.overlay, sys.inspect, sys.capture (the contract's permission class `overlay`) */
-#define EW_PERM_MIC 4                /* reserved for a capability that records sound (the contract's `mic`); no provider asks for it yet */
-#define EW_PERM_COUNT 5
+#define EW_PERM_MIC 4                /* audio.mic (the contract's `mic`) */
+#define EW_PERM_SPEAKER 5            /* audio.speaker (the contract's `speaker`) */
+#define EW_PERM_COUNT 6
 enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 
 /* App 自訂軟鍵（softkeys.c）：兩顆鍵（EW_SK_KEYS，編號 2 與 3，是哪兩顆實體鍵由 shell 決定）；窄帶高 36（最下面），標籤最多 8 個字 */
@@ -443,6 +447,17 @@ typedef struct {
 } ew_mic;
 #endif
 
+#if EW_CAP_AUDIO_SPEAKER
+typedef struct {
+    uint8_t active;                      /* a playback is going on */
+    uint32_t gen;                        /* the session that started it */
+    uint8_t *data;                       /* the bytes it plays (the blob's, taken over; freed when the playback is over) */
+    uint32_t samples;
+    unsigned volume;                     /* 0 to 100: what the next playback starts with (set_volume, the shell's start value) */
+    uint8_t volume_set;                  /* volume has its value (the shell's start value is read once) */
+} ew_spk;
+#endif
+
 struct ew_system {
     ew_sysplat p;
     node *node;
@@ -459,6 +474,9 @@ struct ew_system {
 #endif
 #if EW_CAP_AUDIO_MIC
     ew_mic mic;
+#endif
+#if EW_CAP_AUDIO_SPEAKER
+    ew_spk spk;
 #endif
     char banner[48];                     /* sys.overlay.close{notice}: the one line the next draw of the foreground puts at its top (scene_compose.c); empty = none */
     uint8_t banner_slim;                 /* the banner is the system's own one-line hint (16 px, ew_update.c: why the old image came back), not an overlay's notice (28 px) */
@@ -847,6 +865,8 @@ ew_blob *ew_blob_new(ew_system *s, uint32_t cap, const char *type, const char **
 void ew_blob_seal(ew_system *s, ew_blob *b, uint32_t len);                              /* it holds `len` bytes now (the rest of the reservation is given back) and is READY */
 size_t ew_blob_put_handle(ncbor_w *w, const ew_blob *b);                               /* the handle map { "$blob" = id, size, type } */
 ew_blob *ew_blob_get(ew_system *s, uint32_t id);                                        /* NULL = no such blob */
+const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint32_t unit, const uint8_t **data, uint32_t *len);   /* NULL = the running app holds a READY blob of that type, no upload names it, and it has at least one whole `unit`-byte sample; else the error text. *data and *len are its bytes */
+void ew_blob_take(ew_system *s, uint32_t id);                                           /* the blob's bytes now belong to the caller (it got the pointer from ew_blob_check_take and frees it with ew_free): the entry goes, the bytes stay */
 void ew_blob_release(ew_system *s, uint32_t id);
 void ew_blob_session_end(ew_system *s);                                                 /* the running app stops: its blobs are dropped (and its recording) */
 void ew_blob_free_all(ew_system *s);
@@ -877,6 +897,16 @@ void ew_mic_drop(ew_system *s);                                                 
 #define ew_mic_step(s) ((void)0)
 #define ew_mic_wait_ms(s) (-1)
 #define ew_mic_drop(s) ((void)0)
+#endif
+#if EW_CAP_AUDIO_SPEAKER
+size_t ew_prov_speaker(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_speaker_step(ew_system *s);                                                     /* ui task, every turn of the loop: a playback that ended is told to the app and its bytes go */
+int ew_speaker_wait_ms(const ew_system *s);                                             /* how long the ui task may sleep while a playback goes on (-1 = nothing to wait for) */
+void ew_speaker_drop(ew_system *s);                                                     /* stop the playback of the running app and let its bytes go */
+#else
+#define ew_speaker_step(s) ((void)0)
+#define ew_speaker_wait_ms(s) (-1)
+#define ew_speaker_drop(s) ((void)0)
 #endif
 /* scene_compose.c */
 int ew_scene_element_count(const uint8_t *args, size_t n);                    /* the elements of the scene in a show's args map; -1 when it has none */

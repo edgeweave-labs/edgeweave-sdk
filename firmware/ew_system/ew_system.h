@@ -166,6 +166,18 @@ typedef struct {
     void (*close)(void *ctx);                                /* stop capturing and let the hardware go */
 } ew_mic_ops;
 
+/* The speaker of the board (audio.speaker; only a board that declares the kind and has the driver gives it): 16 kHz, 16 bit, mono, little endian. All of it runs on the ui task and none of it waits for the sound.
+ * `play` starts the playback of `samples` samples at `pcm` (the buffer stays valid until `stop` returns or `state` has said the playback is over) at `volume` (0 to 100); 0 = it plays, EW_SPK_BUSY = the board's line is in use
+ * (a recording), other < 0 = it cannot start. `stop` ends it and returns when nothing reads the buffer any more. `volume` changes the volume of what plays now. `state` says what the playback is doing: EW_SPK_PLAYING
+ * while it goes; once it has ended, the reason (EW_SPK_DONE, EW_SPK_PREEMPTED when the board's line was taken by a recording, EW_SPK_ERROR), told once, then EW_SPK_IDLE. */
+enum { EW_SPK_IDLE = 0, EW_SPK_PLAYING = 1, EW_SPK_DONE = 2, EW_SPK_PREEMPTED = 3, EW_SPK_ERROR = 4, EW_SPK_BUSY = -1 };
+typedef struct {
+    int (*play)(void *ctx, const uint8_t *pcm, uint32_t samples, unsigned volume);
+    void (*stop)(void *ctx);
+    void (*volume)(void *ctx, unsigned volume);
+    int (*state)(void *ctx);
+} ew_speaker_ops;
+
 typedef struct {
     void *ctx;
     uint32_t (*now_ms)(void *ctx);                           /* 單調時間（毫秒，會繞回） */
@@ -214,8 +226,10 @@ typedef struct {
     const ew_wifi_ops *wifi;
     /* ---- 4G 的設定（net.cellular）：NULL＝這台沒有 4G，能力不出現（只有系統 app 能用）。 */
     const ew_cell_ops *cellular;
-    /* ---- the microphone (audio.mic): NULL = none; start then fails with `unavailable`. Only used when the board declares the kind. */
+    /* ---- the microphone (audio.mic): NULL = none on this boot (a board whose hardware may be missing, like a module that does not answer, leaves it NULL): the capability does not appear in the local pool. Only used when the board declares the kind. */
     const ew_mic_ops *mic;
+    /* ---- the speaker (audio.speaker): NULL = none on this boot: the capability does not appear in the local pool. Only used when the board declares the kind. */
+    const ew_speaker_ops *speaker;
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u

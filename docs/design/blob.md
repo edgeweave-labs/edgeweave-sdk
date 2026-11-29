@@ -37,7 +37,18 @@ checks the length and the hash at `commit` (`bad_blob`); refuses a chunk out of 
 
 `audio.mic` records into a blob that the system layer reserved at `start` for the longest time the shell allows (`ew_shell.mic.max_seconds`, Metalio 30 s). The driver is the board layer's (`ew_sysplat.mic`: `open`, `read`, `close`; 16 kHz, 16 bit, mono;
 `read` does not wait). The ui task takes the samples on its own turns, tells the app `level` (at most once a second) and `ended` (the longest time was reached; the blob waits for `stop`), and `stop` returns the handle and gives back the rest of the reservation.
-One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver; a simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
+One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver, and a board whose hardware may not be there on a given boot (a module that does not answer) leaves `ew_sysplat.mic` NULL: the capability is not in the local pool then, and an app that needs it optionally gets `nil`. A simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
+
+## The speaker (`audio_speaker.c`)
+
+`audio.speaker` plays a blob of type `audio/pcm16` that the running app holds (a recording of `audio.mic`, for one): `play` takes the handle, `stop` ends it, `set_volume` sets the volume (0 to 100), and the data point `ended` says why a playback that the app did not stop is over (`done`, `preempted`, `error`).
+The driver is the board layer's (`ew_sysplat.speaker`: `play`, `stop`, `volume`, `state`; the sound is 16 kHz, 16 bit, mono, little endian, and nothing waits for it: the ui task asks `state` on its own turns, every 100 ms while something plays).
+
+- **`play` takes the blob over.** The handle is single use, as it is after an upload: the bytes move from the blob table to the playback (`ew_blob_check_take`, `ew_blob_take`), so nothing that happens to the table meanwhile (a release, an upload that names the id, the end of the session) can free what the driver is reading. A second `play` of the same handle is `no_such_blob`. A blob that an upload is sending is `busy` (the bytes are about to belong to the Hub's call).
+- **The bytes are freed when the playback is over**: it ended, `stop` was called, the session stopped (`ew_blob_session_end` calls `ew_speaker_drop`: an app that stops, a lock that replaces it) or the driver said it failed. `stop` returns after the driver has stopped reading.
+- **One playback at a time**, and it belongs to the session that started it. The shell gives the volume a boot starts with (`ew_shell.speaker.volume`, 0 = 70); what `set_volume` or a `play` with `volume` sets stays until the next change and is not stored.
+- **A line shared with the microphone** is the board layer's rule, not this file's: the driver answers `EW_SPK_BUSY` to `play` while a recording runs (`busy: a recording is going on`) and reports `EW_SPK_PREEMPTED` through `state` when a recording took the line (`ended` with `preempted`).
+- **A blob that comes from the Hub** (a spoken answer that the host made) cannot be played yet: blobs only go to the Hub, never from it. Playing what the host makes needs a blob that a download fills, which is a piece of its own (the call that fills it, its permission, where the bytes land).
 
 ## Not covered
 
