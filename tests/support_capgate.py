@@ -18,9 +18,10 @@ GATED = {
     "sys.inspect": {"symbols": ["ew_prov_inspect"], "strings": ["sys.inspect"]},
     "sys.capture": {"symbols": ["ew_prov_capture"], "strings": ["sys.capture"]},
     "audio.mic": {"symbols": ["ew_prov_mic", "ew_mic_step", "ew_mic_wait_ms", "ew_mic_drop"], "strings": ["audio.mic"]},
+    "camera.still": {"symbols": ["ew_prov_camera", "ew_camera_step", "ew_camera_wait_ms", "ew_camera_drop"], "strings": ["camera.still"]},
 }
 # the blob store belongs to every capability that makes blobs (CAPGATE.toml lists blob.c under both): it is in the build when either is declared and in none otherwise
-BLOB_KINDS = ("sys.capture", "audio.mic")
+BLOB_KINDS = ("sys.capture", "audio.mic", "camera.still")
 BLOB_SYMBOLS = ["ew_blob_new", "ew_blob_seal", "ew_blob_release", "ew_blob_session_end", "ew_bup_next", "ew_bup_reply", "ew_bup_scan", "ew_bup_begin"]
 
 

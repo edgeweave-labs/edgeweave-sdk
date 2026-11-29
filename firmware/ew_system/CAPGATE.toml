@@ -17,3 +17,6 @@ sources = ["capture.c", "blob.c"]                # blob.c (the blob store and th
 
 [capability."audio.mic"]
 sources = ["audio_mic.c", "blob.c"]
+
+[capability."camera.still"]
+sources = ["camera_still.c", "blob.c"]           # the picture is a blob

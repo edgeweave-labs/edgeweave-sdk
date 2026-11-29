@@ -33,6 +33,9 @@ static const char *const M_OVERLAY[] = {"open", "show", "close"};
 static const char *const M_MIC[] = {"start", "stop"};
 #endif
 #endif
+#if EW_CAP_CAMERA_STILL
+static const char *const M_CAMERA[] = {"take", "get", "cancel"};
+#endif
 #if EW_CAP_SYS_INSPECT
 static const char *const M_INSPECT[] = {"at"};
 #endif
@@ -186,6 +189,11 @@ void ew_apphost_build_caps(ew_system *s)
 #endif
 #if EW_CAP_AUDIO_MIC
     add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 2);
+#endif
+#if EW_CAP_CAMERA_STILL
+    if (s->p.camera != NULL) {                            /* declared by the board, present on this boot only when the driver is given (a camera was found): a boot without one leaves the capability out */
+        add_cap(s, "camera", "camera.still", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAMERA, EW_ROLE_NONE, M_CAMERA, 3);
+    }
 #endif
     if (s->p.haptic != NULL) {                            /* 沒有馬達的板子：haptic.pulse 不出現 */
         add_cap(s, "haptic", "haptic.pulse", k_empty_spec, sizeof(k_empty_spec), EW_PROV_HAPTIC, EW_ROLE_NONE, M_HAPTIC, 1);
@@ -858,6 +866,11 @@ static int do_call(ew_system *s, ew_pending *c)
 #if EW_CAP_AUDIO_MIC
     case EW_PROV_MIC:
         rlen = ew_prov_mic(s, c->method, c->args, c->args_len);
+        break;
+#endif
+#if EW_CAP_CAMERA_STILL
+    case EW_PROV_CAMERA:
+        rlen = ew_prov_camera(s, c->method, c->args, c->args_len);
         break;
 #endif
     case EW_PROV_UPDATE:

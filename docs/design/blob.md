@@ -39,6 +39,12 @@ checks the length and the hash at `commit` (`bad_blob`); refuses a chunk out of 
 `read` does not wait). The ui task takes the samples on its own turns, tells the app `level` (at most once a second) and `ended` (the longest time was reached; the blob waits for `stop`), and `stop` returns the handle and gives back the rest of the reservation.
 One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver; a simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
 
+## The camera (`camera_still.c`)
+
+`camera.still` makes one JPEG per shot (`image/jpeg`). A shot takes seconds and the driver owns a line that something else shares, so nothing waits: `take` starts it, the ui task asks the driver (`ew_sysplat.camera`: `start`, `state`, `result`, `release`) on every turn,
+and when the picture is there it is copied into a blob (the room is asked for then, not when the shot starts: the size is not known before) and the app is told with `done`; `get` returns the handle. A shot that ends without a picture says why in `done` and in `get`.
+It belongs to the session that started it, like a recording.
+
 ## Not covered
 
 - A blob is not a stream: nothing reads it while it is being made, and a call cannot take a blob that is still `FILLING`.
