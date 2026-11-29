@@ -72,6 +72,115 @@ class TheVerdict(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
+CONSUMER = '[[consumer]]\nname = "%s"\nkb = %s\nwhen = "%s"\nwith_ble = "%s"\n%ssource = "estimate: test"\n'
+
+
+def consumer(name="cell", kb=8, when="standing", ble="always", by=None):
+    return CONSUMER % (name, kb, when, ble, ('excluded_by = "%s"\n' % by) if by else "")
+
+
+def room(r):
+    return float(re.search(r"ok \(([\d.]+) KB of room\)", r.stdout).group(1))
+
+
+class TheConsumers(unittest.TestCase):
+    """The product's other holders of internal RAM, declared one by one ([[consumer]]): the ones that can be there when BLE starts come off what BLE finds, each is listed, and the lowest water mark with all of them is
+    reported against the floor. A product that declares none is checked as it always was."""
+
+    BASE = PRODUCT % (64, "estimate: test")
+
+    def tool(self, toml, *extra):
+        return run_tool(FIXED_CFG, toml, *extra)
+
+    def test_a_product_without_consumers_is_checked_as_before(self):
+        a = self.tool(self.BASE)
+        self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
+        self.assertNotIn("other holders", a.stdout)
+        self.assertNotIn("lowest water", a.stdout)
+
+    def test_an_always_consumer_is_taken_off_what_ble_finds_and_listed(self):
+        base = room(self.tool(self.BASE))
+        r = self.tool(self.BASE + consumer(kb=5))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertAlmostEqual(room(r), base - 5, places=1)
+        self.assertIn("other holders of internal RAM (1)", r.stdout)
+        self.assertRegex(r.stdout, r"cell\s+5 KB\s+standing\s+with BLE: always")
+        self.assertIn("ESTIMATE: estimate: test", r.stdout)                      # an estimate is called one on its line
+
+    def test_what_is_left_is_the_verdict_to_the_kilobyte(self):
+        base = int(room(self.tool(self.BASE)))
+        exact = self.tool(self.BASE + consumer(kb=base))
+        self.assertEqual(exact.returncode, 0, exact.stdout + exact.stderr)       # it just fits
+        over = self.tool(self.BASE + consumer(kb=base + 1))
+        self.assertEqual(over.returncode, 1, over.stdout + over.stderr)
+        self.assertIn("FAILED", over.stderr)
+        self.assertIn("that the other holders keep", over.stderr)
+        self.assertIn("not for passing the check", over.stderr)                  # the way out named: the use, not the numbers
+
+    def test_several_consumers_add_up_and_each_is_listed(self):
+        base = int(room(self.tool(self.BASE)))
+        r = self.tool(self.BASE + consumer("a", 3) + consumer("b", base - 3, "in-use"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.tool(self.BASE + consumer("a", 3) + consumer("b", base - 2, "in-use")).returncode, 1)
+        self.assertRegex(r.stdout, r"a\s+3 KB")
+        self.assertIn("(2)", r.stdout)
+
+    def test_a_never_consumer_is_not_taken_off_but_is_in_the_lowest_water_mark(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "x.cpp").write_text("void keep_apart() {}\n", encoding="utf-8")
+            base = room(self.tool(self.BASE))
+            r = self.tool(self.BASE + consumer("cam", 40, "in-use", "never", "x.cpp:keep_apart"), "--root", root)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertAlmostEqual(room(r), base, places=1)                      # not deducted from what BLE finds
+            self.assertIn("by x.cpp:keep_apart", r.stdout)
+            self.assertIn("lowest water", r.stdout)
+            self.assertIn("24.0 KB", r.stdout)                                    # 64 - 40: with the camera there as well
+
+    def test_the_lowest_water_mark_is_reported_against_the_floor_and_is_not_a_verdict(self):
+        r = self.tool(self.BASE + consumer(kb=5))
+        self.assertIn("lowest water", r.stdout)
+        self.assertRegex(r.stdout, r"59\.0 KB; the plan's floor is 60\.0 KB: BELOW it by 1\.0 KB")
+        self.assertEqual(r.returncode, 0)
+        ok = self.tool(self.BASE + consumer(kb=4))
+        self.assertRegex(ok.stdout, r"60\.0 KB; the plan's floor is 60\.0 KB: above it by 0\.0 KB")
+
+    def test_a_standing_holder_cannot_be_never(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "x.cpp").write_text("void keep_apart() {}\n", encoding="utf-8")
+            r = self.tool(self.BASE + consumer(when="standing", ble="never", by="x.cpp:keep_apart"), "--root", root)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("standing", r.stderr)
+
+    def test_never_needs_code_that_exists(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "x.cpp").write_text("void keep_apart() {}\n", encoding="utf-8")
+            for toml, word in ((consumer(when="in-use", ble="never"), "excluded_by"),
+                               (consumer(when="in-use", ble="never", by="keep_apart"), "excluded_by"),
+                               (consumer(when="in-use", ble="never", by="nofile.cpp:keep_apart"), "not a file"),
+                               (consumer(when="in-use", ble="never", by="x.cpp:another_one"), "does not have it")):
+                r = self.tool(self.BASE + toml, "--root", root)
+                self.assertEqual(r.returncode, 2, toml + r.stdout + r.stderr)
+                self.assertIn(word, r.stderr)
+
+    def test_excluded_by_is_only_for_never(self):
+        r = self.tool(self.BASE + consumer(by="x.cpp:f"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_a_table_that_is_not_complete_is_refused_not_guessed(self):
+        bad = [consumer(kb=0), consumer(kb=-3), consumer(kb='"8"'), consumer(kb="8.5"), consumer(when="sometimes"), consumer(ble="maybe"), consumer(name=""),
+               consumer("a") + consumer("a"),
+               '[[consumer]]\nname = "x"\nkb = 3\nwhen = "standing"\nwith_ble = "always"\n',                      # no source
+               consumer() + 'extra = 1\n',                                                                       # a key that is a typo
+               consumer().replace("with_ble", "with_blee")]
+        for toml in bad:
+            r = self.tool(self.BASE + toml)
+            self.assertEqual(r.returncode, 2, toml + r.stdout + r.stderr)
+
+    def test_a_consumer_that_is_not_a_table_is_refused(self):
+        r = self.tool('consumer = 3\n' + self.BASE)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
 class ThePlan(unittest.TestCase):
     """ew_ble_budget.h is plain C: compile a few lines against it."""
 
