@@ -661,7 +661,8 @@ static uint32_t max_of(uint32_t a, uint32_t b)
  *   after use_slot's wait(500): the slot set, then CFUN=1 refused: that is a failure, and the session turns the radio off itself:   at + 2 cf
  *   after the wait of a retry ((CPIN? .. the built-in card) ECSIMCFG? + CFUN=0 refused, the same:   at + 2 cf
  *   after wait_sim's wait: CPIN?, the eSIM check (open, select, read, get response, close), CEREG=2:   8 at (a retry with ECSIMCFG? first)
- * and the module's Ethernet port: ECNETCFG? ECNETDEVCTL? and the start (5 s), or a port that is set up first (3 commands and ECRST 0.5 s). */
+ * and what follows a session that ended in UP with no look at the stop request in between (the board has none before it starts the port): the last CEREG? and COPS? of the session, then the module's Ethernet port:
+ *   ECNETCFG? ECNETDEVCTL? and the start (5 s) = 2 at + 5 s, or a port that is set up first (ECNETCFG? and 2 settings and ECRST 0.5 s) = 3 at + 0.5 s; so after UP:   2 at + (2 at + 5 s) = 4 at + 5 s, or 2 at + (3 at + 0.5 s) = 5 at + 0.5 s */
 uint32_t ew_cell_stop_bound_ms(const ew_cell_cfg *cfg)
 {
     const uint32_t at = cfg->at_ms, cf = cfg->cfun_ms;
@@ -669,7 +670,7 @@ uint32_t ew_cell_stop_bound_ms(const ew_cell_cfg *cfg)
 
     worst = max_of(worst, at + 2u * cf);
     worst = max_of(worst, 8u * at);
-    worst = max_of(worst, 2u * at + 5000u);
-    worst = max_of(worst, 3u * at + 500u);
+    worst = max_of(worst, 4u * at + 5000u);
+    worst = max_of(worst, 5u * at + 500u);
     return worst + cf;
 }

@@ -125,7 +125,7 @@ GET_EUICC_DATA = "BF3E035C015A"
 class Modem:
     """A module on a UART. `cards`: slot -> what the network says to that card: "home" (registers after `search` polls), "denied", "searching" (never answers) or None (no card)."""
 
-    def __init__(self, cards, slot=0, search=2, euicc=None, up=True, stop_after_waits=None, stop_at=None, slow=False):
+    def __init__(self, cards, slot=0, search=2, euicc=None, up=True, stop_after_waits=None, stop_at=None, slow=False, refuse=()):
         self.cards = dict(cards)
         self.slot = slot
         self.search = search
@@ -141,6 +141,7 @@ class Modem:
         self.stop_at = stop_at                 # the stop comes when the clock reaches this time (a wait is cut short by it, a command in flight is not)
         self.slow = slow                       # the module answers every command at the last moment (one millisecond before its time is up): the longest every step can take
         self.fresh = False
+        self.refuse = tuple(refuse)            # commands (by their start) that the module answers with ERROR
         self.stopped = False
         self.operator = "Chunghwa Telecom"
         self.chunk = 7                         # the reply is cut in pieces the reader has to put together
@@ -197,6 +198,8 @@ class Modem:
         return self.cards.get(self.slot)
 
     def answer(self, cmd):
+        if any(cmd.startswith(r) for r in self.refuse):
+            return "\r\nERROR\r\n"
         if cmd == "AT" or cmd == "ATE0":
             return "\r\nOK\r\n"
         m = re.fullmatch(r"AT\+CFUN=(\d)", cmd)
@@ -760,28 +763,42 @@ class StopTime(unittest.TestCase):
         ("no card anywhere", {0: None, 1: None}, 0, {}),
         ("a network that never answers", {0: "searching"}, 0, {}),
         ("a built-in eSIM", {0: None, 1: "home"}, 0, {"euicc": {"eid": "89049032" + "0" * 24}}),
+        ("the radio will not come on (CFUN=1 refused)", {0: "home"}, 1, {"refuse": ("AT+CFUN=1",)}),
+        ("the radio will not go off (CFUN=0 refused)", {0: "home"}, 1, {"refuse": ("AT+CFUN=0",)}),
+        ("the slot will not change (ECSIMCFG= refused)", {0: None, 1: "home"}, 0, {"refuse": ("AT+ECSIMCFG=",)}),
+        ("no answer to the registration questions", {0: "home"}, 0, {"refuse": ("AT+CEREG",)}),
     )
+    PORT = ({}, {"AT+ECNETCFG?": '\r\n+ECNETCFG: "nat",1,"192.168.10.2"\r\n\r\nOK\r\n', "AT+ECNETDEVCTL?": "\r\n+ECNETDEVCTL: 2,1,1,0\r\n\r\nOK\r\n"})
+
+    def port(self, L, m, cfg, answers):
+        base = m.answer
+        m.answer = lambda cmd, base=base, answers=answers: next((v for k, v in answers.items() if cmd.startswith(k)), None) or base(cmd)
+        L.ew_cell_data_enable(ctypes.byref(m.link), 1000)                          # what the board does after a session that ended in UP: the setup of the module's port
 
     def worst(self, **cfg_over):
+        """The time from the stop to the module's radio being off, for a stop at every moment of every kind of session: while the session still looks (it returns STOPPED), and while it does not (it was already
+        UP, the stop came in its last commands: then the board's port setup runs, which is not interruptible, and then the radio-off)."""
         L, cfg = lib_and_cfg(**cfg_over)
         bound = L.ew_cell_stop_bound_ms(ctypes.byref(cfg))
         seen = 0
         for name, cards, slot, kw in self.SCENES:
-            apn = kw.get("apn")
             for at in range(0, 90000, 233):
-                m = Modem(cards, slot=slot, search=kw.get("search", 2), euicc=kw.get("euicc"), stop_at=at, slow=True)
-                cell = Cell()
-                L.ew_cell_init(ctypes.byref(cell))
-                c = Cfg()
-                ctypes.memmove(ctypes.byref(c), ctypes.byref(cfg), ctypes.sizeof(Cfg))
-                c.apn = apn
-                rc = L.ew_cell_run(ctypes.byref(cell), ctypes.byref(c), ctypes.byref(m.link))
-                if rc != RUN_STOPPED:
-                    continue                                               # it ended by itself before the stop came
-                L.ew_cell_radio_off(ctypes.byref(m.link), cfg.cfun_ms)     # what the board does next
-                took = m.t - at
-                self.assertLessEqual(took, bound, "%s, stopped at %d ms: %d ms (the bound says %d)" % (name, at, took, bound))
-                seen = max(seen, took)
+                for answers in (self.PORT if True else ({},)):
+                    m = Modem(cards, slot=slot, search=kw.get("search", 2), euicc=kw.get("euicc"), stop_at=at, slow=True, refuse=kw.get("refuse", ()))
+                    cell = Cell()
+                    L.ew_cell_init(ctypes.byref(cell))
+                    c = Cfg()
+                    ctypes.memmove(ctypes.byref(c), ctypes.byref(cfg), ctypes.sizeof(Cfg))
+                    c.apn = kw.get("apn")
+                    rc = L.ew_cell_run(ctypes.byref(cell), ctypes.byref(c), ctypes.byref(m.link))
+                    if rc == RUN_UP and m.t > at:
+                        self.port(L, m, cfg, answers)                                # the stop came inside the session's last stretch: the port is set up before anybody looks
+                    elif rc != RUN_STOPPED:
+                        continue                                                    # it ended by itself before the stop came
+                    L.ew_cell_radio_off(ctypes.byref(m.link), cfg.cfun_ms)           # what the board does next
+                    took = m.t - at
+                    self.assertLessEqual(took, bound, "%s, stopped at %d ms: %d ms (the bound says %d)" % (name, at, took, bound))
+                    seen = max(seen, took)
         return seen, bound
 
     def test_ending_a_session_never_takes_longer_than_the_bound_whenever_the_stop_comes(self):
@@ -793,6 +810,12 @@ class StopTime(unittest.TestCase):
         self.assertGreater(seen, bound // 2)
         _, default = lib_and_cfg()
         self.assertGreater(bound, modem_lib().ew_cell_stop_bound_ms(ctypes.byref(default)))
+
+    def test_when_the_radio_is_quick_the_port_setup_after_a_session_that_just_came_up_is_the_longest_step(self):
+        # with a radio that answers in a second, the stretch that decides is the end of a session that came up (CEREG?, COPS?) and the port's setup (not interruptible): 4 at + 5 s
+        seen, bound = self.worst(cfun_ms=1000)
+        self.assertGreater(seen, bound - 1000 - 2500)                      # the bound is within a few commands of what was seen: not a number big enough to hide a short count
+        self.assertGreaterEqual(bound, 4 * 1000 + 5000 + 1000)
 
     def test_the_ethernet_port_setup_fits_in_the_bound_too(self):
         L, cfg = lib_and_cfg()
