@@ -12,7 +12,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
 .PHONY: all gen test clean check-clean check-docs

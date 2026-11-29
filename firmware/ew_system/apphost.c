@@ -24,6 +24,7 @@ static const char *const M_APP[] = {"get", "keep_awake", "page"};
 static const char *const M_NETSTATUS[] = {"get"};
 static const char *const M_NETHTTP[] = {"request", "get"};
 static const char *const M_NETWIFI[] = {"scan", "saved", "join", "forget"};
+static const char *const M_NETCELL[] = {"set_roaming"};
 static const char *const M_HAPTIC[] = {"play"};
 static const char *const M_NOW[] = {"now"};
 static const char *const M_SOFTKEYS[] = {"set", "clear"};
@@ -174,6 +175,9 @@ void ew_apphost_build_caps(ew_system *s)
     }
     if (s->p.wifi != NULL) {                              /* 沒有 Wi-Fi 可選的平台：net.wifi 不出現（只有系統 app 叫得動，一般 app 叫它回 denied） */
         add_cap(s, "wifi", "net.wifi", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETWIFI, 4);
+    }
+    if (s->p.cellular != NULL) {                          /* 沒有 4G 的平台：net.cellular 不出現（和 net.wifi 一樣只有系統 app 叫得動） */
+        add_cap(s, "cellular", "net.cellular", k_empty_spec, sizeof(k_empty_spec), EW_PROV_NET, EW_ROLE_NONE, M_NETCELL, 1);
     }
 #if EW_CAP_SYS_OVERLAY
     add_cap(s, "overlay", "sys.overlay", k_empty_spec, sizeof(k_empty_spec), EW_PROV_OVERLAY, EW_ROLE_NONE, M_OVERLAY, 3);

@@ -100,6 +100,7 @@
 #     沒宣告它們的節點照舊，所以 contract_version 不變。只有裝置上的系統層提供（不宣告給 Hub）。
 #     app.toml 的 [settings.<鍵>] 宣告格式（choice／toggle／number／text）不是契約的一部分，規則在 hub/settingsdecl.py（weave-app skill 有說明）。
 #   - 2026-11-24：sys.settings 新增方法 clear_afterimage（手動整頁刷新，設定頁的「清除殘影」按鈕）；系統設定拿掉「side」（側上鍵固定是個人助理，不再是設定項）。新增方法，contract_version 不變。
+#   - 2026-11-29：net.status.get 的結果多選用欄位 roaming、carrier（只在 link 是 cellular 時有：是不是漫遊、電信商）；新本機能力 net.cellular（只有系統 app，方法 set_roaming）；net.status.get 與 NetState 多選用欄位 cell、roaming_on（有 4G 模組的裝置）。都是本機能力（不送 Hub）的選用欄位與新方法，contract_version 不變。
 # App 端的 OS API 補齊（2026-11-24，API-1；docs/reference/app-api.md 是給 app 作者的完整說明）：
 #   - sys.apps.list 的 AppEntry 多選用的 icon（bytes?，app.toml 的 icon 轉成的 48×48、1 bit 點陣）：選用欄位，舊呼叫端照舊。
 #   - 新增 ui.chrome（狀態列與 app 標題列由系統畫、app 選 full／bare／fullscreen、系統告訴 app 可用的矩形）、sys.app（生命週期 foreground／background、保持清醒、自己的資訊）、
@@ -250,6 +251,8 @@ ElementKind = ["text", "rect", "polyline", "mask", "image"]
 ChromeMode  = ["full", "bare", "fullscreen"]
 # 現在用哪條網路出去（net.status）：優先順序 wifi → cellular（4G）→ borrow（借別的節點的網路）；none＝出不去。
 NetLink     = ["none", "wifi", "cellular", "borrow"]
+# 4G 模組現在的狀態（net.status 的 cell）：沒有模組、待命（有模組、現在不用：Wi-Fi 在、鎖著或無線電關著）、沒有卡、註冊中、被拒絕、漫遊被關掉而擋下、已連上（漫遊與否看 roaming）。
+CellState   = ["absent", "idle", "no_sim", "searching", "denied", "roaming_off", "up"]
 # 借主機的網路的狀態（net.status.get 的 borrow；沒有借網路能力的裝置不回這個欄位）：unpaired＝還沒和主機配對；ready＝配過對、可以借；using＝現在正在借（link 是 borrow）；unavailable＝這台借不了（BLE 起不來：記憶體不夠或藍牙堆疊失敗；平台告訴系統層）。
 BorrowState = ["unpaired", "ready", "using", "unavailable"]
 Tier        = ["small", "medium", "large"]   # 每級的字寬字高由渲染器的度量表決定
@@ -564,19 +567,32 @@ summary = """網路現在的狀態（唯讀）：從哪條網路出去、上不�
 permission = "read"
 local = true            # 只有裝置上的系統層提供（不宣告給 Hub）：Hub 判斷一個 app 裝不裝得了時，這些種類不用看節點的宣告
   [capability."net.status".methods.get]
-  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）；borrow（只有能借主機網路的裝置才有）是借網路的狀態：unpaired、ready、using、unavailable。"
+  summary = "link 是現在用的網路（優先順序 wifi → cellular → borrow，都沒有＝none）；online＝link 不是 none；hub＝連得到主機；last_sync 是最後一次同步結束的 Unix 秒（時鐘還沒校準或還沒同步過＝0）；borrow（只有能借主機網路的裝置才有）是借網路的狀態：unpaired、ready、using、unavailable；cell、roaming_on（只有有 4G 模組的裝置才有）是模組現在的狀態與使用者的設定「漫遊」（預設開）；roaming 與 carrier 只在 link 是 cellular 時才有：現在登記的網路是不是漫遊（漫遊可能有費用）、電信商的名稱（模組沒說＝空字串）。"
   args   = {}
-  result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int", borrow = "BorrowState?" }
+  result = { link = "NetLink", online = "bool", hub = "bool", last_sync = "int", borrow = "BorrowState?", cell = "CellState?", roaming_on = "bool?", roaming = "bool?", carrier = "text?" }
 
   [capability."net.status".data.changed]
   type = "NetState"              # link、online 或 hub 翻轉的那一刻（只在真的變了才發；前景 app 用 net:on("changed", fn) 訂閱，不用輪詢）
   [capability."net.status".data.synced]
   type = "SyncDone"              # 一個同步窗口結束的那一刻（送完排隊的請求）；app 可以在這時重新讀資料
 
+# ---------------------------------------------------------------- 4G 的設定（只有裝置上的系統 app）
+
+[capability."net.cellular"]
+summary = """4G 模組的設定（現在只有「漫遊」）。只有裝置上的系統 app（設定）能用，其他 app 一律回 denied；沒有 4G 模組的平台不宣告這個種類。
+設定存在平台層（板子，重開機還在），只有 4G 的主人讀它；現在的狀態、電信商、是否漫遊不經這裡，讀 net.status。"""
+permission = "control"
+local = true            # 只有裝置上的系統層提供（不宣告給 Hub）
+  [capability."net.cellular".methods.set_roaming]
+  summary = "漫遊（預設開）：on＝漫遊網路上的註冊算連上；off＝不算（關著的時候漫遊網路上不連線，照退避表再試）。已經連在漫遊網路上時關掉會結束連線。回 ok 與現在的值。"
+  args   = { on = "bool" }
+  result = { ok = "bool", error = "text?", roaming_on = "bool?" }
+
 [types.NetState]
 link   = "NetLink"
 online = "bool"
 hub    = "bool"
+cell   = "CellState?"          # 只有有 4G 模組的裝置才有；模組的狀態變了也發 changed（設定頁的 4G 區塊靠它更新）
 
 [types.SyncDone]
 at       = "int"               # 結束的 Unix 秒（時鐘還沒校準＝0）

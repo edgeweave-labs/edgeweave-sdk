@@ -96,6 +96,10 @@ static void apply_status(ew_system *s, const ew_status *st)
     s->bat_pct = st->battery;
     s->bat_charging = st->charging;
     s->cell_up = st->cellular != 0;
+    s->cell_state = (uint8_t)(st->cellular != 0 ? EW_CELLST_UP : st->cellular_state);
+    s->cell_roaming = (uint8_t)(st->cellular != 0 && st->cellular_roaming != 0);
+    memcpy(s->cell_carrier, st->cellular != 0 ? st->cellular_carrier : "", sizeof(s->cell_carrier));
+    s->cell_carrier[sizeof(s->cell_carrier) - 1] = '\0';
     s->borrow_up = st->borrowed != 0;
     s->borrow_paired = st->borrow_paired != 0;
     s->borrow_fault = st->borrow_fault != 0;
@@ -114,6 +118,9 @@ static void sample_status(ew_system *s, int force)
     s->bat_pct = -1;
     s->bat_charging = -1;
     s->cell_up = s->borrow_up = s->borrow_paired = s->borrow_fault = 0;
+    s->cell_state = EW_CELLST_ABSENT;
+    s->cell_roaming = 0;
+    s->cell_carrier[0] = '\0';
     {
         ew_status st;
         memset(&st, 0, sizeof(st));

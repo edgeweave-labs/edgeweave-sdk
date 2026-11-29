@@ -91,7 +91,10 @@ typedef struct {
     char wifi_ssid[EW_WIFI_SSID_MAX + 1];   /* 目前連著的網路名稱（net.wifi 標出「目前連著的」用）；沒連上或這台沒有就是空字串。只有名稱，密碼永遠不在這裡 */
     int wifi_rssi;                /* Wi-Fi 訊號強度（dBm，負數；ESP-IDF：esp_wifi_sta_get_ap_info 的 rssi）；0＝這台量不到或還沒連上。狀態列分好／普通／弱用它，門檻在 shell（ew_shell.h 的 wifi） */
     int wifi_asleep;              /* 1＝電源政策刻意把 Wi-Fi 關著（下次同步窗口會自己連上；電源迴圈是這件事的唯一主人，這裡只讀它）；0＝開著，或這台沒有這個概念。開著但連不上不算休眠 */
-    int cellular;                 /* 4G 已註冊上網（NET-1 之前一律 0） */
+    int cellular;                 /* 4G 可以上網（模組已註冊、它的網路介面有 IP）；這台沒有 4G 或它還沒好＝0。擁有者是平台（模組與它的網路介面是板子層的，cell_modem.c 是通用的那一半），系統層只讀；net.status 的 link 與 net.http 的路都用它，順序在 net_route.c */
+    int cellular_state;           /* 4G 模組現在的狀態（EW_CELLST_*）：只有宣告了 ew_sysplat.cellular 的平台才有意義；設定 › 網路的 4G 區塊從 net.status 的 cell 讀它，頁面自己不記 */
+    int cellular_roaming;         /* 4G 現在登記在漫遊的網路上（CEREG 5）＝1；只在 cellular 為 1 時有意義。擁有者同 cellular（板子層）；net.status 與設定頁讀它，漫遊會有費用 */
+    char cellular_carrier[32];    /* 4G 的電信商名稱（AT+COPS?，不是卡的身分）；沒有或不知道＝空字串。只在 cellular 為 1 時有意義 */
     int borrow_fault;             /* 借網路的 BLE 起不來（記憶體不夠、藍牙堆疊失敗）＝1：設定 › 網路的借網路那一列說「不能用」，而不是裝作可以借。擁有者是平台（它知道 BLE 有沒有起來過），系統層只讀；好了（之後起得來）就清回 0 */
     int borrow_paired;            /* 這台和主機配過對了（BLE 的 bond 還在）＝1；沒有或讀不到＝0（設定 › 網路的借網路那一列；沒有借網路的平台不看它）。擁有者是平台（bond 在它的 NVS），系統層只讀 */
     int borrowed;                 /* 借主機的網路：連到主機的那條線現在起來了（NET-3；平台自己知道，沒有借網路的平台一律 0） */
@@ -103,6 +106,9 @@ typedef struct {
     int heap_min_kb;              /* 開機以來內部 RAM 最低的剩餘；不知道＝-1 */
     int psram_free_kb;            /* PSRAM 剩餘；沒有 PSRAM 或不知道＝-1 */
 } ew_status;
+
+/* 4G 模組的狀態（net.status 的 cell，契約 CellState，同順序）：沒有模組、待命（有模組、現在不用：Wi-Fi 在、鎖著或無線電關著）、沒有卡、註冊中、被拒絕、漫遊被關掉而擋下、已連上 */
+enum { EW_CELLST_ABSENT = 0, EW_CELLST_IDLE, EW_CELLST_NO_SIM, EW_CELLST_SEARCHING, EW_CELLST_DENIED, EW_CELLST_ROAMING_OFF, EW_CELLST_UP };
 
 /* 現在用哪條網路出去（net.status 的 link）：優先順序 Wi-Fi → 4G → 借網路；都沒有＝NONE */
 enum { EW_LINK_NONE = 0, EW_LINK_WIFI, EW_LINK_CELLULAR, EW_LINK_BORROW };
@@ -123,6 +129,15 @@ typedef struct {
     /* 忘記：回 0＝刪了；-1＝清單裡沒有它。忘的是目前連著的就斷線，平台照規則找下一個已知網路。 */
     int (*forget)(void *ctx, const char *ssid);
 } ew_wifi_ops;
+
+/* ---------------------------------------------------------------- 4G 的設定（net.cellular）
+ * 4G 的主人是平台層（板子）：模組、它的網路介面、與設定「漫遊」（預設開）。設定存在平台自己的地方（NVS），只有 4G 的主人讀它；系統層只是把「改它」交給設定 app（只有系統 app 能用）。
+ * 現在的狀態、電信商與是否漫遊不經這裡：它們在 ew_status（cellular_*）與 net.status。NULL＝這台沒有 4G：net.cellular 與 net.status 的 cell 都不出現。 */
+typedef struct {
+    void *ctx;
+    int (*roaming_get)(void *ctx);                      /* 1＝漫遊中的註冊算連上（預設），0＝不算 */
+    int (*roaming_set)(void *ctx, int on);              /* 存起來（重開機還在）；回 0＝存了。4G 的主人下一次問規則時就照新值（漫遊中而且改成關：連線結束，照退避表再試） */
+} ew_cell_ops;
 
 /* ---------------------------------------------------------------- 儲存（SD 卡、內建儲存）
  * app 放在 <根>/apps/<id>/。系統層只用相對於根的路徑（"apps/<id>/app.cbor"，斜線分隔、不以斜線開頭、沒有 ".."），根怎麼對到實際的
@@ -197,6 +212,8 @@ typedef struct {
     int (*discharge_ma)(void *ctx, int *ma);
     /* ---- 在裝置上選 Wi-Fi（net.wifi）：NULL＝這台沒有，能力不出現（只有系統 app 能用，一般 app 看不到也叫不到）。 */
     const ew_wifi_ops *wifi;
+    /* ---- 4G 的設定（net.cellular）：NULL＝這台沒有 4G，能力不出現（只有系統 app 能用）。 */
+    const ew_cell_ops *cellular;
     /* ---- the microphone (audio.mic): NULL = none; start then fails with `unavailable`. Only used when the board declares the kind. */
     const ew_mic_ops *mic;
 } ew_sysplat;
