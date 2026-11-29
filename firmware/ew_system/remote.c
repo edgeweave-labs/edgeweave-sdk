@@ -657,7 +657,7 @@ static void put_identity(ncbor_w *w, const ew_app_def *def)
 /* bind 的 args：app 的身分、主人答的權限、needs、本機自己的提供者。放不下回 0。 */
 static size_t build_bind_args(ew_system *s, const ew_app_def *def, uint8_t *out, size_t cap)
 {
-    static const int perms[EW_PERM_COUNT] = {EW_PERM_NET, EW_PERM_NOTIFY, EW_PERM_CONTROL, EW_PERM_OVERLAY, EW_PERM_MIC, EW_PERM_SPEAKER};
+    static const int perms[EW_PERM_COUNT] = {EW_PERM_NET, EW_PERM_NOTIFY, EW_PERM_CONTROL, EW_PERM_OVERLAY, EW_PERM_MIC, EW_PERM_SPEAKER, EW_PERM_CAMERA};
     ncbor_w w;
     unsigned i;
 

@@ -9,7 +9,7 @@
 
 #include "ew_sys_priv.h"
 
-static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic", "speaker"};
+static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic", "speaker", "camera"};
 
 const char *ew_perm_name(int perm)
 {
@@ -152,7 +152,7 @@ int ew_perm_of_kind(const char *kind)
         if (strcmp(ew_catalog[i].kind, kind) == 0) {
             const char *c = ew_catalog[i].permission;
 
-            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : (strcmp(c, "speaker") == 0 ? EW_PERM_SPEAKER : -1))));
+            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : (strcmp(c, "speaker") == 0 ? EW_PERM_SPEAKER : (strcmp(c, "camera") == 0 ? EW_PERM_CAMERA : -1)))));
         }
     }
     return -1;
@@ -185,7 +185,7 @@ static unsigned ask_mask(ew_system *s, int first)
         if (cls < 0 || cls == first || ew_perm_state(s, def, cls) != EW_PERM_ASK) {
             continue;
         }
-        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC || cls == EW_PERM_SPEAKER) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
+        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC || cls == EW_PERM_SPEAKER || cls == EW_PERM_CAMERA) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
             mask |= 1u << cls;
         }
     }

@@ -18,6 +18,7 @@ EXTRA = {
     "sys.capture": '\n[[capability]]\nid = "capture"\nkind = "sys.capture"\n',
     "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
     "audio.speaker": '\n[[capability]]\nid = "speaker"\nkind = "audio.speaker"\n',
+    "camera.still": '\n[[capability]]\nid = "camera"\nkind = "camera.still"\n',
 }
 
 
@@ -54,8 +55,10 @@ class ContractShape(unittest.TestCase):
         self.assertIn("overlay", self.c["permissions"])
         self.assertIn("mic", self.c["permissions"])
         self.assertIn("speaker", self.c["permissions"])
+        self.assertIn("camera", self.c["permissions"])
+        own = {"audio.mic": "mic", "audio.speaker": "speaker", "camera.still": "camera"}
         for kind in GATED:
-            self.assertEqual(self.c["capabilities"][kind]["permission"], {"audio.mic": "mic", "audio.speaker": "speaker"}.get(kind, "overlay"), kind)
+            self.assertEqual(self.c["capabilities"][kind]["permission"], own.get(kind, "overlay"), kind)
             self.assertTrue(self.c["capabilities"][kind]["local"], kind)
 
     def test_the_methods_and_data_points_are_the_ones_the_spec_names(self):
@@ -72,6 +75,9 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(sorted(caps["audio.speaker"]["methods"]), ["play", "set_volume", "stop"])
         self.assertEqual(sorted(caps["audio.speaker"]["data"]), ["ended"])
         self.assertEqual(caps["audio.speaker"]["methods"]["play"]["args"]["blob"], "Blob")             # the bytes are a blob, never an argument
+        self.assertEqual(sorted(caps["camera.still"]["methods"]), ["cancel", "get", "take"])
+        self.assertEqual(list(caps["camera.still"]["data"]), ["done"])
+        self.assertIn("blob", caps["camera.still"]["methods"]["get"]["result"])       # the picture is a blob, never in the result
         self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
         self.assertIn("notice", caps["sys.overlay"]["methods"]["close"]["args"])
 

@@ -20,3 +20,5 @@ sources = ["audio_mic.c", "blob.c"]
 
 [capability."audio.speaker"]
 sources = ["audio_speaker.c", "blob.c"]          # it takes the blob of a recording over (blob.c)
+[capability."camera.still"]
+sources = ["camera_still.c", "blob.c"]           # the picture is a blob

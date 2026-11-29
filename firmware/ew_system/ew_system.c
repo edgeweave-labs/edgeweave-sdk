@@ -929,6 +929,7 @@ void ew_system_step(ew_system *s)
         handle_event_measured(s, &e);
     }
     ew_rescue_step(s, now);
+    ew_camera_step(s);                      /* a camera shot: ask the driver how it goes and tell the app when it ended (only a board with a camera) */
     ew_mic_step(s);                         /* a recording: take the samples that came and tell the app (only a board with a microphone) */
     ew_speaker_step(s);                     /* a playback: when it ended, tell the app and let its bytes go (only a board with a speaker) */
     if (s->rt != NULL && rt_timeout_ms(s->rt) == 0) {
@@ -989,6 +990,7 @@ int ew_system_wait_ms(ew_system *s)
     w = min_wait(w, ew_rescue_wait_ms(s, now));
     w = min_wait(w, ew_mic_wait_ms(s));
     w = min_wait(w, ew_speaker_wait_ms(s));
+    w = min_wait(w, ew_camera_wait_ms(s));
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery")) {
         const int32_t d = (int32_t)(s->last_sample + EW_SAMPLE_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);

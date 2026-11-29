@@ -203,6 +203,7 @@ void ew_blob_session_end(ew_system *s)
 
     ew_mic_drop(s);                                      /* a recording of this session goes with it */
     ew_speaker_drop(s);                                  /* and so does a playback (its bytes are not in the table any more, but they are this session's) */
+    ew_camera_drop(s);                                   /* and so does a camera shot (and its picture) */
     ew_lock(s);
     for (i = 0; i < EW_BLOBS_MAX; ++i) {
         if (s->blobs[i].state != BLOB_FREE && s->blobs[i].gen == s->fg_gen) {

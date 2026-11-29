@@ -100,6 +100,7 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
         ew_free(s, scratch);
         return -1;
     }
+    ew_camera_drop(s);                                 /* so does a camera shot: the camera belongs to the app that is running */
     ew_mic_drop(s);                                    /* a recording of the foreground app stops here: the microphone belongs to the app that is running (its blobs stay with it) */
     memset(scratch, 0, sizeof(*scratch));
     sess_swap(s, parked, scratch);                     /* the foreground app is parked: its Lua state is kept, nothing runs it until the overlay is closed; the running app is an empty slot for the overlay */

@@ -50,6 +50,12 @@ The driver is the board layer's (`ew_sysplat.speaker`: `play`, `stop`, `volume`,
 - **A line shared with the microphone** is the board layer's rule, not this file's: the driver answers `EW_SPK_BUSY` to `play` while a recording runs (`busy: a recording is going on`) and reports `EW_SPK_PREEMPTED` through `state` when a recording took the line (`ended` with `preempted`).
 - **A blob that comes from the Hub** (a spoken answer that the host made) cannot be played yet: blobs only go to the Hub, never from it. Playing what the host makes needs a blob that a download fills, which is a piece of its own (the call that fills it, its permission, where the bytes land).
 
+## The camera (`camera_still.c`)
+
+`camera.still` makes one JPEG per shot (`image/jpeg`). A shot takes seconds and the driver owns a line that something else shares, so nothing waits: `take` starts it, the ui task asks the driver (`ew_sysplat.camera`: `start`, `state`, `result`, `release`) on every turn,
+and when the picture is there it is copied into a blob (the room is asked for then, not when the shot starts: the size is not known before) and the app is told with `done`; `get` returns the handle. A shot that ends without a picture says why in `done` and in `get`.
+It belongs to the session that started it, like a recording.
+
 ## Not covered
 
 - A blob is not a stream: nothing reads it while it is being made, and a call cannot take a blob that is still `FILLING`.

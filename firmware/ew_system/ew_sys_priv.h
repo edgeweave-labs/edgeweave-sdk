@@ -36,8 +36,11 @@
 #ifndef EW_CAP_AUDIO_SPEAKER
 #define EW_CAP_AUDIO_SPEAKER 0
 #endif
-/* The blob store (blob.c) exists for a board that has something that makes or takes blobs: a picture of the screen, a recording, a playback. */
-#define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC || EW_CAP_AUDIO_SPEAKER)
+#ifndef EW_CAP_CAMERA_STILL
+#define EW_CAP_CAMERA_STILL 0
+#endif
+/* The blob store (blob.c) exists for a board that has something that makes or takes blobs: a picture of the screen, a recording, a playback, a camera picture. */
+#define EW_HAS_BLOB (EW_CAP_SYS_CAPTURE || EW_CAP_AUDIO_MIC || EW_CAP_AUDIO_SPEAKER || EW_CAP_CAMERA_STILL)
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
@@ -56,7 +59,7 @@
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
-       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER };
+       EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER, EW_PROV_CAMERA };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
 #define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
@@ -74,7 +77,8 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
 #define EW_PERM_OVERLAY 3            /* sys.overlay, sys.inspect, sys.capture (the contract's permission class `overlay`) */
 #define EW_PERM_MIC 4                /* audio.mic (the contract's `mic`) */
 #define EW_PERM_SPEAKER 5            /* audio.speaker (the contract's `speaker`) */
-#define EW_PERM_COUNT 6
+#define EW_PERM_CAMERA 6             /* camera.still (the contract's `camera`) */
+#define EW_PERM_COUNT 7
 enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 
 /* App 自訂軟鍵（softkeys.c）：兩顆鍵（EW_SK_KEYS，編號 2 與 3，是哪兩顆實體鍵由 shell 決定）；窄帶高 36（最下面），標籤最多 8 個字 */
@@ -457,6 +461,17 @@ typedef struct {
     uint8_t volume_set;                  /* volume has its value (the shell's start value is read once) */
 } ew_spk;
 #endif
+#if EW_CAP_CAMERA_STILL
+enum { EW_CAMP_IDLE = 0, EW_CAMP_WORKING = 1, EW_CAMP_READY = 2, EW_CAMP_FAILED = 3 };
+typedef struct {
+    uint8_t phase;                       /* EW_CAMP_*: a shot is going on / its picture waits for `get` / it failed and `get` says why */
+    uint32_t gen;                        /* the session that started it */
+    uint32_t id;                         /* the blob of the picture (READY) */
+    uint32_t bytes;
+    uint16_t w, h;
+    char why[16];                        /* FAILED: no_camera, timeout, aborted, no_memory, error */
+} ew_cam;
+#endif
 
 struct ew_system {
     ew_sysplat p;
@@ -477,6 +492,9 @@ struct ew_system {
 #endif
 #if EW_CAP_AUDIO_SPEAKER
     ew_spk spk;
+#endif
+#if EW_CAP_CAMERA_STILL
+    ew_cam cam;
 #endif
     char banner[48];                     /* sys.overlay.close{notice}: the one line the next draw of the foreground puts at its top (scene_compose.c); empty = none */
     uint8_t banner_slim;                 /* the banner is the system's own one-line hint (16 px, ew_update.c: why the old image came back), not an overlay's notice (28 px) */
@@ -907,6 +925,16 @@ void ew_speaker_drop(ew_system *s);                                             
 #define ew_speaker_step(s) ((void)0)
 #define ew_speaker_wait_ms(s) (-1)
 #define ew_speaker_drop(s) ((void)0)
+#endif
+#if EW_CAP_CAMERA_STILL
+size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_camera_step(ew_system *s);                                                      /* ui task, every turn of the loop: ask the driver how the shot goes, tell the app when it ended */
+int ew_camera_wait_ms(const ew_system *s);                                              /* how long the ui task may sleep while a shot goes on (-1 = nothing to wait for) */
+void ew_camera_drop(ew_system *s);                                                      /* stop the shot of the running app and let its picture go */
+#else
+#define ew_camera_step(s) ((void)0)
+#define ew_camera_wait_ms(s) (-1)
+#define ew_camera_drop(s) ((void)0)
 #endif
 /* scene_compose.c */
 int ew_scene_element_count(const uint8_t *args, size_t n);                    /* the elements of the scene in a show's args map; -1 when it has none */

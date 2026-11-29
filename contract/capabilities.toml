@@ -209,6 +209,8 @@
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
 # The speaker (2026-11-29, Metalio AUD-2): new local kind audio.speaker (permission class speaker, a class of its own like mic): play (a blob of audio/pcm16 that the app holds), stop, set_volume, data point ended.
 #   Playing takes the blob over: the handle is single use, like a handle that was sent. A board declares the kind only when it has the driver, and leaves the driver out on a boot when its hardware is not there.
+# The camera (2026-11-29, Metalio CAM-1): new local kind camera.still (permission class camera, a class of its own like mic): take (starts one shot), get (the picture as a blob of image/jpeg), cancel, data point done.
+#   Nothing waits: a shot takes seconds, so `take` returns at once and the app is told with `done`. A board declares the kind only when it has the driver, and the driver is given on a boot only when a camera was found.
 #   All new names: contract_version does not change. A device sends the class in the `perms` of hub.bind like the others; a Hub that does not know it ignores the key.
 # 試用中的新映像看事實退回、使用者可以決定（2026-11-28，Metalio 階段 0 的 0-5）：
 #   - sys.update 加 accept（繼續用：新映像還沒連上主機，使用者說好，現在就標成有效）與 revert（退回舊版：立刻重開機回到舊映像）。裝置本機的方法，不送給 Hub，只有系統 app 可以呼叫。
@@ -242,6 +244,7 @@ network = "借網路"
 overlay = "疊在畫面上、看畫面"
 mic     = "麥克風"             # audio.mic asks for it (the owner answers once for the app, like the other classes)
 speaker = "喇叭"               # audio.speaker asks for it (a class of its own: a sound that nobody asked for is a thing the owner decides)
+camera  = "相機"               # camera.still asks for it (a class of its own, like mic: a picture that nobody asked for is a thing the owner decides; the answer starts as "ask")
 
 # ---------------------------------------------------------------- 列舉與色表
 
@@ -1582,6 +1585,36 @@ local = true
 
 [types.SpeakerEnded]
 why = "text"                     # done (it played to its end), preempted (a recording took the line), error (the speaker failed)
+[capability."camera.still"]
+summary = """A camera on the board that takes one still picture. `take` starts a shot and returns at once (a shot takes seconds; on some boards the line to the camera is shared with something else, and the system layer gives it back before it tells the app the shot is over);
+the app is told with `done`, and `get` returns the picture as the handle of a blob of type `image/jpeg` (the app never sees the bytes; the handle goes where a call to another node or the Hub takes bytes, docs/design/blob.md). One shot at a time, and it belongs to the app that
+started it: when the app stops or the overlay opens the shot and its picture are dropped. The permission class `camera` is checked on `take`. A board declares the kind only when its driver exists, and the capability appears on a boot only when the board found a camera."""
+permission = "camera"
+local = true
+  [capability."camera.still".methods.take]
+  summary = "Start one shot. Fails with busy when a shot is going on or its picture was not taken yet, or when the line to the camera is in use, with unavailable when the camera cannot be started."
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."camera.still".methods.get]
+  summary = "The picture of the last shot: `blob` (image/jpeg), `bytes`, `width`, `height`. Fails with not_ready while the shot goes on or when none was started, and with `failed: <why>` (no_camera, timeout, aborted, no_memory, error) when it ended without a picture. A picture can be taken once."
+  args   = {}
+  result = { ok = "bool", error = "text?", blob = "Blob?", bytes = "int?", width = "int?", height = "int?" }
+
+  [capability."camera.still".methods.cancel]
+  summary = "Drop the shot and its picture. Always ok: cancelling nothing is not an error. A new `take` says busy until the camera line has been given back."
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."camera.still".data.done]
+  type = "CameraDone"              # the shot ended (the picture waits for `get`, or it failed)
+
+[types.CameraDone]
+ok     = "bool"
+why    = "text?"                 # when not ok: no_camera (nothing answered on the line), timeout, aborted (the device went to sleep or off, or the line was needed back), no_memory, error
+bytes  = "int?"
+width  = "int?"
+height = "int?"
 
 [capability."haptic.pulse"]
 summary = "震動馬達（板子有才宣告，沒有就不會出現在能力池）。play 震一下，ms 是時間（預設 35，最多 200）；要有「控制」權限。系統設定「要我決定的」只管 decide 通知會不會震，不影響 app 直接呼叫 play。"

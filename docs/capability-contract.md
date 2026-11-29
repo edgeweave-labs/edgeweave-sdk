@@ -48,7 +48,7 @@ The file has these parts, in this order.
 | --- | --- |
 | `contract_version` | An integer. See [Versioning](#versioning). |
 | `[topics]` | The reserved 16-bit topic numbers of the Message profile (see [Topics](#topics)). |
-| `[permissions]` | The permission classes (six: `read`, `control`, `capture`, `network`, `overlay`, `mic`). |
+| `[permissions]` | The permission classes (seven: `read`, `control`, `capture`, `network`, `overlay`, `mic`, `camera`). |
 | `[enums]` | Named lists of strings (`ElementKind`, `Tier`, `ButtonEvent`, `WakeReason`, ...). |
 | `[colors]` | Named colours with their RGB value in screenshots and the simulator. Devices only know the *names*. |
 | `[types.<Name>]` | Structures: field name to type. |
@@ -130,6 +130,7 @@ the platform's capabilities and for a plugin's alike).
 | `overlay` | Drawing over the foreground app and looking at what is on the screen (`sys.overlay`, `sys.inspect`, `sys.capture`; device-local kinds) |
 | `mic` | Recording sound (`audio.mic`, a device-local kind; `capture` stays the class of the existing microphone-and-camera wording) |
 | `speaker` | Playing sound that the app holds as a blob (`audio.speaker`, a device-local kind; `audio.tone`'s short beeps stay under `control`) |
+| `camera` | Taking a picture with a camera on the board (`camera.still`, a device-local kind) |
 
 ## Versioning
 

@@ -177,6 +177,17 @@ typedef struct {
     void (*volume)(void *ctx, unsigned volume);
     int (*state)(void *ctx);
 } ew_speaker_ops;
+/* The camera of the board (camera.still; only a board that declares the kind and has found a camera on this boot gives it): one JPEG picture at a time. A picture takes seconds and the line to the camera is shared
+ * with something else (on Metalio the USB port that is also the flashing and log port), so the driver works on its own and nothing here waits: `start` begins a shot, `state` says how it goes (asked on the ui task's turns),
+ * `result` gives the picture once the state is EW_CAM_DONE (the buffer is the driver's and stays valid until `release`), `release` lets the picture go and returns the driver to idle; on a shot that is still going it asks the driver
+ * to stop, and the driver says EW_CAM_BUSY to `start` until it has given the line back. The driver gives the line back on every way out of a shot before it reports any state but EW_CAM_WORKING. */
+enum { EW_CAM_IDLE = 0, EW_CAM_WORKING = 1, EW_CAM_DONE = 2, EW_CAM_NO_CAMERA = 3, EW_CAM_TIMEOUT = 4, EW_CAM_ERROR = 5, EW_CAM_ABORTED = 6, EW_CAM_NO_MEMORY = 7, EW_CAM_BUSY = -1 };
+typedef struct {
+    int (*start)(void *ctx);                                 /* 0 = a shot began; EW_CAM_BUSY = the line is in use; other < 0 = it cannot start */
+    int (*state)(void *ctx);                                 /* EW_CAM_IDLE, EW_CAM_WORKING, or how the last shot ended (DONE or a reason) */
+    int (*result)(void *ctx, const uint8_t **jpeg, uint32_t *len, uint16_t *width, uint16_t *height);   /* 0 = the picture of a DONE shot */
+    void (*release)(void *ctx);                              /* let the picture go / stop the shot; the driver is idle when the line is back */
+} ew_camera_ops;
 
 typedef struct {
     void *ctx;
@@ -230,6 +241,8 @@ typedef struct {
     const ew_mic_ops *mic;
     /* ---- the speaker (audio.speaker): NULL = none on this boot: the capability does not appear in the local pool. Only used when the board declares the kind. */
     const ew_speaker_ops *speaker;
+    /* ---- the camera (camera.still): NULL = none on this boot: the capability does not appear in the local pool. Only used when the board declares the kind. */
+    const ew_camera_ops *camera;
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u
