@@ -38,6 +38,9 @@ static const char *const ART_BOLT[] = {"...........", "......###..", ".....###..
 static const char *const ART_GEAR[] = {".......##.......", "..##...##...##..", ".####.####.####.", "..############..", "...####..####...", ".#####....#####.", "..####....####..",
                                         "####........####", "####........####", "..####....####..", ".#####....#####.", "...####..####...", "..############..", ".####.####.####.", "..##...##...##..", ".......##......."};
 
+/* 漫遊的標記（9×9）：「4G」旁邊的一個 R。登記在漫遊網路上的 4G 才畫（net.status 的 roaming）；漫遊可能有費用，狀態列要看得出來。不在 owner 的畫布上：隨 NET-1U 提出（docs/design/metalio-ui.md），owner 確認或重畫。 */
+static const char *const ART_ROAM[] = {"########.", "##.....##", "##.....##", "##.....##", "########.", "##..##...", "##...##..", "##....##.", "##.....##"};
+
 static int art_rows(const char *const *art)
 {
     int n = 0;
@@ -151,6 +154,7 @@ typedef struct {
     unsigned unread;
     int link;
     int wifi_icon;                                  /* EW_WIFI_ICON_*（prov_net.c 的 ew_net_wifi_icon） */
+    int roaming;                                    /* 4G 是漫遊的（只在 link 是 cellular 時有意義） */
     int battery;
     int charging;
 } bar_data;
@@ -169,6 +173,7 @@ static void bar_read(ew_system *s, bar_data *d)
     d->unread = ew_notify_unread(s);
     d->link = ew_net_link(s);
     d->wifi_icon = ew_net_wifi_icon(s);
+    d->roaming = d->link == EW_LINK_CELLULAR && s->cell_roaming != 0;
     d->battery = s->bat_pct;
     d->charging = s->bat_charging == 1;
 }
@@ -192,6 +197,7 @@ static uint32_t bar_sig(const ew_system *s, const bar_data *d)
     h = fnv(h, (uint32_t)(d->h * 60 + d->mi));
     h = fnv(h, d->unread);
     h = fnv(h, (uint32_t)d->link);
+    h = fnv(h, (uint32_t)d->roaming);
     h = fnv(h, (uint32_t)d->wifi_icon);             /* 圖示本身（不是原始的 dBm）：訊號在等級之內抖動不會讓狀態列重畫 */
     h = fnv(h, (uint32_t)(d->battery + 1));
     h = fnv(h, (uint32_t)d->charging);
@@ -252,6 +258,10 @@ static void build_bar(ew_items *c, const bar_data *d)
         x -= 10;
     }
     if (d->link == EW_LINK_CELLULAR) {
+        if (d->roaming) {                                                        /* 漫遊：「4G」右邊多一個小 R（右緣對著 x） */
+            (void)ew_items_art(c, ART_ROAM, art_rows(ART_ROAM), x - 9, 18);
+            x -= 9 + 4;
+        }
         w = ew_items_text(c, BAR_TEXT_PX, "4G", x, 8, 60, 1, NULL);
         x -= w + 12;
     } else {
