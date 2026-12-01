@@ -1243,7 +1243,9 @@ void ew_install_step(ew_system *s)
             unsigned p;
             for (p = 0; p < EW_PERM_COUNT; ++p) {          /* 安裝時選好的權限（自動、先問我、不允許）；沒指定的維持預設（先問我） */
                 if (in->perms[p] >= 0) {
-                    (void)ew_perm_set(s, d, (int)p, in->perms[p]);
+                    if (ew_perm_set(s, d, (int)p, in->perms[p]) != 0) {   /* 不能吞掉：權限沒存好，owner 要看得到 */
+                        note(s, "權限沒存好", d->name, ew_perm_name((int)p));
+                    }
                 }
             }
             note(s, was_update ? "已更新" : "已安裝", name, version);
