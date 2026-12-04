@@ -9,3 +9,11 @@ public_submodule_urls = [
   "github.com/edgeweave-labs/borrowlink",
   "github.com/edgeweave-labs/molt",
 ]
+
+# Content has no allow-list. The only exception is a third-party protocol's fixed address (see tools/check_clean.py): one private
+# IPv4, the files it may appear in, and why. This file holds the registration, so it is one of those files. An entry that
+# matches nothing is a problem and must be removed.
+[[allowed_address]]
+address = "192.168.10.2"
+paths = ["firmware/ew_system/cell_modem.c", "tests/test_ew_cell.py", "tools/check_clean.toml"]
+reason = "constant of the 4G module protocol: the fixed internal NAT address set and read back with AT+ECNETCFG"

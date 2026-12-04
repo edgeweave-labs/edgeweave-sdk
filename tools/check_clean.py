@@ -9,7 +9,10 @@ setting `clean_deny` of ~/.config/edgeweave/edgeweave.toml or by the environment
 What it checks
   1. Every text file in the working tree (tracked and untracked-not-ignored; submodule contents under deps/ are
      not part of this repository and are not scanned) for private network addresses (RFC 1918 and the shared carrier-grade-NAT range),
-     common secret formats, and every rule of the deny lists. File names are checked too.
+     common secret formats, and every rule of the deny lists. One private IPv4 address that a third-party protocol
+     hard-codes may be registered (`[[allowed_address]]` in tools/check_clean.toml: the exact address, the files,
+     and a reason); that silences only the "private network address" rule for that address in those files.
+     File names are checked too.
   2. examples/ holds example apps only: an app there without `example = true` in its app.toml is an error.
   3. The root of the repository holds only the documents of ROOT_DOCS: any other `.md` file there is an error. Plans,
      phase notes and status reports belong elsewhere (an issue, a pull request, a notes repository); the
@@ -24,8 +27,10 @@ What it checks
 When no deny list was loaded the tool says so ("only generic rules ran") and still exits 0, so that a CI run
 without the maintainer's lists passes; `--require-private` turns that into a failure (use it on a maintainer's machine).
 
-There is no allow-list and no inline marker that silences a content finding: if a rule matches, rewrite the text
-in a general way.
+Content has no allow-list and no inline marker that silences a finding: if a rule matches, rewrite the text
+in a general way. The only exception is a registered third-party protocol fixed address (the exact address, the
+files, and the reason). An entry that is malformed is an error; an entry that matches nothing is a problem.
+Deny-list words and secret formats cannot be registered.
 """
 import argparse
 import fnmatch
@@ -125,11 +130,103 @@ def load_deny(paths):
 
 
 # ---------------------------------------------------------------------------------------------- policy
+def _norm_glob(pattern):
+    """A path glob relative to the repository root, with a leading ./ or / removed."""
+    p = pattern.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
+def _wildcard_only(pattern):
+    """True when the glob is only * and / (*, **, **/*): it names no file and would cover the tree."""
+    core = _norm_glob(pattern).strip("/")
+    return bool(core) and set(core) <= {"*", "/"}
+
+
+def _compile_glob(pattern):
+    """Anchor a glob at the repository root. * and ? stay inside one path segment; ** crosses segments."""
+    p = _norm_glob(pattern)
+    parts = []
+    i = 0
+    while i < len(p):
+        if p[i] == "*":
+            if i + 1 < len(p) and p[i + 1] == "*":
+                i += 2
+                while i < len(p) and p[i] == "*":
+                    i += 1
+                if i < len(p) and p[i] == "/":
+                    i += 1
+                    parts.append("(?:[^/]+/)*")
+                else:
+                    parts.append(".*")
+            else:
+                parts.append("[^/]*")
+                i += 1
+        elif p[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(p[i]))
+            i += 1
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def _one_private_ipv4(value, where):
+    """The exact address of one registration: a single IPv4 inside PRIVATE_NETS, never a network."""
+    if not isinstance(value, str) or not value.strip():
+        raise DenyError("%s needs one IPv4 address" % where)
+    text = value.strip()
+    if "/" in text:
+        raise DenyError("%s: %s is a network, not one address" % (where, text))
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise DenyError("%s: %s is not one IPv4 address" % (where, text)) from None
+    if not isinstance(ip, ipaddress.IPv4Address):
+        raise DenyError("%s: %s is not one IPv4 address" % (where, text))
+    if not any(ip in net for net in PRIVATE_NETS):
+        raise DenyError("%s: %s is not a private network address" % (where, ip))
+    return str(ip)
+
+
+def _address_paths(value, where):
+    if not isinstance(value, list) or not value:
+        raise DenyError("%s needs a non-empty `paths` list" % where)
+    out = []
+    for p in value:
+        if not isinstance(p, str) or not p.strip():
+            raise DenyError("%s: each path must be a file glob" % where)
+        if _wildcard_only(p):
+            raise DenyError("%s: path %s covers every file" % (where, p.strip()))
+        out.append(p.strip())
+    return out
+
+
+def _parse_allowed_address(data, path):
+    """[[allowed_address]] tables: address, paths, reason. Missing key means none are registered."""
+    items = data.get("allowed_address", [])
+    if not isinstance(items, list):
+        raise DenyError("%s: `allowed_address` must be a list of tables" % path)
+    out = []
+    for i, item in enumerate(items, 1):
+        where = "%s: `allowed_address` entry #%d" % (path, i)
+        if not isinstance(item, dict):
+            raise DenyError("%s must be a table with address, paths and reason" % where)
+        address = _one_private_ipv4(item.get("address"), where)
+        paths = _address_paths(item.get("paths"), where)
+        reason = item.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise DenyError("%s needs a reason" % where)
+        out.append({"address": address, "paths": paths, "reason": reason.strip()})
+    return out
+
+
 def load_policy(path=None):
-    """The public settings of this repository (tools/check_clean.toml): allowed_emails, public_submodule_urls."""
+    """The public settings of this repository (tools/check_clean.toml): allowed_emails, public_submodule_urls, allowed_address."""
     path = Path(path or POLICY_FILE)
     if not path.is_file():
-        return {"allowed_emails": [], "public_submodule_urls": []}
+        return {"allowed_emails": [], "public_submodule_urls": [], "allowed_address": []}
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -140,6 +237,7 @@ def load_policy(path=None):
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise DenyError("%s: `%s` must be a list of strings" % (path, key))
         out[key] = v
+    out["allowed_address"] = _parse_allowed_address(data, path)
     return out
 
 
@@ -173,8 +271,22 @@ def tracked_files(root):
     return sorted(x for x in r.stdout.split("\0") if x)
 
 
-def scan_text(rel, text, deny=()):
-    """Findings for one file's text: [(line number, rule name, advice, the line)]."""
+def _norm_rel(rel):
+    p = str(rel).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
+def scan_text(rel, text, deny=(), allowed_ips=(), seen=None):
+    """Findings for one file's text: [(line number, rule name, advice, the line)].
+
+    `allowed_ips` silences only the private-network rule, and only for those exact addresses.
+    Each silenced address is added to `seen` (a set). Deny-list words and secret formats are never silenced.
+    """
+    allowed = set()
+    for a in allowed_ips:
+        allowed.add(a if isinstance(a, ipaddress.IPv4Address) else ipaddress.ip_address(a))
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         for name, rx, advice in tuple(deny) + tuple(SECRET_RULES):
@@ -186,11 +298,24 @@ def scan_text(rel, text, deny=()):
             except ValueError:
                 continue
             if any(ip in net for net in PRIVATE_NETS):
+                if ip in allowed:
+                    if seen is not None:
+                        seen.add(ip)
+                    continue
                 out.append((n, "private network address", IP_ADVICE, line.strip()[:160]))
     return out
 
 
-def scan_tree(root, deny=()):
+def scan_tree(root, deny=(), allowed_address=()):
+    """Findings in the tree. `allowed_address` is the list from load_policy.
+
+    An entry that never silences a real private-network hit is itself a problem: a registration that
+    matches nothing has to be removed, so the exception cannot outlive the constant it names.
+    """
+    entries = []
+    for e in allowed_address or ():
+        entries.append({"address": e["address"], "ip": ipaddress.ip_address(e["address"]), "paths": e["paths"],
+                        "globs": [_compile_glob(p) for p in e["paths"]], "used": False})
     findings = []
     for rel in tracked_files(root):
         if rel.startswith(SKIP_PREFIXES):
@@ -211,8 +336,17 @@ def scan_tree(root, deny=()):
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for n, name, advice, line in scan_text(rel, text, deny):
+        norm = _norm_rel(rel)
+        applicable = [e for e in entries if any(g.search(norm) for g in e["globs"])]
+        seen = set()
+        for n, name, advice, line in scan_text(rel, text, deny, [e["ip"] for e in applicable], seen):
             findings.append("%s:%d: %s: %s   [%s]" % (rel, n, name, line, advice))
+        for e in applicable:
+            if e["ip"] in seen:
+                e["used"] = True
+    for e in entries:
+        if not e["used"]:
+            findings.append("allowed_address %s matches nothing (%s)" % (e["address"], ", ".join(e["paths"])))
     return findings
 
 
@@ -311,7 +445,7 @@ def main(argv=None):
     except DenyError as e:
         print("check-clean: %s" % e, file=sys.stderr)
         return 1
-    problems = scan_tree(root, deny) + check_examples(root) + check_root_docs(root) + check_submodules(root, policy)
+    problems = scan_tree(root, deny, policy["allowed_address"]) + check_examples(root) + check_root_docs(root) + check_submodules(root, policy)
     if not a.no_history:
         problems += check_commits(root, a.history, deny, policy["allowed_emails"])
     for p in problems:

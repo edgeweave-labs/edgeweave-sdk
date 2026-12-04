@@ -23,7 +23,7 @@ gen:
 	$(PY) contract/gen.py
 
 # The full output goes to $(BUILD)/test.log; only the last lines stay on the screen (when a test fails: its name and the reason)
-test: all
+test: check-clean all
 	@mkdir -p $(BUILD)
 	@$(PY) -W ignore::ResourceWarning -m unittest discover -s tests -t . > $(BUILD)/test.log 2>&1; rc=$$?; \
 	  if [ $$rc -ne 0 ]; then grep -E "^(ERROR|FAIL):" $(BUILD)/test.log | head -20; fi; tail -n 4 $(BUILD)/test.log; exit $$rc

@@ -10,4 +10,4 @@ This is the EdgeWeave SDK (contract, `link/`, `runtime/`, `scene/`, `firmware/no
 - **A scene that fails validation is rejected as a whole.** No trimming, no clamping.
 - Python 3 standard library only (plus Pillow where a tool needs it). Tests run with `python3 -m unittest` (no pytest): `make test`.
 - Put temporary files in a temporary directory and let tests remove what they create. Commit with a no-reply identity, never add generated attribution lines, do not push unless asked.
-- Never write a private word anywhere in the repository, not even split into pieces: `make check-clean` has no allow-list.
+- Never write a private word anywhere in the repository, not even split into pieces. Content has no allow-list in `make check-clean`; the only exception is a registered third-party protocol fixed address (`[[allowed_address]]` in tools/check_clean.toml: the exact address, the files, and the reason).
