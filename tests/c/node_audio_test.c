@@ -6,7 +6,7 @@
  * Reads commands from stdin, prints one JSON line per command for tests/test_node_audio.py:
  *   call <cap> <method> <hexargs|->   node_local_call, prints {"event":"call","rc":..,"out":hex}
  *   tick <ms>                          advance the fake clock (p_now steps by it)
- *   mic_drip 0|1                        0 = the next reads time out (no samples); 1 = samples come again
+ *   mic_drip 0|1                        0 = the next reads time out (no samples); 1 = samples come back
  *   quit
  * Datapoints the node publishes (level, ended) come out as {"event":"publish",...} through plat.on_publish.
  */
