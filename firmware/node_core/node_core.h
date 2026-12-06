@@ -326,6 +326,19 @@ typedef struct {
     /* screen_is_on（可為 NULL）：螢幕現在亮不亮（1／0）。電池模式（cfg.battery_mode）用它決定這一輪要不要繼續開著：
      *   螢幕亮著＝不收尾、不深睡；螢幕一滅就照常收尾。沒給就不會有電池模式的「亮著不睡」。 */
     int (*screen_is_on)(void *ctx);
+    /* audio.mic／audio.speaker 串流版（lite 節點；可為 NULL＝這台不提供，方法回 no_microphone／no_speaker）：
+     * 精簡版沒有 ew_system，app 跑在 Hub：錄音由 Hub 每 ~100ms 取一塊（read），播音由 Hub 一塊一塊送下來（chunk）。
+     * mic_start：開始錄音（max_seconds 上限秒數，0＝用平台預設）；回 0 成功、-1 忙或打不開（busy 由 node_core 先判，不必平台分）。
+     * mic_read：取一塊（1600 樣本 s16le＝3200 bytes；和契約 CHUNK 同）；回 1600（滿一塊）／0（timeout_ms 內沒滿）／<0（錯）。
+     * mic_level：最新音量 0-100（峰值佔比）；mic_stop：停。chunk：送一塊下去播（samples 樣本數）；回 0 成功、-1 失敗。
+     * stop 停播（永遠成功）；set_volume 記住＋套用（關著也記）。平台不必管 blob：位元組只經過，不存放。 */
+    int (*mic_start)(void *ctx, uint32_t max_seconds);
+    int (*mic_read)(void *ctx, int16_t *pcm1600, uint32_t timeout_ms);
+    int (*mic_level)(void *ctx, int *level_0_100);
+    int (*mic_stop)(void *ctx);
+    int (*speaker_chunk)(void *ctx, const int16_t *pcm, size_t samples);
+    int (*speaker_stop)(void *ctx);
+    int (*speaker_set_volume)(void *ctx, int vol_0_100);
     /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。
@@ -537,6 +550,12 @@ struct node {
 
     /* OTA 進行中（不持久；斷電或逾時就放棄，舊版照常） */
     int ota_active, ota_restart, ota_rescue, wired_again;
+    /* 串流錄音進行中（不持久；斷線就停，Hub 下次 start 重來）：
+     * rec_active＝錄音中；rec_t0＝開始的毫秒；rec_max_s＝上限秒；rec_ended_sent＝max 到時已發布 ended；
+     * rec_last_level_ms＝上次發布 level 的毫秒。播音不記狀態（chunk 隨到隨吃），只記下一個 seq。 */
+    int rec_active, rec_ended_sent;
+    uint32_t rec_t0, rec_max_s, rec_last_level_ms;
+    uint32_t spk_expect_seq;
     int hub_settled;                  /* node.sleep.settled 收到了（node_hub_settled）；每輪開頭歸零 */
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */

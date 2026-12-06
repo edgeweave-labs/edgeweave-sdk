@@ -1545,6 +1545,11 @@ local = true
   args   = {}
   result = { ok = "bool", error = "text?", blob = "Blob?", seconds = "float?", samples = "int?", rate = "int?" }
 
+  [capability."audio.mic".methods.read]
+  summary = "Streaming read (lite nodes without on-device blob storage): take the next recorded chunk, at most one chunk (3,200 bytes = 100 ms of 16 kHz 16 bit mono). The call blocks up to `timeout_ms` (default 1000, at most 30000) for a full chunk; `timeout: true` means nothing arrived in time. The bytes the node returns are the same ones the Hub stages for the recording's blob. Fails with not_recording when nothing was started."
+  args   = { timeout_ms = "int?" }
+  result = { ok = "bool", error = "text?", pcm = "bytes?", timeout = "bool?" }
+
   [capability."audio.mic".data.level]
   type = "MicLevel"                # while recording, at most once a second
   [capability."audio.mic".data.ended]
@@ -1566,9 +1571,14 @@ A board declares the kind only when its driver exists; a boot on which the drive
 permission = "speaker"
 local = true
   [capability."audio.speaker".methods.play]
-  summary = "Play the blob. `volume` (0 to 100) sets the volume first. Fails with busy when something plays or a recording is going on, with no_such_blob when the app does not hold that blob, with bad_args when it is not audio/pcm16 or has no whole sample, with unavailable when the speaker cannot start."
-  args   = { blob = "Blob", volume = "int?" }
+  summary = "Play the blob. `volume` (0 to 100) sets the volume first. Fails with busy when something plays or a recording is going on, with no_such_blob when the app does not hold that blob, with bad_args when it is not audio/pcm16 or has no whole sample, with unavailable when the speaker cannot start. Streaming nodes (no on-device blob storage) accept the call without `blob`: it only sets the volume and acknowledges, the sound itself arrives through `chunk`."
+  args   = { blob = "Blob?", volume = "int?" }
   result = { ok = "bool", error = "text?", seconds = "float?" }
+
+  [capability."audio.speaker".methods.chunk]
+  summary = "Streaming play (lite nodes): one recorded slice, `seq` counts from 0 (a chunk with seq 0 starts a new playback), `pcm` is raw audio/pcm16 (16 kHz, 16 bit, mono, little endian; at most 8,192 bytes). The node consumes the bytes as they arrive and keeps nothing; when no chunk arrives for a while it finishes and reports `ended` with why done. Fails with bad_seq when the sequence breaks, with busy when a recording is going on, with bad_chunk when the bytes are empty or not whole samples."
+  args   = { seq = "int", pcm = "bytes" }
+  result = { ok = "bool", error = "text?", received = "int?" }
 
   [capability."audio.speaker".methods.stop]
   summary = "Stop what plays and let its bytes go. Always ok: stopping nothing is not an error."
@@ -1899,17 +1909,17 @@ needs 是 app.toml 的 needs；own 是裝置自己的系統層提供的能力（
 summary = "Blobs from a device: begin, chunk, commit and abort. The bytes are held for the node that sent them until one forwarded call takes them."
 permission = "read"
   [capability."hub.blob".methods.begin]
-  summary = "Open a blob. id is the device's blob id; size the bytes to come (at most `max_bytes`, which the answer says); type is for the log. A blob of the same id that is still open is dropped first. Refused when the node already holds too many bytes (`busy: ...`)."
+  summary = "Open a blob. id is the device's blob id; size the bytes to come (at most `max_bytes`, which the answer says); type is for the log. A blob of the same id that is still open is dropped first. Refused when the node already holds too many bytes (`busy: ...`). Streaming open: size -1 means the total is not known yet (a recording whose length is decided by stop); chunks may keep coming until `max_bytes`, and commit takes the bytes actually received."
   args   = { id = "int", size = "int", type = "text?" }
   result = { ok = "bool", error = "text?", chunk_max = "int?", max_bytes = "int?" }
 
   [capability."hub.blob".methods.chunk]
-  summary = "The next bytes: `offset` has to be the number of bytes received so far (a chunk that is out of order drops the blob: bad_chunk)."
+  summary = "The next bytes: `offset` has to be the number of bytes received so far (a chunk that is out of order drops the blob: bad_chunk). On a streaming open (begin with size -1) the blob grows with the chunks, at most `max_bytes`."
   args   = { id = "int", offset = "int", data = "bytes" }
   result = { ok = "bool", error = "text?", received = "int?" }
 
   [capability."hub.blob".methods.commit]
-  summary = "All bytes are sent. `sha256` (hex) is the hash of the whole blob; a blob whose size or hash does not match is dropped (bad_blob). After a commit the blob can be named in the arguments of a call."
+  summary = "All bytes are sent. `sha256` (hex) is the hash of the whole blob; a blob whose size or hash does not match is dropped (bad_blob). On a streaming open the committed size is the bytes actually received. After a commit the blob can be named in the arguments of a call."
   args   = { id = "int", sha256 = "text?" }
   result = { ok = "bool", error = "text?" }
 
