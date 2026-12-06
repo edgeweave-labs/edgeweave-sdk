@@ -71,11 +71,11 @@ class ContractShape(unittest.TestCase):
         self.assertIn("page", caps["sys.app"]["methods"])
         self.assertIn("launch", caps["sys.app"]["methods"]["get"]["result"])
         self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]), {"ok", "error", "w", "h", "blob"})        # the bytes are a blob, never in the result
-        self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["start", "stop"])
+        self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["read", "start", "stop"])       # read: lite streaming (no on-device blob store); ew_system ignores it
         self.assertEqual(sorted(caps["audio.mic"]["data"]), ["ended", "level"])
-        self.assertEqual(sorted(caps["audio.speaker"]["methods"]), ["play", "set_volume", "stop"])
+        self.assertEqual(sorted(caps["audio.speaker"]["methods"]), ["chunk", "play", "set_volume", "stop"])   # chunk: lite streaming down; ew_system ignores it
         self.assertEqual(sorted(caps["audio.speaker"]["data"]), ["ended"])
-        self.assertEqual(caps["audio.speaker"]["methods"]["play"]["args"]["blob"], "Blob")             # the bytes are a blob, never an argument
+        self.assertEqual(caps["audio.speaker"]["methods"]["play"]["args"]["blob"], "Blob?")            # streaming nodes accept volume-only play (no blob to hand); on-device still requires the handle
         self.assertEqual(sorted(caps["camera.still"]["methods"]), ["cancel", "get", "take"])
         self.assertEqual(list(caps["camera.still"]["data"]), ["done"])
         self.assertIn("blob", caps["camera.still"]["methods"]["get"]["result"])       # the picture is a blob, never in the result

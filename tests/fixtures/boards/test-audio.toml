@@ -1,0 +1,33 @@
+# A tiny board with streaming audio for the SDK's own node_core tests (tests/c/node_audio_test.c).
+# Not a real board: board packs own the real profiles (the AI Passport node is boards/ai-passport-c3.toml in its pack).
+# display.scene is only there because node_core wants one screen; the audio caps are what the test drives.
+id   = "test-audio"
+name = "Test audio node (96x64 mono + mic + speaker)"
+chip = "esp32s3"
+flash_mb = 8
+psram_mb = 8
+source = "SDK test fixture"
+
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 96
+  height = 64
+  palette = ["white", "black"]
+  font_tiers = ["small", "medium", "large"]
+  max_elements = 16
+  max_mask_bytes = 768
+  refresh = "slow"
+  sleepy = false
+  ghost_hard = 1024
+  ghost_low = 512
+  partial_area_pct = 100
+
+[[capability]]
+id   = "mic"
+kind = "audio.mic"
+
+[[capability]]
+id   = "speaker"
+kind = "audio.speaker"

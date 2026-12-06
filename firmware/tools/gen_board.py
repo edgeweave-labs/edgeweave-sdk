@@ -35,6 +35,8 @@ FW_METHODS = {
     "sense.battery": [],
     "actuator.led": ["set"],
     "audio.tone": ["play"],
+    "audio.mic": ["start", "read", "stop"],
+    "audio.speaker": ["play", "chunk", "stop", "set_volume"],
     "node.sleep": ["hint", "status", "hold", "settled"],
     "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue", "last_crash", "ack_crash", "trial_log", "ack_trial_log"],
     "sys.log": ["tail"],

@@ -2374,6 +2374,334 @@ static int rpc_calibration_reset(node *n, const rpc_req *q)
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
+/* ------------------------------------------------------------ audio.mic／audio.speaker 串流版（lite 節點） */
+
+#define AUDIO_CHUNK_SAMPLES 1600u
+#define AUDIO_CHUNK_BYTES   (AUDIO_CHUNK_SAMPLES * 2u)
+#define AUDIO_READ_TIMEOUT_DEFAULT_MS 1000u
+#define AUDIO_READ_TIMEOUT_MAX_MS     5000u
+#define AUDIO_REC_MAX_S_MAX 3600u
+#define AUDIO_LEVEL_MS 1000u
+#define AUDIO_SPK_IDLE_MS 500u
+#define AUDIO_CHUNK_BYTES_MAX 8192u
+
+/* 錄音的 ended 數據點（why 目前只有 max；error 由 Hub 的讀寫失敗體現，不經這裡）。 */
+static int publish_mic_ended(node *n, const char *why)
+{
+    ncbor_w w;
+
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "why");
+    ncbor_w_text(&w, why);
+    return publish_data(n, "audio.mic", "ended", n->out, w.len);
+}
+
+/* 錄音中的音量數據點（最多一秒一則，由呼叫端節流）。 */
+static int publish_mic_level(node *n, int level, uint32_t elapsed_ms)
+{
+    ncbor_w w;
+
+    ncbor_w_init(&w, n->out, sizeof(n->out));
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "level");
+    ncbor_w_int(&w, (int64_t)level);
+    ncbor_w_text(&w, "seconds");
+    ncbor_w_f64(&w, (double)elapsed_ms / 1000.0);
+    return publish_data(n, "audio.mic", "level", n->out, w.len);
+}
+
+/* 錄音到期或該報 level：mic 相關入口與 run_cycle 共用。持鎖呼叫（和 publish_button 一族同）。
+ * 到期：發布 ended、停平台錄音、清 rec_active（Hub 下一次 read 會拿到 not_recording）。 */
+static void rec_tick(node *n)
+{
+    uint32_t t;
+
+    if (!n->rec_active) {
+        return;
+    }
+    t = now(n);
+    if (!n->rec_ended_sent && (uint32_t)(t - n->rec_t0) >= n->rec_max_s * 1000u) {
+        n->rec_ended_sent = 1;
+        n->rec_active = 0;
+        if (n->plat.mic_stop != NULL) {
+            n->plat.mic_stop(n->plat.ctx);
+        }
+        (void)publish_mic_ended(n, "max");
+    } else if (n->rec_active && (uint32_t)(t - n->rec_last_level_ms) >= AUDIO_LEVEL_MS) {
+        int level = 0;
+        if (n->plat.mic_level != NULL && n->plat.mic_level(n->plat.ctx, &level) == 0 &&
+            level >= 0 && level <= 100) {
+            n->rec_last_level_ms = t;
+            (void)publish_mic_level(n, level, t - n->rec_t0);
+        }
+    }
+}
+
+static int rpc_mic_start(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = 0;
+    int have = 0;
+    char err[96];
+
+    if (n->plat.mic_start == NULL || n->plat.mic_read == NULL || n->plat.mic_stop == NULL) {
+        return reply_error(n, q->id, "no_microphone: this node cannot record");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "max_seconds")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: max_seconds"); }
+            have = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!have) {
+        v = 30;
+    }
+    if (v < 1 || v > (int64_t)AUDIO_REC_MAX_S_MAX) {
+        snprintf(err, sizeof(err), "bad_args: max_seconds must be an integer from 1 to %u (got %lld)", AUDIO_REC_MAX_S_MAX, (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    rec_tick(n);   /* 上一段到期沒清的，先結掉（ended 已發布），再開新的 */
+    if (n->rec_active) {
+        return reply_ok_flag(n, q->id, 0, "busy: a recording is going on");
+    }
+    if (n->plat.mic_start(n->plat.ctx, (uint32_t)v) != 0) {
+        return reply_ok_flag(n, q->id, 0, "unavailable: the microphone cannot be opened");
+    }
+    n->rec_active = 1;
+    n->rec_ended_sent = 0;
+    n->rec_t0 = now(n);
+    n->rec_max_s = (uint32_t)v;
+    n->rec_last_level_ms = n->rec_t0;
+    {
+        ncbor_w w;
+        reply_head(&w, n, q->id, 2);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        ncbor_w_text(&w, "max_seconds");
+        ncbor_w_uint(&w, (uint64_t)v);
+        if (w.overflow) {
+            return reply_error(n, q->id, "internal: reply buffer");
+        }
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+}
+
+static int rpc_mic_read(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = (int64_t)AUDIO_READ_TIMEOUT_DEFAULT_MS;
+    int16_t pcm[AUDIO_CHUNK_SAMPLES];
+    int got;
+    char err[96];
+
+    if (n->plat.mic_read == NULL) {
+        return reply_error(n, q->id, "no_microphone: this node cannot record");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "timeout_ms")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: timeout_ms"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (v < 0 || v > (int64_t)AUDIO_READ_TIMEOUT_MAX_MS) {
+        snprintf(err, sizeof(err), "bad_args: timeout_ms must be an integer from 0 to %u (got %lld)", AUDIO_READ_TIMEOUT_MAX_MS, (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    rec_tick(n);
+    if (!n->rec_active) {
+        return reply_ok_flag(n, q->id, 0, "not_recording: nothing was started");
+    }
+    got = n->plat.mic_read(n->plat.ctx, pcm, (uint32_t)v);
+    if (got < 0) {
+        return reply_ok_flag(n, q->id, 0, "mic_failed: the microphone failed");
+    }
+    {
+        ncbor_w w;
+        reply_head(&w, n, q->id, 2u);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        if (got > 0) {
+            ncbor_w_text(&w, "pcm");
+            ncbor_w_bytes(&w, (const uint8_t *)pcm, (size_t)got * 2u);
+        } else {
+            ncbor_w_text(&w, "timeout");
+            ncbor_w_bool(&w, 1);
+        }
+        if (w.overflow) {
+            return reply_error(n, q->id, "internal: reply buffer");
+        }
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+}
+
+static int rpc_mic_stop(node *n, const rpc_req *q)
+{
+    rec_tick(n);
+    if (!n->rec_active && !n->rec_ended_sent) {
+        return reply_ok_flag(n, q->id, 0, "not_recording: nothing was started");
+    }
+    /* 自動停過的（ended 已發布）： Hub 手上的塊就是全部，這裡只回 ok。 */
+    n->rec_active = 0;
+    if (n->plat.mic_stop != NULL) {
+        n->plat.mic_stop(n->plat.ctx);
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_speaker_play(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t volume = -1;
+    int have_blob = 0;
+
+    if (n->plat.speaker_set_volume == NULL && n->plat.speaker_chunk == NULL && n->plat.speaker_stop == NULL) {
+        return reply_error(n, q->id, "no_speaker: this node cannot play");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "volume")) {
+            if (ncbor_r_int(&r, &volume) != 0) { return reply_error(n, q->id, "bad_args: volume"); }
+        } else if (ncbor_text_is(k, kl, "blob")) {
+            have_blob = 1;
+            if (ncbor_r_skip(&r) != 0) { return reply_error(n, q->id, "bad_args"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (n->rec_active) {
+        return reply_ok_flag(n, q->id, 0, "busy: a recording is going on");
+    }
+    if (volume >= 0) {
+        if (volume > 100) {
+            return reply_ok_flag(n, q->id, 0, "bad_args: volume must be an integer from 0 to 100");
+        }
+        if (n->plat.speaker_set_volume != NULL) {
+            n->plat.speaker_set_volume(n->plat.ctx, (int)volume);
+        }
+    }
+    if (have_blob) {
+        /* 串流節點沒有裝置端 blob 倉：帶 handle 的 play 到不了這裡（Hub 的 take 會先把它展開成位元組而對不上契約）。
+         * 真送到的話，明確拒絕，不吞。 */
+        return reply_ok_flag(n, q->id, 0, "no_such_blob: streaming nodes take chunks, not handles");
+    }
+    n->spk_expect_seq = 0;
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_speaker_chunk(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t seq = -1;
+    const uint8_t *pcm = NULL;
+    size_t pcm_len = 0;
+
+    if (n->plat.speaker_chunk == NULL) {
+        return reply_error(n, q->id, "no_speaker: this node cannot play");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "seq")) {
+            if (ncbor_r_int(&r, &seq) != 0) { return reply_error(n, q->id, "bad_args: seq"); }
+        } else if (ncbor_text_is(k, kl, "pcm")) {
+            if (ncbor_r_bytes(&r, &pcm, &pcm_len) != 0) { return reply_error(n, q->id, "bad_args: pcm"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (seq < 0 || pcm == NULL || pcm_len == 0u || (pcm_len & 1u) != 0u || pcm_len > AUDIO_CHUNK_BYTES_MAX) {
+        return reply_ok_flag(n, q->id, 0, "bad_chunk: pcm must be whole samples, 2 to 8192 bytes");
+    }
+    if (n->rec_active) {
+        return reply_ok_flag(n, q->id, 0, "busy: a recording is going on");
+    }
+    if ((uint64_t)seq != (uint64_t)n->spk_expect_seq) {
+        char err[96];
+        snprintf(err, sizeof(err), "bad_seq: expected chunk %lu (got %lld)", (unsigned long)n->spk_expect_seq, (long long)seq);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    if (n->plat.speaker_chunk(n->plat.ctx, (const int16_t *)pcm, pcm_len / 2u) != 0) {
+        return reply_ok_flag(n, q->id, 0, "speaker_failed: the speaker failed");
+    }
+    n->spk_expect_seq++;
+    {
+        ncbor_w w;
+        reply_head(&w, n, q->id, 2);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        ncbor_w_text(&w, "received");
+        ncbor_w_uint(&w, (uint64_t)n->spk_expect_seq);
+        if (w.overflow) {
+            return reply_error(n, q->id, "internal: reply buffer");
+        }
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+}
+
+static int rpc_speaker_stop(node *n, const rpc_req *q)
+{
+    n->spk_expect_seq = 0;
+    if (n->plat.speaker_stop != NULL) {
+        n->plat.speaker_stop(n->plat.ctx);
+    }
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
+static int rpc_speaker_volume(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t v = -1;
+    char err[96];
+
+    if (n->plat.speaker_set_volume == NULL) {
+        return reply_error(n, q->id, "no_speaker: this node cannot play");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "percent")) {
+            if (ncbor_r_int(&r, &v) != 0) { return reply_error(n, q->id, "bad_args: percent"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (v < 0 || v > 100) {
+        snprintf(err, sizeof(err), "bad_args: percent must be an integer from 0 to 100 (got %lld)", (long long)v);
+        return reply_ok_flag(n, q->id, 0, err);
+    }
+    n->plat.speaker_set_volume(n->plat.ctx, (int)v);
+    return reply_ok_flag(n, q->id, 1, NULL);
+}
+
 /* ------------------------------------------------------------ actuator.led／audio.tone（簡單輸出） */
 
 /* color 是不是能力 spec 的 colors 清單裡的一個（spec 是 CBOR map，colors 是文字陣列） */
@@ -2543,6 +2871,23 @@ static int dispatch_req(node *n, const rpc_req *q)
         const node_cap_desc *tone_cap = cap_of_kind(n, "audio.tone");
         if (led_cap != NULL && strcmp(q->cap, led_cap->id) == 0 && strcmp(q->method, "set") == 0) { return rpc_led_set(n, q, led_cap); }
         if (tone_cap != NULL && strcmp(q->cap, tone_cap->id) == 0 && strcmp(q->method, "play") == 0) { return rpc_tone_play(n, q); }
+    {
+        const node_cap_desc *mic_cap = cap_of_kind(n, "audio.mic");
+        if (mic_cap != NULL && strcmp(q->cap, mic_cap->id) == 0) {
+            if (strcmp(q->method, "start") == 0) { return rpc_mic_start(n, q); }
+            if (strcmp(q->method, "read") == 0) { return rpc_mic_read(n, q); }
+            if (strcmp(q->method, "stop") == 0) { return rpc_mic_stop(n, q); }
+        }
+    }
+    {
+        const node_cap_desc *spk_cap = cap_of_kind(n, "audio.speaker");
+        if (spk_cap != NULL && strcmp(q->cap, spk_cap->id) == 0) {
+            if (strcmp(q->method, "play") == 0) { return rpc_speaker_play(n, q); }
+            if (strcmp(q->method, "chunk") == 0) { return rpc_speaker_chunk(n, q); }
+            if (strcmp(q->method, "stop") == 0) { return rpc_speaker_stop(n, q); }
+            if (strcmp(q->method, "set_volume") == 0) { return rpc_speaker_volume(n, q); }
+        }
+    }
     }
     {
         const node_cap_desc *touch_cap = cap_of_kind(n, "input.touch");
@@ -3726,6 +4071,12 @@ static int node_cycle_once(node *n)
                 (void)publish_touch(n, kind, x, y);
                 unlock_(n);
             }
+        }
+        if (!n->ota_active && n->rec_active) {
+            /* 串流錄音中：到期自動停＋發布 ended，每秒發布一次 level（和觸控同一條理由：OTA 收韌體時不做）。 */
+            lock_(n);
+            rec_tick(n);
+            unlock_(n);
         }
         if (!n->ota_active) {
             remote_flush(n);                     /* 裝置上的 app 排著的呼叫與訂閱（OTA 收韌體時不送：和按鍵、觸控同一個理由） */
