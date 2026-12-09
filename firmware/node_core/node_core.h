@@ -118,6 +118,31 @@ typedef struct {
     int more;
 } node_trial;
 
+/* ---- sys.debug 的狀態與除錯 log 讀取結果（平台的 debug_* 填；形狀同 node_trial，boot 取代 version／app／reset）---- */
+#define NODE_DEBUG_BY 32u                /* by 的容量（含 NUL） */
+#define NODE_DEBUG_FROM 16u              /* from 的容量（含 NUL） */
+typedef struct {
+    int enabled;                     /* 現在開著嗎 */
+    int on_power;                    /* 平台判定的接電源與否（偵測不到給 0） */
+    uint32_t budget_left_min;        /* 電池額度剩幾分鐘 */
+    char by[NODE_DEBUG_BY];          /* 上次打開的人；have_opener＝0 時是空字串 */
+    char from[NODE_DEBUG_FROM];      /* 來源 */
+    uint32_t at;                     /* 上次打開的時間（epoch 秒或單調秒，平台一致即可） */
+    int have_opener;
+    int have_flash;                  /* flash_used／flash_size 有意義時＝1 */
+    uint32_t flash_used, flash_size;
+} node_debug_status;
+
+typedef struct {
+    uint32_t id;                      /* 這一段的身分（不為 0）；ack_log 帶它回來 */
+    uint32_t boot;                    /* 這一次開機的序號（boots） */
+    uint32_t size;                    /* 整段 log 的位元組數 */
+    uint32_t omitted;                 /* 中間被環蓋掉的位元組數 */
+    uint32_t len;                     /* 這一頁文字的位元組數（整行，每行以 \n 結尾） */
+    uint32_t next;                    /* 下一頁的 offset */
+    int more;
+} node_debug_log;
+
 /* ---- display_present_ex 的刷新指示（node_refresh_decide 的結果）：整頁或局部 */
 typedef struct {
     int partial;                      /* 1＝只驅動 rect 這個視窗；0＝整頁（rect 就是整頁） */
@@ -180,6 +205,8 @@ typedef struct {
     uint32_t ip_ms[NODE_IP_LOG];      /* 無線電啟動到拿到 IP 花的毫秒 */
     int ip_direct[NODE_IP_LOG];       /* 1＝直連上次的基地台（沒有掃描） */
     node_lat_record lat;              /* 互動延遲（契約 PowerRecord.lat）：不是累計值，是自上一次成功回報以來的量；全 0＝這段期間沒有互動，woke 不帶 lat */
+    int has_current;                  /* 1＝這次量到了電池電流（current_ma 有意義；契約 PowerRecord.current_ma，放電為負、充電為正） */
+    int current_ma;
 } node_power_record;
 
 /* ---- 一輪連線沒成功的原因（woke 的 fail_log，契約 FailCode／FailEntry）：RAM 裡最近幾筆，不寫 flash；成功送出 woke 之後清掉（Hub 已經收到）。
@@ -356,6 +383,14 @@ typedef struct {
      * trial_ack：清掉 id 對得上的那一份，回 1；現在沒有、或現在的是另一份（id 對不上）回 0，什麼都不動；清不掉回 -1。 */
     int (*trial_read)(void *ctx, uint32_t offset, char *text, size_t cap, node_trial *out);
     int (*trial_ack)(void *ctx, uint32_t id);
+    /* Debug Mode（sys.debug；各 hook 可為 NULL＝這台不支援那個方法，不宣告、不假裝）：
+     * debug_status：填 *out 回 0。debug_enable（minutes≤0＝預設 30、用平台的上限夾住）：打開或覆蓋重開，回 0；*left_min 填剩餘額度（分鐘）。
+     * debug_disable：關閉（已關著也回 0）。debug_read／debug_ack 的語意同 trial_read／trial_ack（一段已收尾的開機 log；還在寫回 0＝沒有）。 */
+    int (*debug_status)(void *ctx, node_debug_status *out);
+    int (*debug_enable)(void *ctx, int32_t minutes, const char *by, const char *from, uint32_t *left_min);
+    int (*debug_disable)(void *ctx, const char *by, const char *from);
+    int (*debug_read)(void *ctx, uint32_t offset, char *text, size_t cap, node_debug_log *out);
+    int (*debug_ack)(void *ctx, uint32_t id);
     /* ble_addr（可為 NULL＝這台不報）：這台在藍牙上廣播用的位址，寫進 out（"AA:BB:CC:DD:EE:FF"：大寫、冒號，cap 至少 18 位元組含結尾的 NUL），回 0；給不出（沒有藍牙、位址是會變的隨機位址）回非 0。
      * manifest 的選填欄位 ble 帶它：主機的藍牙橋靠 Hub 清單裡的位址找裝置，裝置自己報到就不必手動登記。只有位址固定的平台該給：會變的位址登記了也找不到。每次宣告（每個 session）問一次，不能依賴藍牙已經在跑。 */
     int (*ble_addr)(void *ctx, char *out, size_t cap);
@@ -595,6 +630,8 @@ struct node {
     node_logline log_lines[NODE_LOG_TAIL_MAX];
     node_crash crash;                 /* sys.firmware.last_crash 的工作區（同上，不放 stack） */
     node_trial trial;                 /* sys.firmware.trial_log 的結果欄位（文字放 log_text：同一把鎖下的 RPC 不會同時用） */
+    node_debug_log dbglog;            /* sys.debug.log 的結果欄位（文字一樣放 log_text） */
+    node_debug_status dbgstat;        /* sys.debug.status 的結果（同上，RPC 期間用） */
 };
 
 /* How many bytes the framebuffer of this board needs: width*height (one byte per pixel), plus the room of the panel picture in RAM: the packed frame the next present is compared with (1, 2, 4 or

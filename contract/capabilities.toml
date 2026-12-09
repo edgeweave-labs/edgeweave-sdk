@@ -226,6 +226,9 @@
 #   - Manifest 加選填的 ble（text?：這台在藍牙上廣播用的位址，「AA:BB:CC:DD:EE:FF」大寫、冒號；平台給得出固定的位址才帶，給不出就省略，不寫成空字串）。主機的藍牙橋只找 Hub 清單裡有 ble 位址的裝置，位址以前只能手動登記；
 #     Hub 看到 manifest 帶 ble 就自動登記（平台 hub/devices.py，手動登記的仍優先，不同就留著提示）。contract_version 4 還沒出版，放進 4，不升到 5。
 #   全是選用欄位與新名字：依 docs/capability-contract.md 的演進規則，contract_version 加一；看到節點宣告的版本較新的 Hub 容忍並略過不認得的欄位，舊 Hub（沒有這條規則的）會拒絕帶新欄位的 woke 與 manifest：先更新 Hub 再更新韌體。
+# 裝置除錯模式（Debug Mode；kb 規格/EdgeWeave-裝置除錯模式）：
+#   - 新增 sys.debug（節點宣告：status／enable／disable 管開關與電池額度；log／ack_log 分頁讀存在 flash 的除錯 log、Hub 存好才 ack，形狀同 sys.firmware.trial_log）：新的能力種類，沒宣告它的節點照舊，所以 contract_version 不變。
+#   - PowerRecord 加選用的 current_ma（int?：電池電流 mA，正在放電為負、充電為正的慣例由節點端定義；讀不到就省略）：舊韌體不帶，contract_version 不變。
 contract_version = 4
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -692,6 +695,7 @@ permission = "control"
 
 [types.PowerRecord]
 mv        = "int"          # 電池電壓（mV）
+current_ma = "int?"       # 電池電流（mA）：放電為負、充電為正；這台沒有電流計就省略；舊韌體不帶
 pct       = "int?"         # 電量百分比；讀不到就省略
 vbus      = "bool?"        # 有沒有外部供電；讀不到就省略
 awake_ms  = "list<int>"    # 自開機起累計、醒著的毫秒，依用途分四層：[T0 時鐘每分鐘, T1 同步, T2 使用者, T3 維護（OTA 等）]
@@ -1057,6 +1061,45 @@ epoch 是這塊緩衝的身分（每次開機不同、不為 0）：第一次問
 [types.LogLine]
 seq  = "int"     # 這一行的序號（從 1 起，只增不減；重開機後繼續累加，只有斷電、緩衝被判定壞掉時才從 1 重來）
 text = "text"    # 不含換行；ASCII、最多 200 字元
+
+# ---------------------------------------------------------------- 裝置除錯模式（Debug Mode）
+# 一個狀態、主人是裝置：開關、電池額度、誰開的都存在裝置自己的 NVS，重開機後還在，到期由裝置自己關。
+# 接電源（vbus）時額度暫停、不倒數；用電池才扣（預設 30 分、最長 240 分），扣到 0 或電量低於 20% 自動關。
+# 開著時裝置不深睡、log 等級調高、關鍵流程寫進 flash 除錯區（只寫開機、連線、安裝、權限、設定、OTA）；Hub 經 log／ack_log 收存（形狀同試開機 log）。
+[capability."sys.debug"]
+summary = "裝置除錯模式：status 看開關、接電源與否、電池剩餘分鐘、誰從哪裡何時打開；enable 以電池分鐘額度打開（預設 30、最長 240，接電源不倒數）；disable 關閉並留紀錄；log／ack_log 分頁讀 flash 裡的一段除錯 log（Hub 存好才 ack）。"
+permission = "control"
+  [capability."sys.debug".methods.status]
+  summary = """enabled＝現在開著嗎。on_power＝裝置判定這台現在算不算接電源（偵測不到的一律 false，當成用電池——判錯只會提早關）。
+budget_left_min＝電池額度剩幾分鐘（接電源時是暫停的數字；沒開過是 0）。by／from／at＝上次打開的人、來源（cli／workbench／device）與時間（epoch 秒，時鐘不可信時是裝置的單調秒）；從沒打開過就省略。
+flash_used／flash_size＝除錯 log 區用量（位元組，讀不到就省略）。"""
+  args   = {}
+  result = { enabled = "bool", on_power = "bool", budget_left_min = "int", by = "text?", from = "text?", at = "int?", flash_used = "int?", flash_size = "int?" }
+
+  [capability."sys.debug".methods.enable]
+  summary = """用電池分鐘額度打開（或覆蓋重開：重新給滿、紀錄改成這次的人）。minutes 省略或 ≤0 時用預設 30，超過 240 夾到 240。
+by 是誰（CLI 是主機使用者名、工作台先記來源位址、裝置本機記「裝置本機」）、from 是 cli／workbench／device。回 ok；不支援的節點回 error 以 not_supported 開頭。"""
+  args   = { minutes = "int?", by = "text", from = "text" }
+  result = { ok = "bool", error = "text?", budget_left_min = "int?" }
+
+  [capability."sys.debug".methods.disable]
+  summary = """關閉除錯模式（誰開的都能關）；by／from 記下是誰關的。已關著也回 ok。"""
+  args   = { by = "text", from = "text" }
+  result = { ok = "bool", error = "text?" }
+
+  [capability."sys.debug".methods.log]
+  summary = """一段已收尾的開機除錯 log（Debug Mode 開著那次開機寫進 flash 的關鍵流程）：還在寫（這次開機還沒結束）時 present＝false。
+args.offset 是邏輯串流的位元組位置（預設 0，用上一頁的 next）。lines 是從 offset 起的整行文字，一頁最多約 2400 位元組；more＝後面還有。
+id 是這一段的身分（不為 0，ack_log 帶它回來）；boot 是這一次開機的序號（sys.status 的 boots）；size 是整段位元組數；omitted 是中間被環形保存蓋掉的位元組數（0＝全部都在）。
+讀它不清除任何東西，Hub 存好之後呼叫 ack_log 才清；有新的一段就由新的取代舊的（不留兩份）。沒有除錯 log 區的板子不宣告 log／ack_log；萬一被呼叫，回 error 以 not_supported 開頭。"""
+  args   = { offset = "int?" }
+  result = { present = "bool", id = "int?", boot = "int?", size = "int?", omitted = "int?", next = "int?", more = "bool?", lines = "list<text>?" }
+
+  [capability."sys.debug".methods.ack_log]
+  summary = """Hub 已經把 log 的這一段存好：清掉 id 對得上的那一段（cleared＝true）。現在沒有、或現在的是另一段（id 對不上）就什麼都不動，cleared＝false。
+清不掉回 error（證據還在，下次再讀）。沒有除錯 log 區的板子不宣告它；萬一被呼叫，回 error 以 not_supported 開頭。"""
+  args   = { id = "int" }
+  result = { ok = "bool", cleared = "bool" }
 
 # ---------------------------------------------------------------- 裝置本機的系統層
 

@@ -63,7 +63,7 @@ class Shell(ctypes.Structure):
 class PowerInput(ctypes.Structure):
     """ew_power_input（power_policy.h）。profile 是這台裝置的數字（PowerProfile 的位址）。"""
     _fields_ = [("profile", ctypes.c_void_p), ("idle_ms", ctypes.c_uint32), ("since_wake_ms", ctypes.c_uint32), ("standby_min", ctypes.c_uint32),
-                ("on_usb", ctypes.c_int), ("ota_active", ctypes.c_int), ("keep_awake", ctypes.c_int),
+                ("on_usb", ctypes.c_int), ("ota_active", ctypes.c_int), ("keep_awake", ctypes.c_int), ("debug_active", ctypes.c_int),
                 ("in_standby", ctypes.c_int), ("wake", ctypes.c_int), ("lock_ready", ctypes.c_int), ("hub_settled", ctypes.c_int),
                 ("screen_busy", ctypes.c_int), ("sync_window", ctypes.c_int), ("lock_redrawn", ctypes.c_int), ("sync_mode", ctypes.c_int),
                 ("battery_pct", ctypes.c_int), ("clock_paused", ctypes.c_int), ("ms_to_minute", ctypes.c_uint32), ("standby_ms", ctypes.c_uint32)]

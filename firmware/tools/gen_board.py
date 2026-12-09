@@ -40,6 +40,7 @@ FW_METHODS = {
     "node.sleep": ["hint", "status", "hold", "settled"],
     "sys.firmware": ["status", "begin", "chunk", "finish", "abort", "restart", "rescue", "last_crash", "ack_crash", "trial_log", "ack_trial_log"],
     "sys.log": ["tail"],
+    "sys.debug": ["status", "enable", "disable", "log", "ack_log"],   # Debug Mode（node_core 分派；狀態與 flash 由平台 hook 給，見 node_core.h 的 debug_*）
     "sys.clock": ["now"],
     "ui.widget": ["publish", "clear"],        # list／get／place／reset 只給裝置自己的系統 app，不經網路
     "sys.install": ["list", "status", "begin", "chunk", "commit", "abort", "remove", "rollback"],   # Hub 推送安裝（firmware/ew_system/install.c，經 ext_call）

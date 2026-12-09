@@ -1192,6 +1192,7 @@ void ew_install_step(ew_system *s)
     in->state = INST_RUNNING;
     op = in->op;
     ew_unlock(s);
+    ew_logf(s, "install: %s %s start", k_op_name[op], in->id);   /* 除錯 log 的一步一行（常駐 INFO）：開始、成敗原因、權限、完成，Debug Mode 開著時這些行進 flash */
     d = ew_app_find(s, in->id);
     if (d != NULL) {
         snprintf(name, sizeof(name), "%s", d->name);
@@ -1208,6 +1209,7 @@ void ew_install_step(ew_system *s)
         do_remove(s);
     }
     if (rc != 0) {
+        ew_logf(s, "install: %s %s failed: %s", k_op_name[op], in->id, why);
         ew_lock(s);
         in->state = INST_FAILED;
         snprintf(in->res_op, sizeof(in->res_op), "%s", k_op_name[op]);
@@ -1244,7 +1246,10 @@ void ew_install_step(ew_system *s)
             for (p = 0; p < EW_PERM_COUNT; ++p) {          /* 安裝時選好的權限（自動、先問我、不允許）；沒指定的維持預設（先問我） */
                 if (in->perms[p] >= 0) {
                     if (ew_perm_set(s, d, (int)p, in->perms[p]) != 0) {   /* 不能吞掉：權限沒存好，owner 要看得到 */
+                        ew_logf(s, "install: permission %s of %s FAILED to save", ew_perm_name((int)p), in->id);
                         note(s, "權限沒存好", d->name, ew_perm_name((int)p));
+                    } else {
+                        ew_logf(s, "install: permission %s of %s saved", ew_perm_name((int)p), in->id);
                     }
                 }
             }
@@ -1254,6 +1259,7 @@ void ew_install_step(ew_system *s)
         }
     }
     (void)has_prev;
+    ew_logf(s, "install: %s %s done", k_op_name[op], in->id);
     ew_lock(s);
     in->state = INST_DONE;
     snprintf(in->res_op, sizeof(in->res_op), "%s", k_op_name[op]);

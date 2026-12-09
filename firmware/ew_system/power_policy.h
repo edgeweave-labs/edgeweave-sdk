@@ -73,6 +73,7 @@ typedef struct {
     int on_usb;                /* VBUS 有輸入 */
     int ota_active;            /* OTA 進行中 */
     int keep_awake;            /* 前景 app 要求保持清醒 */
+    int debug_active;          /* Debug Mode（sys.debug）開著：不進待機、不深睡，和 keep_awake 同一層（電源政策的「除錯中」輸入） */
     int in_standby;            /* 目前鎖著（待機頁已請求；系統層擁有這個狀態，電源迴圈只問不記） */
     int wake;                  /* 這次醒來是誰叫的：EW_WAKE_TIMER（計時器）、EW_WAKE_USER（碰螢幕；light sleep 之後鎖定畫面等他拖滑桿）、EW_WAKE_BOOT（深睡醒來的開機） */
     int lock_ready;            /* 鎖定畫面（待機頁）已經在畫面上；請求了還沒畫好＝0（只在 in_standby 時有意義） */

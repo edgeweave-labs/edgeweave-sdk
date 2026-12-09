@@ -44,6 +44,7 @@ typedef struct {
     int (*write)(void *ctx, uint32_t off, const void *buf, size_t len);       /* 0＝成功；只把 1 寫成 0，呼叫者保證寫的地方已抹過；一次不跨 page */
     int (*erase)(void *ctx, uint32_t off);                                   /* 0＝成功；抹 off 開始的一個 sector（off 是 EW_TL_SECTOR 的倍數） */
     uint32_t size;                                                           /* 區域大小（EW_TL_SECTOR 的整數倍） */
+    int (*erase_gate)(void *ctx);                                          /* 可為 NULL：內容 sector 抹除前的閘（除錯 log 的每小時上限）。回 0＝這一輪先不抹、晚點再來（不算 io_error、不寫壞）；NULL＝永遠准。控制 sector 的抹除不經過這道閘。 */
 } ew_tl_flash;
 
 /* 遠端 log 的讀取（和 node_core 的 log_tail 同語意，文字是「整行、每行以 \n 結尾」串在一起）：回序號 after 之後的行（after＝0、epoch＝0 從最舊的開始）；has_after 永遠是 1。

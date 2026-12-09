@@ -756,6 +756,13 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
         if (strcmp(method, "trial_log") == 0) { return n->plat.trial_read != NULL; }
         if (strcmp(method, "ack_trial_log") == 0) { return n->plat.trial_ack != NULL; }
     }
+    if (strcmp(c->kind, "sys.debug") == 0) {
+        if (strcmp(method, "status") == 0) { return n->plat.debug_status != NULL; }
+        if (strcmp(method, "enable") == 0) { return n->plat.debug_enable != NULL; }
+        if (strcmp(method, "disable") == 0) { return n->plat.debug_disable != NULL; }
+        if (strcmp(method, "log") == 0) { return n->plat.debug_read != NULL; }
+        if (strcmp(method, "ack_log") == 0) { return n->plat.debug_ack != NULL; }
+    }
     return 1;
 }
 
@@ -1012,7 +1019,7 @@ static int publish_woke(node *n, int reason)
         ncbor_w_text(&w, "power");
         nlat = lat_entries(&pw.lat);
         nwhy = lat_why_entries(&pw.lat);
-        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0) + (pw.has_win ? 1 : 0) + (pw.has_win && pw.ip_n > 0u ? 1 : 0));
+        ncbor_w_map(&w, 7 + (pw.pct >= 0 ? 1 : 0) + (pw.vbus >= 0 ? 1 : 0) + (nlat > 0u ? 1 : 0) + (nwhy > 0u ? 1 : 0) + (pw.has_win ? 1 : 0) + (pw.has_win && pw.ip_n > 0u ? 1 : 0) + (pw.has_current ? 1 : 0));
         ncbor_w_text(&w, "mv");
         ncbor_w_uint(&w, pw.mv);
         if (pw.pct >= 0) {
@@ -1038,6 +1045,10 @@ static int publish_woke(node *n, int reason)
         ncbor_w_uint(&w, pw.wakes);
         ncbor_w_text(&w, "wifi_ms");
         ncbor_w_uint(&w, pw.wifi_ms);
+        if (pw.has_current) {                     /* 電池電流（契約 PowerRecord.current_ma）：放電為負、充電為正；量不到就省略 */
+            ncbor_w_text(&w, "current_ma");
+            ncbor_w_int(&w, pw.current_ma);
+        }
         if (pw.has_win) {                     /* the sync windows: how many reached the Hub, and how long the IP took in the last few (a platform of the version before does not report them) */
             const uint32_t ipn = pw.ip_n < NODE_IP_LOG ? pw.ip_n : NODE_IP_LOG;
 
@@ -2039,6 +2050,258 @@ static int rpc_fw_ack_trial_log(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
+/* ------------------------------------------------------------ sys.debug（除錯模式） */
+
+static void dbg_copy_text(char *dst, size_t cap, const char *src, size_t len)
+{
+    size_t n = len < cap - 1u ? len : cap - 1u;
+
+    if (n > 0u) {
+        memcpy(dst, src, n);
+    }
+    dst[n] = '\0';
+}
+
+static int rpc_debug_status(node *n, const rpc_req *q)
+{
+    ncbor_w w;
+    unsigned pairs = 3u;
+    node_debug_status *s;
+
+    if (n->plat.debug_status == NULL) {
+        return reply_error(n, q->id, "not_supported: this node has no debug mode");
+    }
+    s = &n->dbgstat;
+    memset(s, 0, sizeof(*s));
+    if (n->plat.debug_status(n->plat.ctx, s) != 0) {
+        return reply_error(n, q->id, "debug_unreadable: the debug mode status could not be read");
+    }
+    s->by[NODE_DEBUG_BY - 1u] = '\0';
+    s->from[NODE_DEBUG_FROM - 1u] = '\0';
+    if (s->have_opener) {
+        pairs += 3u;
+    }
+    if (s->have_flash) {
+        pairs += 2u;
+    }
+    reply_head(&w, n, q->id, pairs);
+    ncbor_w_text(&w, "enabled");
+    ncbor_w_bool(&w, s->enabled != 0);
+    ncbor_w_text(&w, "on_power");
+    ncbor_w_bool(&w, s->on_power != 0);
+    ncbor_w_text(&w, "budget_left_min");
+    ncbor_w_uint(&w, s->budget_left_min);
+    if (s->have_opener) {
+        ncbor_w_text(&w, "by");
+        ncbor_w_text(&w, s->by);
+        ncbor_w_text(&w, "from");
+        ncbor_w_text(&w, s->from);
+        ncbor_w_text(&w, "at");
+        ncbor_w_uint(&w, s->at);
+    }
+    if (s->have_flash) {
+        ncbor_w_text(&w, "flash_used");
+        ncbor_w_uint(&w, s->flash_used);
+        ncbor_w_text(&w, "flash_size");
+        ncbor_w_uint(&w, s->flash_size);
+    }
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+/* enable／disable 共用的 args 解析：minutes（可少）、by、from（必填）。回 0＝成功。 */
+static int dbg_parse_onoff(const rpc_req *q, int64_t *minutes, char *by, size_t by_cap, char *from, size_t from_cap, const char **err)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int have_by = 0, have_from = 0;
+
+    *minutes = 0;
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { *err = "bad_args: args is not a map"; return -1; }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { *err = "bad_args"; return -1; }
+        if (ncbor_text_is(key, kl, "minutes")) {
+            if (ncbor_r_int(&r, minutes) != 0) { *err = "bad_args: minutes"; return -1; }
+        } else if (ncbor_text_is(key, kl, "by")) {
+            const char *v; size_t vl;
+            if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: by"; return -1; }
+            dbg_copy_text(by, by_cap, v, vl);
+            have_by = 1;
+        } else if (ncbor_text_is(key, kl, "from")) {
+            const char *v; size_t vl;
+            if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: from"; return -1; }
+            dbg_copy_text(from, from_cap, v, vl);
+            have_from = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            *err = "bad_args"; return -1;
+        }
+    }
+    if (!have_by || !have_from) { *err = "bad_args: by and from are required"; return -1; }
+    return 0;
+}
+
+static int rpc_debug_enable(node *n, const rpc_req *q)
+{
+    int64_t minutes = 0;
+    char by[NODE_DEBUG_BY], from[NODE_DEBUG_FROM];
+    const char *err = NULL;
+    uint32_t left_min = 0u;
+    ncbor_w w;
+
+    if (n->plat.debug_enable == NULL) {
+        return reply_error(n, q->id, "not_supported: this node has no debug mode");
+    }
+    if (dbg_parse_onoff(q, &minutes, by, sizeof(by), from, sizeof(from), &err) != 0) {
+        return reply_error(n, q->id, err);
+    }
+    if (minutes > 0x7fffffffLL) { minutes = 0x7fffffffLL; }
+    if (minutes < -0x7fffffffLL) { minutes = -0x7fffffffLL; }
+    if (n->plat.debug_enable(n->plat.ctx, (int32_t)minutes, by, from, &left_min) != 0) {
+        return reply_error(n, q->id, "debug_enable_failed: the debug mode could not be enabled");
+    }
+    reply_head(&w, n, q->id, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "budget_left_min");
+    ncbor_w_uint(&w, left_min);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_debug_disable(node *n, const rpc_req *q)
+{
+    int64_t minutes = 0;
+    char by[NODE_DEBUG_BY], from[NODE_DEBUG_FROM];
+    const char *err = NULL;
+    ncbor_w w;
+
+    if (n->plat.debug_disable == NULL) {
+        return reply_error(n, q->id, "not_supported: this node has no debug mode");
+    }
+    if (dbg_parse_onoff(q, &minutes, by, sizeof(by), from, sizeof(from), &err) != 0) {
+        return reply_error(n, q->id, err);
+    }
+    if (n->plat.debug_disable(n->plat.ctx, by, from) != 0) {
+        return reply_error(n, q->id, "debug_disable_failed: the debug mode could not be disabled");
+    }
+    reply_head(&w, n, q->id, 1);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_debug_log(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t offset = 0;
+    ncbor_w w;
+    uint32_t k, start, lines = 0u;
+    int rc;
+
+    if (n->plat.debug_read == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no debug log");
+    }
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "offset")) {
+            if (ncbor_r_int(&r, &offset) != 0) { return reply_error(n, q->id, "bad_args: offset"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (offset < 0 || offset > 0xffffffffLL) { return reply_error(n, q->id, "bad_args: offset"); }
+    memset(&n->dbglog, 0, sizeof(n->dbglog));
+    rc = n->plat.debug_read(n->plat.ctx, (uint32_t)offset, n->log_text, sizeof(n->log_text), &n->dbglog);
+    if (rc < 0) {
+        return reply_error(n, q->id, "debug_log_unreadable: the debug log could not be read");
+    }
+    if (rc == 0 || n->dbglog.id == 0u) {
+        reply_head(&w, n, q->id, 1);
+        ncbor_w_text(&w, "present");
+        ncbor_w_bool(&w, 0);
+        return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+    }
+    if (n->dbglog.len > sizeof(n->log_text)) { n->dbglog.len = (uint32_t)sizeof(n->log_text); }
+    for (k = 0; k < n->dbglog.len; ++k) {
+        if (n->log_text[k] == '\n') { ++lines; }
+    }
+    if (n->dbglog.len > 0u && n->log_text[n->dbglog.len - 1u] != '\n') { ++lines; }
+    reply_head(&w, n, q->id, 8);
+    ncbor_w_text(&w, "present");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "id");
+    ncbor_w_uint(&w, n->dbglog.id);
+    ncbor_w_text(&w, "boot");
+    ncbor_w_uint(&w, n->dbglog.boot);
+    ncbor_w_text(&w, "size");
+    ncbor_w_uint(&w, n->dbglog.size);
+    ncbor_w_text(&w, "omitted");
+    ncbor_w_uint(&w, n->dbglog.omitted);
+    ncbor_w_text(&w, "next");
+    ncbor_w_uint(&w, n->dbglog.next);
+    ncbor_w_text(&w, "more");
+    ncbor_w_bool(&w, n->dbglog.more != 0);
+    ncbor_w_text(&w, "lines");
+    ncbor_w_array(&w, lines);
+    for (start = 0u, k = 0u; k < n->dbglog.len; ++k) {
+        if (n->log_text[k] == '\n' || k + 1u == n->dbglog.len) {
+            const uint32_t end = n->log_text[k] == '\n' ? k : k + 1u;
+            ncbor_w_textn(&w, n->log_text + start, end - start);
+            start = k + 1u;
+        }
+    }
+    if (w.overflow) {
+        return reply_error(n, q->id, "internal: reply buffer");
+    }
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
+static int rpc_debug_ack_log(node *n, const rpc_req *q)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+    int64_t id = 0;
+    int have_id = 0, rc;
+    ncbor_w w;
+
+    ncbor_r_init(&r, q->args, q->args_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t kl;
+        if (ncbor_r_text(&r, &key, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(key, kl, "id")) {
+            if (ncbor_r_int(&r, &id) != 0) { return reply_error(n, q->id, "bad_args: id"); }
+            have_id = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (!have_id || id <= 0 || id > 0xffffffffLL) { return reply_error(n, q->id, "bad_args: id"); }
+    if (n->plat.debug_ack == NULL) {
+        return reply_error(n, q->id, "not_supported: this node keeps no debug log");
+    }
+    rc = n->plat.debug_ack(n->plat.ctx, (uint32_t)id);
+    if (rc < 0) {
+        return reply_error(n, q->id, "debug_log_unclearable: the debug log could not be cleared");
+    }
+    reply_head(&w, n, q->id, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    ncbor_w_text(&w, "cleared");
+    ncbor_w_bool(&w, rc == 1);
+    return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
+}
+
 /* ------------------------------------------------------------ sys.log（遠端 log） */
 
 static int rpc_log_tail(node *n, const rpc_req *q)
@@ -2829,6 +3092,16 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "ack_crash") == 0) { return rpc_fw_ack_crash(n, q); }
             if (strcmp(q->method, "trial_log") == 0) { return rpc_fw_trial_log(n, q); }
             if (strcmp(q->method, "ack_trial_log") == 0) { return rpc_fw_ack_trial_log(n, q); }
+        }
+    }
+    {
+        const node_cap_desc *dbg_cap = cap_of_kind(n, "sys.debug");
+        if (dbg_cap != NULL && strcmp(q->cap, dbg_cap->id) == 0) {
+            if (strcmp(q->method, "status") == 0) { return rpc_debug_status(n, q); }
+            if (strcmp(q->method, "enable") == 0) { return rpc_debug_enable(n, q); }
+            if (strcmp(q->method, "disable") == 0) { return rpc_debug_disable(n, q); }
+            if (strcmp(q->method, "log") == 0) { return rpc_debug_log(n, q); }
+            if (strcmp(q->method, "ack_log") == 0) { return rpc_debug_ack_log(n, q); }
         }
     }
     {

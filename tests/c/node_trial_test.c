@@ -229,6 +229,7 @@ static void boot(int mode, const char *reset)
     node_platform plat;
     size_t fb_bytes = node_fb_needed(&EDGEWEAVE_BOARD);
     ew_tl_flash fl;
+    memset(&fl, 0, sizeof(fl));   /* erase_gate 等新欄位：沒設定的留 NULL（不設閘） */
 
     node_config_defaults(&cfg);
     cfg.board = &EDGEWEAVE_BOARD;
