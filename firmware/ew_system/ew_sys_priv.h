@@ -58,7 +58,7 @@
 #define EW_MSG_MAX (EW_OUT_MAX + 1024u)
 #define EW_ARG_MAX ((size_t)NODE_RPC_MAX)
 #define EW_SAMPLE_MS 60000u   /* 前景 app 訂閱電量時，每隔多久取一次樣 */
-#define EW_MAX_APPS 48        /* 目錄裡最多幾個 app（內建加上各儲存的；測試版的模擬器帶 30 多個測試 app，系統 app 多一個就要多留幾個） */
+#define EW_MAX_APPS 56        /* 目錄裡最多幾個 app（內建加上各儲存的；測試版的模擬器帶 30 多個測試 app，系統 app 多一個就要多留幾個；1-12 今天 App 加入後 48 格被系統＋測試 app 占滿，SD 卡上的 app 進不來） */
 #define EW_MANIFEST_MAX 12288u   /* app.cbor 最大這麼多位元組（和 runtime/app_manifest.py 的 MANIFEST_MAX 同一個數） */
 
 enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_WIDGET, EW_PROV_NOTIFY, EW_PROV_SETTINGS, EW_PROV_SOFTKEYS,
