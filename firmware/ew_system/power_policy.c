@@ -79,8 +79,8 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     uint32_t period, timer;
     int deep;
 
-    if (in->ota_active || in->keep_awake) {
-        return d;                                        /* rule 1 */
+    if (in->ota_active || in->keep_awake || in->debug_active) {
+        return d;                                        /* rule 1（debug_active＝Debug Mode：不另開睡眠路徑，是電源政策的一個輸入） */
     }
     if (!in->in_standby) {
         if (in->idle_ms >= standby_ms(p, in->standby_min)) {

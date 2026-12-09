@@ -62,7 +62,8 @@ SOURCE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_
 
 
 class FlashC(ctypes.Structure):
-    _fields_ = [("ctx", ctypes.c_void_p), ("read", READ), ("write", WRITE), ("erase", ERASE), ("size", ctypes.c_uint32)]
+    _fields_ = [("ctx", ctypes.c_void_p), ("read", READ), ("write", WRITE), ("erase", ERASE), ("size", ctypes.c_uint32),
+                ("erase_gate", ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p))]
 
 
 def lib():
@@ -198,6 +199,39 @@ def trial(flash=None, n=30):
     d.begin(now=0)
     d.pump(log, 100, force=1)
     return flash, log, d
+
+
+class EraseGate(unittest.TestCase):
+    """內容 sector 的抹除閘（除錯 log 的每小時上限）：閘關著時不抹、不寫、也不算壞（之後閘開了同一份 log 照樣寫得進去）；控制 sector 的抹除不經過閘。"""
+
+    def test_a_closed_gate_holds_the_write_without_breaking_it(self):
+        flash = Flash()
+        log = Log()
+        log.add("=== boot #5 reset=software kept=0 ===")
+        boot_lines(log, 30)
+        d = Dev.__new__(Dev)
+        d.flash = flash
+        d.t = ctypes.create_string_buffer(L.ew_tl_sizeof())
+        f = flash
+        d._r = READ(lambda c, off, buf, n: (ctypes.memmove(buf, f.read(off, n), n), 0)[1])
+        d._w = WRITE(lambda c, off, buf, n: d._write(off, ctypes.string_at(buf, n)))
+        d._e = ERASE(lambda c, off: d._erase(off))
+        gate = {"open": False}
+        d._g = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(lambda c: 1 if gate["open"] else 0)
+        d.fl = FlashC(None, d._r, d._w, d._e, len(flash.mem))
+        d.fl.erase_gate = d._g
+        self.assertEqual(L.ew_tl_init(d.t, ctypes.byref(d.fl)), 0)
+        self.assertEqual(d.begin(now=0), 0)
+        d.pump(log, 100, force=1)
+        self.assertEqual(sorted(set(flash.erases)), [0], "只有控制 sector 抹過，內容 sector 一個都沒抹")
+        gate["open"] = True
+        d.pump(log, 200, force=1)
+        self.assertGreater(len(flash.erases), 1, "閘開了就寫得進去")
+        d2 = Dev(flash)
+        self.assertEqual(d2.end_previous(b"software"), 1)
+        rc, pg, text = d2.read_all()
+        self.assertEqual(rc, 1)
+        self.assertIn("line 29 of the trial boot", text)
 
 
 class Roundtrip(unittest.TestCase):

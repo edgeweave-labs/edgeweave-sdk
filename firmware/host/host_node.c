@@ -37,8 +37,11 @@
 /* 試開機的 log（firmware/ew_system/ew_triallog.c）：這個檔案直接編進來，下游的建置規則不用改。 */
 #include "../ew_system/ew_triallog.c"
 #include "../ew_system/ew_triallog_node.h"
+/* 除錯模式的額度邏輯（firmware/ew_system/ew_debugmode.c）：同樣直接編進來。 */
+#include "../ew_system/ew_debugmode.c"
 
 static void tl_pump(int force);          /* 下面「試開機的 log」；h_log 在它前面 */
+static void dbg_pump(int force);         /* 除錯 log 的泵（在試開機 log 那段下面）；h_log 在它前面 */
 
 typedef struct {
     int fd;
@@ -83,6 +86,8 @@ typedef struct {
     int factory_fail;           /* --factory fail：切 factory 回失敗；--factory none：不登記這個 hook（這台沒有救援映像） */
     int factory_none;
     const char *trial_file;     /* --trial-file PATH：試開機 log 的 flash（真機是 flash 上一塊 28 KB 的區域；這裡是一個檔案，行程結束之後還在）；沒給＝這台不留試開機 log */
+    const char *debug_file;     /* --debug-file PATH：除錯 log 的 flash（同 trial 的檔案的玩法）；沒給＝sys.debug 的 log／ack_log 不宣告 */
+    const char *debug_state;    /* --debug-state PATH：Debug Mode 的持久狀態（ew_db_state＋boots 的二進位）；沒給＝只活在這次行程裡（sys.debug 照常宣告、重開機忘記） */
     int trial_pending;          /* --trial-pending 1：這次開機像剛從 OTA 切過來、映像還沒被標成有效（sys.firmware.status 的 pending_verify）：開始存這次開機的 log，連上 Hub 被接受就作廢 */
     const char *crash_file;     /* --crash-file PATH：當機證據的檔案（真機是 flash 的 coredump 分區）；沒給＝這台不留當機紀錄。檔案由測試寫（一次「當機」），ack 才刪（見 h_crash_last／h_crash_ack） */
     uint32_t ota_expected;
@@ -513,6 +518,7 @@ static void h_log(void *ctx, const char *line)
         fprintf(stderr, "node: %s\n", line);
     }
     tl_pump(0);                                              /* 真機是一個背景 task 每隔一下做這件事；這裡每行 log 之後做一次 */
+    dbg_pump(0);                                             /* 除錯 log：Debug Mode 開著才寫進 flash（真機是背景 task） */
 }
 
 /* sys.log.tail：環形緩衝是 Molt 的（molt/logring.h）；這裡只是把 node_core 的讀取結果型別對上去。 */
@@ -592,6 +598,180 @@ static void tl_pump(int force)
 static void tl_at_exit(void)
 {
     tl_pump(1);
+}
+
+/* 除錯模式（sys.debug）：flash 是 --debug-file 的檔案（和試開機 log 同一台 ew_tl 引擎、另一份），
+ * 額度與誰開的在 ew_db_state（--debug-state 的二進位檔；沒給只活在行程裡）；boots 在狀態檔尾端加一個 uint32。
+ * tick 在每次 hook／泵的時候用單調時間推進（--usb＝接電源停扣，--battery＝電量，沒有就 -1）。 */
+static ew_tl DBG;
+static ew_tl_node_source DBGSRC;
+static FILE *DBGF;
+static ew_db_state DBS;
+static int dbg_on;                     /* 檔案開好了（hooks 已註冊） */
+static int dbg_active;                 /* 這次開機的 ew_tl session 已 begin（還在寫、read 回 present=false） */
+static uint32_t dbg_boots;             /* 開機序號（每次行程啟動＋1，存狀態檔） */
+static uint32_t dbg_session_boot;      /* 現在這段 session 是第幾次開機 begin 的 */
+static uint32_t dbg_last_ms;           /* 上次 tick 的毫秒（h_now 的刻度） */
+
+static int dbg_fread(void *ctx, uint32_t off, void *buf, size_t len)
+{
+    (void)ctx;
+    return fseek(DBGF, (long)off, SEEK_SET) == 0 && fread(buf, 1, len, DBGF) == len ? 0 : -1;
+}
+
+static int dbg_fwrite(void *ctx, uint32_t off, const void *buf, size_t len)
+{
+    uint8_t cur[EW_TL_PAGE];
+    const uint8_t *b = (const uint8_t *)buf;
+    size_t i;
+
+    if (len > sizeof(cur) || off / EW_TL_PAGE != (off + (uint32_t)len - 1u) / EW_TL_PAGE || dbg_fread(ctx, off, cur, len) != 0) { return -1; }
+    for (i = 0; i < len; ++i) {
+        if ((cur[i] & b[i]) != b[i]) { return -1; }
+        cur[i] = b[i];
+    }
+    return fseek(DBGF, (long)off, SEEK_SET) == 0 && fwrite(cur, 1, len, DBGF) == len && fflush(DBGF) == 0 ? 0 : -1;
+}
+
+static int dbg_erase_gate(void *ctx);
+
+static int dbg_ferase(void *ctx, uint32_t off)
+{
+    uint8_t ff[EW_TL_SECTOR];
+
+    (void)ctx;
+    memset(ff, 0xff, sizeof(ff));
+    return fseek(DBGF, (long)off, SEEK_SET) == 0 && fwrite(ff, 1, sizeof(ff), DBGF) == sizeof(ff) && fflush(DBGF) == 0 ? 0 : -1;
+}
+
+static void dbg_persist(void)
+{
+    FILE *f;
+
+    if (!dbg_on || G.debug_state == NULL) { return; }
+    f = fopen(G.debug_state, "w+b");
+    if (f == NULL) { return; }
+    (void)fwrite(&DBS, sizeof(DBS), 1, f);
+    (void)fwrite(&dbg_boots, sizeof(dbg_boots), 1, f);
+    (void)fwrite(&dbg_session_boot, sizeof(dbg_session_boot), 1, f);   /* 上一段是哪次開機 begin 的，跨行程讀回來才對得上 */
+    fclose(f);
+    DBS.dirty = 0;
+}
+
+/* flash 每小時上限的閘（ew_db_flash_take 在准的時候記帳，跨行程靠 --debug-state 的桶）：超過就先不抹、晚點再來，不算錯。 */
+static int dbg_erase_gate(void *ctx)
+{
+    (void)ctx;
+    return ew_db_flash_take(&DBS, h_now(NULL) / 1000u);
+}
+
+static void dbg_advance(void)
+{
+    uint32_t now_ms = h_now(NULL);
+    uint32_t dt_s = (now_ms - dbg_last_ms) / 1000u;
+
+    if (!dbg_on) { return; }
+    if (dt_s > 0u) {
+        const int batt = G.have_battery ? (int)G.battery : -1;
+        (void)ew_db_tick(&DBS, dt_s, G.usb, batt);
+        dbg_last_ms += dt_s * 1000u;
+        if (DBS.dirty) { dbg_persist(); }
+    }
+}
+
+static void dbg_begin_if_needed(void)
+{
+    ew_tl_page pg;
+    char scratch[64];
+
+    if (!dbg_on || !DBS.enabled || dbg_active) { return; }
+    /* 上一段還沒被 Hub ack：先不開新的一段（開了會取代它——證據先讓 Hub 收走，規格「已收走就可蓋掉」）。
+     * 這段期間的 log 只進 RAM 環；ack 之後下一個泵就開新段從那裡開始寫。 */
+    if (ew_tl_read(&DBG, 0, scratch, sizeof(scratch), &pg) == 1) { return; }
+    if (ew_tl_begin(&DBG, "host", "hostdbg", h_now(NULL)) == 0) {
+        dbg_active = 1;
+        dbg_session_boot = dbg_boots;
+        dbg_persist();
+    }
+}
+
+static int h_debug_status(void *ctx, node_debug_status *out)
+{
+    (void)ctx;
+    dbg_advance();
+    memset(out, 0, sizeof(*out));
+    out->enabled = DBS.enabled;
+    out->on_power = G.usb;
+    out->budget_left_min = ew_db_left_minutes(&DBS);
+    if (DBS.have_opener) {
+        out->have_opener = 1;
+        memcpy(out->by, DBS.by, sizeof(out->by));
+        memcpy(out->from, DBS.from, sizeof(out->from));
+        out->at = DBS.opened_at_s;
+    }
+    return 0;
+}
+
+static int h_debug_enable(void *ctx, int32_t minutes, const char *by, const char *from, uint32_t *left_min)
+{
+    (void)ctx;
+    dbg_advance();
+    if (ew_db_enable(&DBS, minutes, by, from, h_now(NULL) / 1000u) == 0u) { return -1; }
+    *left_min = ew_db_left_minutes(&DBS);
+    dbg_begin_if_needed();
+    dbg_persist();
+    return 0;
+}
+
+static int h_debug_disable(void *ctx, const char *by, const char *from)
+{
+    (void)ctx;
+    dbg_advance();
+    (void)ew_db_disable(&DBS, by, from, h_now(NULL) / 1000u);
+    dbg_persist();
+    return 0;
+}
+
+static int h_debug_read(void *ctx, uint32_t offset, char *text, size_t cap, node_debug_log *out)
+{
+    ew_tl_page pg;
+    int rc;
+
+    (void)ctx;
+    dbg_advance();
+    rc = ew_tl_read(&DBG, offset, text, cap, &pg);
+    if (rc != 1) { return rc; }
+    memset(out, 0, sizeof(*out));
+    out->id = pg.id;
+    out->boot = dbg_session_boot;
+    out->size = pg.size;
+    out->omitted = pg.omitted;
+    out->len = pg.len;
+    out->next = pg.next;
+    out->more = pg.more;
+    return 1;
+}
+
+static int h_debug_ack(void *ctx, uint32_t id)
+{
+    (void)ctx;
+    return ew_tl_ack(&DBG, id);
+}
+
+static void dbg_pump(int force)
+{
+    if (!dbg_on) { return; }
+    dbg_advance();
+    dbg_begin_if_needed();                   /* ack 過之後、或第一次打開，能寫了就開一段 */
+    if (DBS.enabled && dbg_active) {
+        (void)ew_tl_pump(&DBG, h_now(NULL), ew_tl_node_source_read, &DBGSRC, force);
+    }
+}
+
+static void dbg_at_exit(void)
+{
+    dbg_pump(1);
+    dbg_persist();
 }
 
 /* 當機證據（真機是 ESP-IDF 的 core dump 分區；這裡是一個檔案，測試把「當機」寫進去）：每次問都重新讀檔，所以重開機（新行程）之後還在，ack 才刪。
@@ -1208,7 +1388,7 @@ static void usage(const char *a0)
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
             "          [--battery-mode] [--battery-idle-cap S] [--sim-boot] [--no-fb-store] [--no-fb-scratch] [--wake-key N] [--fail-present N]\n"
-            "          [--trial-windows N] [--rescue-delay-ms MS] [--crash-file PATH] [--trial-file PATH] [--trial-pending 0|1] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
+            "          [--trial-windows N] [--rescue-delay-ms MS] [--crash-file PATH] [--trial-file PATH] [--trial-pending 0|1] [--factory ok|fail|none] [--ota-gate-refuse N] [--ota-ask 0|1]\n          [--present-events] [--present-block-ms MS] [--present-settle-ms MS] [--ghost-hard N] [--ghost-low N] [--partial-clean 0|1]\n          [--debug-file PATH] [--debug-state PATH]\n          [--partial-area-pct N] [--clean-fast 0|1]\n", a0);
 }
 
 int main(int argc, char **argv)
@@ -1293,6 +1473,8 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--rescue-delay-ms") == 0) { G.rescue_delay_ms = atoi(v); ++i; }
         else if (strcmp(a, "--crash-file") == 0) { G.crash_file = v; ++i; }
         else if (strcmp(a, "--trial-file") == 0) { G.trial_file = v; ++i; }
+        else if (strcmp(a, "--debug-file") == 0) { G.debug_file = v; ++i; }
+        else if (strcmp(a, "--debug-state") == 0) { G.debug_state = v; ++i; }
         else if (strcmp(a, "--trial-pending") == 0) { G.trial_pending = atoi(v); G.ota_switched = G.trial_pending != 0; ++i; }
         else if (strcmp(a, "--trial-windows") == 0) { G.trial_windows = (uint32_t)atoi(v); ++i; }
         else if (strcmp(a, "--factory") == 0) { G.factory_fail = strcmp(v, "fail") == 0; G.factory_none = strcmp(v, "none") == 0; ++i; }
@@ -1374,6 +1556,13 @@ int main(int argc, char **argv)
         plat.trial_read = h_trial_read;
         plat.trial_ack = h_trial_ack;
     }
+    if (G.debug_file != NULL) {
+        plat.debug_status = h_debug_status;
+        plat.debug_enable = h_debug_enable;
+        plat.debug_disable = h_debug_disable;
+        plat.debug_read = h_debug_read;
+        plat.debug_ack = h_debug_ack;
+    }
     if (cfg.fw_version == NULL) { cfg.fw_version = "host-0"; }
     {
         size_t fb_bytes = G.no_fb_scratch ? (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height : node_fb_needed(&EDGEWEAVE_BOARD);
@@ -1389,6 +1578,7 @@ int main(int argc, char **argv)
     }
     if (G.trial_file != NULL) {
         ew_tl_flash fl;
+        memset(&fl, 0, sizeof(fl));   /* erase_gate 等新欄位留 NULL；debug 那份在下面自己設 */
         uint8_t ff[EW_TL_SECTOR];
         long have;
 
@@ -1408,6 +1598,46 @@ int main(int argc, char **argv)
         if (G.trial_pending && ew_tl_begin(&TL, cfg.fw_version, "hostapp", h_now(NULL)) != 0) { return 4; }
         atexit(tl_at_exit);
         tl_pump(0);
+    }
+    if (G.debug_file != NULL) {
+        ew_tl_flash fl;
+        memset(&fl, 0, sizeof(fl));   /* erase_gate 等新欄位留 NULL；debug 那份在下面自己設 */
+        uint8_t ff[EW_TL_SECTOR];
+        long have;
+        FILE *sf;
+
+        DBGF = fopen(G.debug_file, "r+b");
+        if (DBGF == NULL) { DBGF = fopen(G.debug_file, "w+b"); }
+        if (DBGF == NULL) { return 4; }
+        fseek(DBGF, 0, SEEK_END);
+        have = ftell(DBGF);
+        memset(ff, 0xff, sizeof(ff));
+        for (; have < (long)(TRIAL_SECTORS * EW_TL_SECTOR); have += (long)sizeof(ff)) { fwrite(ff, 1, sizeof(ff), DBGF); }
+        fl.ctx = NULL; fl.read = dbg_fread; fl.write = dbg_fwrite; fl.erase = dbg_ferase; fl.size = TRIAL_SECTORS * EW_TL_SECTOR; fl.erase_gate = dbg_erase_gate;
+        if (ew_tl_init(&DBG, &fl) != 0) { return 4; }
+        DBGSRC.log_tail = h_log_tail;
+        DBGSRC.ctx = &G;
+        ew_db_init(&DBS, NULL);
+        dbg_boots = 0u;
+        if (G.debug_state != NULL && (sf = fopen(G.debug_state, "r+b")) != NULL) {
+            ew_db_state saved;
+            uint32_t saved_boots = 0u;
+            if (fread(&saved, sizeof(saved), 1, sf) == 1) {
+                ew_db_init(&DBS, &saved);
+                (void)fread(&saved_boots, sizeof(saved_boots), 1, sf);
+                (void)fread(&dbg_session_boot, sizeof(dbg_session_boot), 1, sf);
+            }
+            fclose(sf);
+            dbg_boots = saved_boots;
+        }
+        ++dbg_boots;                       /* 這次行程＝一次開機 */
+        dbg_on = 1;
+        dbg_last_ms = h_now(NULL);
+        (void)ew_tl_end_previous(&DBG, G.reset != NULL ? G.reset : "power_on");   /* 上一次開機那段除錯 log 到這裡收尾，Hub 下次連上讀得到 */
+        dbg_begin_if_needed();           /* 額度還在（NVS 還記得開著）就繼續寫這次 */
+        atexit(dbg_at_exit);
+        dbg_persist();
+        dbg_pump(0);
     }
     for (;;) {
         if (node_run_cycle(&N) != 0) {

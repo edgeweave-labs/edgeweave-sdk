@@ -223,6 +223,7 @@ static uint32_t flush(ew_tl *t, int need_tokens, int partial)
         if (take < room && !partial) { break; }                          /* 還沒湊滿一個 page */
         if (need_tokens && t->tokens < EW_TL_PAGE) { break; }
         if (t->need_erase) {
+            if (t->fl.erase_gate != NULL && t->fl.erase_gate(t->fl.ctx) == 0) { break; }   /* 閘關著：這一頁先不寫，資料留在暫存／遠端 log，下一輪再來（不是錯誤） */
             if (t->fl.erase(t->fl.ctx, base) != 0) { t->io_error = 1; break; }
             t->need_erase = 0;
         }
