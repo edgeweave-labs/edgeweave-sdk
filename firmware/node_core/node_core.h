@@ -503,6 +503,9 @@ typedef struct {
 #ifndef NODE_FB_MAX
 #define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
 #endif
+#ifndef NODE_MAX_CAPS
+#define NODE_MAX_CAPS 32u               /* 一塊板子最多宣告幾條能力（node_init 的上限，topic_base／pending 陣列依此大小）。Metalio 已到 22 條（mic／speaker／debug 等），16 不夠。 */
+#endif
 
 typedef struct node node;
 
@@ -536,7 +539,7 @@ struct node {
     uint8_t tx[NODE_MY_MAX_RX + 3u];
     uint8_t wire[NODE_MY_MAX_RX + 6u];
     uint8_t rx[NODE_MY_MAX_RX + 3u];
-    uint16_t pending[16];
+    uint16_t pending[NODE_MAX_CAPS];
     bl_msg_client client;
     uint8_t in[512];
     size_t in_len, in_off;
@@ -559,7 +562,7 @@ struct node {
 
     /* 輸出緩衝 */
     uint8_t out[4096];
-    uint16_t topic_base[16];          /* 每個能力的第一個數據點 topic */
+    uint16_t topic_base[NODE_MAX_CAPS];          /* 每個能力的第一個數據點 topic */
 
     /* 場景解碼的工作區 */
     weave_element els[NODE_MAX_ELEMENTS];

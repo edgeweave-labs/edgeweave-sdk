@@ -4116,7 +4116,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         return -1;
     }
     px = (size_t)cfg->board->scene.width * (size_t)cfg->board->scene.height;
-    if (px == 0u || px > NODE_FB_MAX || fb_size < px || cfg->board->ncaps > 16u) {
+    if (px == 0u || px > NODE_FB_MAX || fb_size < px || cfg->board->ncaps > NODE_MAX_CAPS) {
         return -1;
     }
     memset(n, 0, sizeof(*n));
