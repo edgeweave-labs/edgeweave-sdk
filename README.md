@@ -35,7 +35,7 @@ Needs `git`, `gcc`, `make`, Python 3.11+ (`/usr/bin/python3`; `make PY=python3` 
 
 `make test` runs what needs nothing but this repository: the contract, the link, the scene validator and renderer, the portable pure functions of the system layer (key routing,
 slider and pivot gestures, power policy) and the build rules. The C tests of the device system layer as a whole (`ew_system.c` with apps, settings, installs, lock screen, shutdown screen)
-run the system layer against a **simulated device** (`tests/c/sys_host.c`, the simulated Hub and the simulator), which is a product's (`edgeweave-metalio`) and needs the platform; the SDK
+run the system layer against a **simulated device** (`edgeweave-metalio/tests/c/sys_host.c`, the simulated Hub and the simulator), which is a product's (`edgeweave-metalio`) and needs the platform; the SDK
 has no generic host test bench yet. Those tests live with the product that drives them (`edgeweave-metalio/tests`, marked `pending` in `firmware/ew_system/BOUNDARY.toml`) until a generic bench exists and the
 SDK part can be carved out of them.
 
