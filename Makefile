@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -97,6 +97,16 @@ $(BUILD)/fw/borrow-net-test: tests/c/borrow_net_test.c firmware/ew_system/borrow
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic $(BORROW_INC) -Ideps/borrowlink/tests/fake_adapter tests/c/borrow_net_test.c firmware/ew_system/borrow_net.c firmware/node_core/node_sha256.c $(BL_BORROW_SRC) \
 	  deps/borrowlink/tests/fake_adapter/fake_host.c -o $@
+# ---- Known-answer tests of the portable node_core pure functions: SHA-256/HMAC (node_sha256.c), touch calibration (touch_cal.h), the CBOR subset (node_cbor.c)
+$(BUILD)/fw/sha256-test: tests/c/sha256_test.c firmware/node_core/node_sha256.c firmware/node_core/node_sha256.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -Ifirmware/node_core tests/c/sha256_test.c firmware/node_core/node_sha256.c -o $@
+$(BUILD)/fw/touch-cal-test: tests/c/touch_cal_test.c firmware/node_core/touch_cal.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -Ifirmware/node_core tests/c/touch_cal_test.c -o $@
+$(BUILD)/fw/ncbor-test: tests/c/ncbor_test.c firmware/node_core/node_cbor.c firmware/node_core/node_cbor.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -Ifirmware/node_core tests/c/ncbor_test.c firmware/node_core/node_cbor.c -o $@
 $(BUILD)/libew_borrow.so: firmware/ew_system/borrow_net.c firmware/ew_system/borrow_net.h firmware/ew_system/ew_http.h firmware/node_core/node_sha256.c $(BL_BORROW_SRC)
 	@mkdir -p $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fPIC -shared $(BORROW_INC) firmware/ew_system/borrow_net.c firmware/node_core/node_sha256.c $(BL_BORROW_SRC) -o $@
