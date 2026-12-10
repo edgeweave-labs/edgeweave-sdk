@@ -14,8 +14,12 @@
 [files]
 "firmware/ew_system/apphost.c" = "sdk"
 "firmware/ew_system/appcat.c" = "sdk"          # the app catalogue (built-in, SD, internal storage); the mounts come from the platform (ew_fs), the SD pins stay in the board layer
+"firmware/ew_system/audio_mic.c" = "sdk"
+"firmware/ew_system/audio_speaker.c" = "sdk"
+"firmware/ew_system/blob.c" = "sdk"
 "firmware/ew_system/borrow_net.c" = "sdk"          # net.http through the host: one HTTP-profile exchange over a link the platform gives (portable; the proof of docs/reference/borrow-http-auth.md)
 "firmware/ew_system/borrow_net.h" = "sdk"
+"firmware/ew_system/camera_still.c" = "sdk"
 "firmware/ew_system/cell_frame.c" = "sdk"          # the frame of a cellular module's UART link (AT text and Ethernet frames in one stream); pure
 "firmware/ew_system/cell_frame.h" = "sdk"
 "firmware/ew_system/cell_modem.c" = "sdk"          # the generic part of a cellular module: AT channel, SIM slot order, registration, back-off table, read-only eSIM check, when it may run; pure, the board gives the link
@@ -24,6 +28,8 @@
 "firmware/ew_system/chrome.c" = "sdk"
 "firmware/ew_system/ew_apps.h" = "sdk"
 "firmware/ew_system/ew_cbor.c" = "sdk"
+"firmware/ew_system/ew_debugmode.c" = "sdk"
+"firmware/ew_system/ew_debugmode.h" = "sdk"
 "firmware/ew_system/ew_http.h" = "sdk"          # the request and the reply of net.http, shared by the Wi-Fi provider and the borrowed one
 "firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
 "firmware/ew_system/ew_inbox.h" = "sdk"
@@ -63,6 +69,7 @@
 "firmware/ew_system/powerlog.h" = "sdk"
 "firmware/ew_system/prov_app.c" = "sdk"
 "firmware/ew_system/prov_apps.c" = "sdk"
+"firmware/ew_system/prov_motion.c" = "sdk"
 "firmware/ew_system/prov_net.c" = "sdk"
 "firmware/ew_system/prov_notify.c" = "sdk"
 "firmware/ew_system/prov_raster.c" = "sdk"
@@ -76,6 +83,10 @@
 "firmware/ew_system/store.c" = "sdk"
 "firmware/ew_system/wifi_level.c" = "sdk"          # the status bar Wi-Fi mark: the signal level with a hysteresis and the choice of one of the five pictures (pure; the thresholds are the shell's)
 "firmware/ew_system/wifi_level.h" = "sdk"
+"firmware/ew_system/wifi_select.c" = "sdk"
+"firmware/ew_system/wifi_select.h" = "sdk"
+"firmware/ew_system/wifi_store.c" = "sdk"
+"firmware/ew_system/wifi_store.h" = "sdk"
 "firmware/ew_system/wifi_wait.c" = "sdk"          # what ends the wait for Wi-Fi in a sync window: facts of the connection cycle, no clock (pure)
 "firmware/ew_system/wifi_wait.h" = "sdk"
 
