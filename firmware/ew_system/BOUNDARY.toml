@@ -84,7 +84,6 @@
 "firmware/idf/metalio" = "metalio"      # the board layer: drivers (SOURCE.md), pins, partitions, main/ (power_main, system_main, ...)
 "tests/sysapps" = "metalio"             # test apps for the PDA shell
 "docs/design/metalio-ui" = "metalio"
-"docs/metalio-ui" = "metalio"
 
 [docs]
 "SPEC-METALIO.md" = "metalio"
