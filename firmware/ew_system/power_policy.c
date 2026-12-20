@@ -42,6 +42,16 @@ int ew_power_sync_due(const ew_power_profile *p, int mode, uint32_t since_sync_m
     return period != 0u && (uint64_t)since_sync_ms + p->sync_slack_ms >= period;
 }
 
+uint32_t ew_power_ms_to_sync(const ew_power_profile *p, int mode, uint32_t since_sync_ms)
+{
+    const uint32_t period = ew_power_sync_period_ms(p, mode);
+
+    if (period == 0u) {
+        return 0u;                                       /* LIVE: no windows to sleep until */
+    }
+    return since_sync_ms < period ? period - since_sync_ms : 1u;   /* already due: wake at once and open the window */
+}
+
 int ew_power_deep_due(const ew_power_profile *p, int battery_pct, int on_usb, uint32_t standby_ms)
 {
     if (on_usb) {
@@ -130,7 +140,9 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     /* else: a minute wake with no sync window: the system layer has drawn the minute (screen_busy was 0), sleep again */
     d.action = EW_POWER_LIGHT_SLEEP;
     period = ew_power_sync_period_ms(p, in->sync_mode);
-    timer = in->ms_to_minute != EW_POWER_NO_CLOCK ? in->ms_to_minute : period;
+    /* 省電鎖定畫面：沒有時鐘要每分鐘畫，睡眠計時直接到下一個同步窗口（醒來時 ew_power_sync_due 成立、開窗口）；時鐘模式照舊睡到下一個整分鐘。 */
+    timer = in->lock_static ? ew_power_ms_to_sync(p, in->sync_mode, in->since_sync_ms)
+                            : (in->ms_to_minute != EW_POWER_NO_CLOCK ? in->ms_to_minute : period);
     {                                                    /* the last sleep ends exactly at the long idle deep sleep time (at least 1 ms) */
         const uint32_t left = in->standby_ms >= p->deep_idle_ms ? 1u : p->deep_idle_ms - in->standby_ms;
         if (left < timer) {

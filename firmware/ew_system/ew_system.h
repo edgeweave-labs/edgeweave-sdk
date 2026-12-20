@@ -358,7 +358,9 @@ void ew_system_app_removed(ew_system *s, const char *app_id);
 
 /* ---- 設定（prov_settings.c）
  * 系統設定只有幾個大選項，值是選項的編號；改了立刻生效並存起來。能力 sys.settings 是設定 app 用的入口，下面是韌體其他部分（電源迴圈等）讀值用的。 */
-enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_UPDATE, EW_SYSSET_COUNT };
+enum { EW_SYSSET_VOL = 0, EW_SYSSET_AFTERIMAGE, EW_SYSSET_STANDBY, EW_SYSSET_SYNC, EW_SYSSET_NOTIFY, EW_SYSSET_UPDATE, EW_SYSSET_LOCKSHOW, EW_SYSSET_COUNT };
+/* 鎖定畫面顯示（EW_SYSSET_LOCKSHOW 的選項編號）：時鐘＝系統每分鐘重畫大時鐘（預設）；省電＝不畫時鐘、畫面不持續更新（只在同步窗口後重畫，見 lockscreen.c 與 power_policy 的待機睡眠計時）。 */
+enum { EW_LOCKSHOW_CLOCK = 0, EW_LOCKSHOW_STATIC = 1, EW_LOCKSHOW_MODES = 2 };
 /* 更新方式（EW_SYSSET_UPDATE 的選項編號）：自動＝條件允許就裝；先問我＝Hub 公告新版時只通知，使用者在裝置上按「現在更新」才收。 */
 enum { EW_UPDATE_AUTO = 0, EW_UPDATE_ASK = 1 };
 /* node_core 的 ota_ask 鉤子（網路 task 呼叫）：「先問我」而使用者還沒按（confirmed＝0）就回 1（node_core 回 ota_deferred、defer＝ask），並替這個版本發一則「有新版」通知（每個版本這次開機一次）；否則 0。電量不在這裡，是 ota_gate 的事。 */
@@ -369,6 +371,8 @@ int ew_system_setting(const ew_system *s, int which);
 unsigned ew_system_standby_min(const ew_system *s);
 /* 同步頻率（即時／每 15 分鐘／每小時）：EW_SYNC_*（power_policy.h），電源政策（power_policy）的 sync_mode；週期的數字只在政策裡（ew_power_sync_period_ms）。 */
 int ew_system_sync_mode(const ew_system *s);
+/* 鎖定畫面顯示（設定頁「顯示 › 鎖定畫面」）：EW_LOCKSHOW_*。鎖屏時鐘區塊與電源政策的待機睡眠計時讀它。 */
+int ew_system_lockshow(const ew_system *s);
 /* 殘影債門檻的比例（殘影清除 少／平衡／多＝200／100／50％）：開機與改設定時已經交給 node_core（node_set_ghost_scale），這裡只給測試與顯示用。 */
 unsigned ew_system_ghost_scale_pct(const ew_system *s);
 

@@ -596,6 +596,7 @@ struct ew_system {
     int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
     unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
     int lock_clock_paused;               /* the lock screen shows --:-- instead of the time (before a deep sleep); cleared when the lock begins or ends; under ew_lock */
+    int64_t lock_day;                    /* 省電鎖定畫面：日期行上次畫到的本地日期序（epoch 日）；-1＝還沒畫過；under ew_lock */
     volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
