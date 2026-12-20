@@ -24,6 +24,21 @@ sys.path.insert(0, str(ROOT))
 import contract  # noqa: E402
 from contract import cbor  # noqa: E402
 
+
+def sdk_version():
+    """這份 SDK 的版別：repo 的 git 短雜湊（編譯時這台韌體實際用的 SDK 就是它）；讀不到寫 unknown。
+    宣告在 manifest 的 sdk_version（選填），Hub 只記錄不用於門禁，能力仍以宣告清單為準。"""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+        sha = r.stdout.strip()
+        if r.returncode == 0 and sha:
+            return sha
+    except Exception:
+        pass
+    return "unknown"
+
 # 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法
 FW_METHODS = {
     "display.scene": ["show", "snapshot"],
@@ -146,7 +161,8 @@ def generate(board_ref, extra_dirs=()):
     out.append("    %d," % int(sp.get("ghost_hard") or 0))
     out.append("    %d," % (1 if sp.get("partial_clean") else 0))
     out.append("    %d," % int(sp.get("partial_area_pct") or 0))
-    out.append("    %d" % (1 if sp.get("clean_fast") else 0))
+    out.append("    %d," % (1 if sp.get("clean_fast") else 0))
+    out.append("    %s" % cstr(sdk_version()))   # Manifest.sdk_version：編譯時 SDK 版別，Hub 只記錄（契約演進：選用欄位）
     out.append("};")
     out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
     scan = b.get("i2c_scan", [])

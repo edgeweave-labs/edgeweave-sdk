@@ -72,7 +72,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(sorted(b2), sorted(b))
 
     def test_the_contract_version_did_not_move(self):
-        self.assertEqual(contract.version(), 4, "ble is an optional field of version 4, which has not been published: it is not version 5")
+        self.assertEqual(contract.version(), 5, "ble itself did not move the version (it went into the unpublished 4); Manifest.sdk_version took it to 5 before anything published")
 
     def test_the_field_is_defined_once_in_the_contract(self):
         self.assertEqual(contract.base()["types"]["Manifest"]["ble"], "text?")
