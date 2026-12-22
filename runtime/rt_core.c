@@ -52,6 +52,8 @@ struct rt {
     const char *init_error;
     char init_error_buf[160];
     int fn_message, fn_tick, fn_timeout;   /* weave._on_message, _tick, _timeout as weave.lua made them, kept in the registry: the table they came from is the app's to change */
+    uint32_t pend_seen;                    /* the seen of the message being delivered (a touch's press picture): p_resume publishes it as weave._seen_now for the handlers it starts this turn; 0 = none this turn (pend_seen_on) */
+    int pend_seen_on;
 };
 
 static rt *rt_of(lua_State *L)
@@ -216,6 +218,12 @@ static int p_resume(lua_State *L)
         lua_pushboolean(L, 0);
         lua_pushliteral(L, "not enough memory");
         return 2;
+    }
+    if (r->pend_seen_on) {   /* a touch this turn: the handler about to run sees which picture the finger saw (weave._seen_now; the scheduler's step stores it on the task and clears it after) */
+        lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
+        lua_pushinteger(L, (lua_Integer)r->pend_seen);
+        lua_setfield(L, -2, "_seen_now");
+        lua_pop(L, 1);
     }
     lua_xmove(L, co, narg);
     r->apps = 1;
@@ -906,12 +914,121 @@ static int refuse(rt *r, const uint8_t *cbor, size_t n, int status, const char *
     return 0;
 }
 
+/* ---- a top-level "key": unsignedint of a message, read from the raw CBOR (no Lua values made: a message without the key costs nothing, which the scheduler's exact-memory tests rely on; definite lengths only, the way the system layer writes them) ---- */
+static int cbor_head(const uint8_t *p, const uint8_t *end, unsigned *major, uint64_t *arg, const uint8_t **next)
+{
+    unsigned ai;
+    int i;
+
+    if (p >= end) return 0;
+    *major = (unsigned)(*p >> 5);
+    ai = (unsigned)(*p & 31u);
+    p++;
+    if (ai < 24) {
+        *arg = ai;
+    } else if (ai == 24) {
+        if (end - p < 1) return 0;
+        *arg = *p++;
+    } else if (ai == 25) {
+        if (end - p < 2) return 0;
+        *arg = ((uint64_t)p[0] << 8) | p[1];
+        p += 2;
+    } else if (ai == 26) {
+        if (end - p < 4) return 0;
+        *arg = ((uint64_t)p[0] << 24) | ((uint64_t)p[1] << 16) | ((uint64_t)p[2] << 8) | p[3];
+        p += 4;
+    } else if (ai == 27) {
+        uint64_t v = 0;
+
+        if (end - p < 8) return 0;
+        for (i = 0; i < 8; i++) v = (v << 8) | p[i];
+        *arg = v;
+        p += 8;
+    } else {
+        return 0;   /* reserved or indefinite: not ours to guess */
+    }
+    *next = p;
+    return 1;
+}
+
+static const uint8_t *cbor_skip(const uint8_t *p, const uint8_t *end, int depth)
+{
+    unsigned major;
+    uint64_t arg, i;
+    const uint8_t *q;
+
+    if (depth > 32 || !cbor_head(p, end, &major, &arg, &q)) return NULL;
+    switch (major) {
+    case 0:
+    case 1:
+        return q;
+    case 6:
+        return cbor_skip(q, end, depth + 1);   /* a tag: its item follows */
+    case 2:
+    case 3:
+        return arg <= (uint64_t)(end - q) ? q + arg : NULL;
+    case 4:
+        for (i = 0; i < arg; i++) {
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+        }
+        return q;
+    case 5:
+        for (i = 0; i < arg; i++) {
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+        }
+        return q;
+    default:
+        return q;   /* simple/float: the head already took its bytes */
+    }
+}
+
+static int cbor_top_uint(const uint8_t *cbor, size_t n, const char *key, uint32_t *out)
+{
+    unsigned major;
+    uint64_t cnt, i;
+    const uint8_t *p = cbor, *end = cbor + n, *q;
+
+    if (!cbor_head(p, end, &major, &cnt, &q) || major != 5) return 0;
+    p = q;
+    for (i = 0; i < cnt; i++) {
+        unsigned km;
+        uint64_t kn;
+        const uint8_t *kstart = p, *after_key;
+
+        if (!cbor_head(p, end, &km, &kn, &q)) return 0;
+        after_key = cbor_skip(kstart, end, 0);
+        if (after_key == NULL) return 0;
+        if (km == 3 && kn == strlen(key) && (uint64_t)(end - q) >= kn && memcmp(q, key, kn) == 0) {
+            unsigned vm;
+            uint64_t vv;
+            const uint8_t *vq;
+
+            if (!cbor_head(after_key, end, &vm, &vv, &vq) || vm != 0) return 0;
+            *out = (uint32_t)vv;
+            return 1;
+        }
+        p = cbor_skip(after_key, end, 0);
+        if (p == NULL) return 0;
+    }
+    return 0;
+}
+
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
 {
     lua_State *L = r->L;
     decode_job j;
     int top = lua_gettop(L), st;
 
+    uint32_t pend_seen, reply_mark;
+    int pend_on = cbor_top_uint(cbor, n, "seen", &pend_seen);
+    int mark_on = cbor_top_uint(cbor, n, "mark", &reply_mark);
+
+    r->pend_seen = pend_seen;
+    r->pend_seen_on = pend_on;
     j.cbor = cbor;
     j.n = n;
     j.err = NULL;
@@ -923,6 +1040,17 @@ int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
     if ((st != LUA_OK || j.err != NULL) && !refuse(r, cbor, n, st, j.err)) {
         lua_settop(L, top);
         return -1;
+    }
+    if (mark_on) {   /* a reply's mark (the picture a show made) folds into its result, where weave.ui's flush reads it */
+        int base = lua_gettop(L);
+
+        lua_getfield(L, base, "result");
+        if (lua_istable(L, base + 1)) {
+            lua_pushinteger(L, (lua_Integer)reply_mark);
+            lua_setfield(L, base + 1, "mark");
+        }
+        lua_pop(L, 1);
+        lua_settop(L, base);
     }
     if (call_weave(r, r->fn_message, 1) != LUA_OK) {
         emit_failure(r);

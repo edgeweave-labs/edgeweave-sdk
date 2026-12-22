@@ -7,7 +7,7 @@ from tests.test_ui_keyboard import PRELUDE
 
 SETUP = PRELUDE + r'''
 local mark, seen = 0, nil
-screen.show = function() mark = mark + 1 weave._mark = mark return { ok = true } end
+screen.show = function() mark = mark + 1 return { ok = true, mark = mark } end
 weave._seen = function() return seen end
 local ui = U.new(screen, text)
 local function page(view, spots)                     -- { { id, x }, ... }: buttons of 100 px in one row
