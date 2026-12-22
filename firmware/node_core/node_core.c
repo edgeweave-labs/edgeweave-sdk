@@ -45,6 +45,7 @@ void node_config_defaults(node_config *c)
     c->max_hold_s = 600u;
     c->ota_idle_ms = 180000u;
     c->standby_checkin_s = 300u;
+    c->trial_awake_s = 600u;
     c->battery_idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
     c->present_settle_ms = NODE_PRESENT_SETTLE_MS;
 }
@@ -4016,6 +4017,8 @@ int node_persist_flush(node *n)
  * The trial state has one owner here: node_core is the only place that marks an image valid (ota_mark_valid, after the Hub accepted the first announcement), so it is also the only place that can say
  * "this image has not managed to, for long enough". The platform gives the numbers (node_config.trial_*) and the clock and the permission to restart; it does not decide.
  */
+#define NODE_TRIAL_ROUNDS 3u             /* the rounds of a trial on a sleeping platform that cannot wait between them (plat.wait_ms NULL) */
+
 /* Is a failed round evidence that THIS IMAGE cannot do what the old one did? Only when the network was there: the round got as far as joining a known access point that the scan saw, getting an IP, the session, the
  * authentication or the announcement. A wrong password is the environment's (the old image fails the same); nothing in range (scan), a host that is off or unreachable (hub_connect), a link that dropped later, and a
  * round whose step nobody said are not evidence. */
@@ -4043,17 +4046,24 @@ static int trial_why_of(int step)
     return (step == WEAVE_FAILSTEP_JOIN || step == WEAVE_FAILSTEP_IP) ? NODE_TRIAL_WHY_AP : NODE_TRIAL_WHY_HOST;
 }
 
+/* Between two rounds this node sleeps, and a sleep is a restart: what is in RAM is gone. The other nodes only wait. */
+static int sleeps(const node *n)
+{
+    return n->cfg.deep && !n->cfg.awake_forever;
+}
+
 static const char *trial_why_word(int why)
 {
     return why == NODE_TRIAL_WHY_AP ? NODE_TRIAL_WHY_AP_WORD : NODE_TRIAL_WHY_HOST_WORD;      /* nothing counted (the owner's own answer) is "the host": the image had not been to it */
 }
 
-/* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). */
+/* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). Noted whatever trial_windows says: the reason
+ * is told however the trial ends. */
 static void trial_note(node *n, int code, int step)
 {
     uint32_t window;
 
-    if (!n->fw_pending || n->cfg.trial_windows == 0u || !trial_evidence(code, step)) {
+    if (!n->fw_pending || !trial_evidence(code, step)) {
         return;
     }
     window = n->plat.net_window != NULL ? n->plat.net_window(n->plat.ctx) : ++n->trial_seq;
@@ -4103,6 +4113,48 @@ static void trial_check(node *n)
     unlock_(n);
     (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
     n->plat.restart(n->plat.ctx);            /* planned: the trial boot log writes what is left (plat.restart is wrapped by it); does not return on a device */
+}
+
+int node_on_trial(node *n)
+{
+    int v;
+
+    lock_(n);
+    v = n->fw_pending;
+    unlock_(n);
+    return v;
+}
+
+/* A sleeping node whose image is still on trial after a round: 1 = another round follows in this boot (after a pause), 0 = it may sleep. When the trial has cost trial_awake_s it goes back here, by a planned restart: the
+ * sleep would send it back as well, but without a word. What the evidence says decides about the reason only; without any, "the host" is what the image has not been to. */
+static int trial_stays_awake(node *n)
+{
+    const uint32_t awake = (uint32_t)(now(n) - n->trial_t0) / 1000u;
+    uint32_t left, pause;
+
+    if (!sleeps(n) || !n->fw_pending || n->plat.ota_mark_valid == NULL || n->plat.restart == NULL) {
+        return 0;
+    }
+    ++n->trial_rounds;
+    if (awake >= n->cfg.trial_awake_s || (n->plat.wait_ms == NULL && n->trial_rounds >= NODE_TRIAL_ROUNDS)) {
+        lock_(n);
+        logf_(n, NODE_TRIAL_BACK_TAG "%s %u rounds in %u s did not reach the Hub", trial_why_word(n->trial_why), (unsigned)n->trial_rounds, (unsigned)awake);
+        state_save(n);
+        unlock_(n);
+        (void)node_persist_flush(n);
+        n->plat.restart(n->plat.ctx);        /* does not return on a device */
+        return 0;
+    }
+    left = n->cfg.trial_awake_s - awake;
+    pause = n->cfg.backoff_base_s < left ? n->cfg.backoff_base_s : left;
+    logf_(n, "trial: not at the Hub yet, staying awake (a sleep would send this image back), again in %u s", (unsigned)(n->plat.wait_ms != NULL ? pause : 0u));
+    if (n->plat.wait_ms != NULL) {
+        const uint32_t t0 = now(n);
+        while ((uint32_t)(now(n) - t0) < pause * 1000u) {
+            n->plat.wait_ms(n->plat.ctx, pause * 1000u - (uint32_t)(now(n) - t0));
+        }
+    }
+    return 1;
 }
 
 int node_trial_accept(node *n)
@@ -4299,12 +4351,6 @@ static int holding(node *n)
     return n->hold_until != 0u && (int32_t)(n->hold_until - now(n)) > 0;
 }
 
-/* Between two rounds this node sleeps, and a sleep is a restart: what is in RAM is gone. The other nodes only wait. */
-static int sleeps(const node *n)
-{
-    return n->cfg.deep && !n->cfg.awake_forever;
-}
-
 /* 螢幕亮著就不收尾這一輪（cfg.battery_mode，owner 裁示 R10）：連線與 app 一直開著（觸控、畫面、RPC 照常流動），不深睡；
  * 螢幕一滅（閒置到時或 off）才收尾，之後照常睡。和供電來源無關：USB 的 SOF 會因主機自動 suspend 而時有時無，
  * 「有沒有 USB」不能決定螢幕亮著時睡不睡（2026-11-21 真機：插著 USB 也每輪重連、畫面不動）。
@@ -4407,6 +4453,8 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         n->trial_bad = 0u;                         /* a trial image counts the windows that showed evidence from this boot */
         n->trial_window = 0u;
         n->trial_seq = 0u;
+        n->trial_t0 = now(n);
+        n->trial_rounds = 0u;
         n->trial_why = NODE_TRIAL_WHY_NONE;
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
@@ -4770,6 +4818,10 @@ sleep_now:
             }
         }
         logf_(n, "screen standby: screen is off, deep sleeping");
+    }
+    if (trial_stays_awake(n)) {
+        n->wired_again = 1;
+        return 0;
     }
     (void)node_persist_flush(n);             /* RAM does not survive a deep sleep: the picture and its ledger go to the store first */
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);

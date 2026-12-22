@@ -311,6 +311,9 @@ typedef struct {
     uint16_t (*transport_max_frame)(void *ctx);                                     /* 可為 NULL */
     /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
     void (*deep_sleep)(void *ctx, uint32_t seconds);
+    /* Wait without sleeping: the RAM stays, returns after ms (it may return earlier). Only a node that sleeps (config.deep) and can be updated needs it: between two rounds of an image that is on trial (node_config.trial_awake_s).
+     * NULL = the platform cannot wait: those rounds follow each other at once and there are only a few of them (NODE_TRIAL_ROUNDS). */
+    void (*wait_ms)(void *ctx, uint32_t ms);
     void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
     /* 有線待命（A，可為 NULL）：USB 接著時不深睡，改在 wired_wait 裡等喚醒。
      * wired_present：1＝USB host 在（供電與列舉都在）。wired_wait：等 timeout_ms，
@@ -477,6 +480,10 @@ typedef struct {
      * 證據在 trial_windows 個不同的同步窗口（net_window）出現就做一次計畫內的重開機（plat.restart，會經過試開機 log 的收尾），bootloader 就退回舊版；不看時間，也不數輪數。
      * trial_windows＝0 （預設）＝不退回，行為和以前一樣。平台沒有 ota_info／ota_mark_valid（沒有回滾機制）也不會生效。 */
     uint32_t trial_windows;
+    /* An image on trial does not sleep (a node that sleeps, config.deep): the wake is a restart, and the bootloader answers it with the old image, so one round that failed, for whatever reason, would decide about it. It stays
+     * awake and tries again every backoff_base_s, for at most this many seconds of the trial (default 600: what it costs the battery), or until trial_windows said so. Then it goes back by a planned restart, with the reason in
+     * the log (NODE_TRIAL_BACK_TAG). 0 = after the first round that failed. */
+    uint32_t trial_awake_s;
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -631,6 +638,8 @@ struct node {
     uint32_t trial_bad;                               /* 這一次開機、映像還在試用的期間，出現證據的同步窗口數（RAM；開機歸零） */
     uint32_t trial_window;                            /* the window the last counted evidence was in (net_window) */
     int trial_why;                                    /* what the last counted evidence was about (NODE_TRIAL_WHY_*): the reason the log carries when the image goes back */
+    uint32_t trial_t0;                                /* when the trial began (node_init): what trial_awake_s counts from */
+    uint32_t trial_rounds;                            /* rounds of a sleeping node on trial that did not reach the Hub */
     uint32_t trial_seq;                               /* without net_window every round is its own window: a number that is different each time */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
@@ -709,6 +718,8 @@ uint32_t node_rounds_ok(node *n);
 /* The owner's answer to "the new image has not been to the Hub yet" (the system layer's sys.update.accept and revert): accept marks the image valid now (plat.ota_mark_valid) and it is no longer on trial; revert restarts at
  * once (plat.restart, through the trial boot log) so the bootloader goes back to the old image. Both return 0, or -1 (nothing done) when the image is not on trial or the platform has no way to do it. Called from the ui task. */
 int node_trial_accept(node *n);
+/* 1 while the running image is on trial (new, not marked valid): any restart sends it back, and waking from a deep sleep is one. For the power policy (ew_power_input.trial). Any task may call it. */
+int node_on_trial(node *n);
 int node_trial_revert(node *n);
 /* Why the image that was on trial went back, as the old image reads it after the rollback. The new image writes one line before its planned restart ("trial: back why=<word> ...": NODE_TRIAL_BACK_TAG); this reads the
  * trial boot log (plat.trial_read: whatever the Hub has not acknowledged yet) and returns that word: 1 with the word in why (a short NUL-ended string, cap at least 8) and the trial's id (the log's, to remember that this

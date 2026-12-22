@@ -247,6 +247,37 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         self.assertEqual(self.decide(in_standby=1, standby_ms=2 * 3600000 - 1500, sync_mode=2), (self.LIGHT_SLEEP, 1500))   # 最後一覺睡到 deep_idle_ms
         self.assertEqual(self.decide(in_standby=1, sync_mode=0)[0], self.MODEM_SLEEP)
 
+    def test_an_image_on_trial_never_goes_into_deep_sleep(self):
+        """Waking is a restart, and a restart sends an image that nobody has marked valid back. It lives from one sync window to the next instead, with the clock paused; no other input decides otherwise."""
+        w = dict(in_standby=1, since_wake_ms=800, idle_ms=99 * 3600000, ms_to_minute=41000, since_sync_ms=100000)
+        for low in (dict(battery_pct=39), dict(battery_pct=0), dict(standby_ms=2 * 3600000), dict(standby_ms=0xFFFFFFFF)):
+            self.assertEqual(self.decide(trial=1, **low, **w)[0], self.PAUSE_CLOCK)
+            self.assertEqual(self.decide(trial=1, clock_paused=1, **low, **w), (self.LIGHT_SLEEP, 200000))      # to the next window (5 minutes), not to the minute
+            self.assertEqual(self.decide(trial=0, clock_paused=1, **low, **w)[0], self.DEEP_SLEEP)              # and when it is valid, at the next look
+            for sync_mode in range(3):
+                for wake in range(3):
+                    for window in (0, 1):
+                        for redrawn in (0, 1):
+                            for paused in (0, 1):
+                                a = self.decide(trial=1, **low, **dict(w, sync_mode=sync_mode, wake=wake, sync_window=window, lock_redrawn=redrawn, clock_paused=paused))
+                                self.assertNotEqual(a[0], self.DEEP_SLEEP)
+
+    def test_the_window_of_an_image_on_trial_is_not_cut_short(self):
+        """With a deep sleep due the window did not wait for the Hub: that wait is what the image is awake for."""
+        w = dict(in_standby=1, idle_ms=99 * 3600000, sync_window=1, wake=0, battery_pct=20, clock_paused=1)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=4999, **w)[0], self.STAY)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=5000, **w)[0], self.END_SYNC)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=5000, lock_redrawn=1, since_sync_ms=5000, **w), (self.LIGHT_SLEEP, 295000))
+
+    def test_the_sleeps_of_a_trial_do_not_end_at_the_time_of_a_deep_sleep_that_is_not_coming(self):
+        w = dict(in_standby=1, sync_mode=2, trial=1, since_wake_ms=800, idle_ms=99 * 3600000)
+        self.assertEqual(self.decide(standby_ms=2 * 3600000 - 1500, **w), (self.LIGHT_SLEEP, 1200000))
+        self.assertEqual(self.decide(standby_ms=3 * 3600000, clock_paused=1, **w), (self.LIGHT_SLEEP, 1200000))
+
+    def test_the_battery_wins_over_a_trial(self):
+        """The shutdown that protects the cell is asked with the voltage alone: there is nothing about a trial in it."""
+        self.assertEqual(self.L.ew_power_low_battery(ctypes.byref(self.P), 3499, 1, 0), 1)
+
     def test_sync_cap_touch_idle_and_boot_lock(self):
         w = dict(in_standby=1, sync_window=1, wake=0, idle_ms=99 * self.MIN)
         self.assertEqual(self.decide(since_wake_ms=4999, **w)[0], self.STAY)

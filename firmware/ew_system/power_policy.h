@@ -12,6 +12,10 @@
  *      - Deep sleep happens only when it pays off (ew_power_deep_due): the battery is below profile.deep_batt_pct percent, or the lock has lasted profile.deep_idle_ms. Otherwise the device stays in the minute-clock loop
  *        for as long as it likes. The clock cannot tick in deep sleep, so before it the lock screen must say so: PAUSE_CLOCK once (the time becomes --:--, a partial refresh), and only when that is drawn, DEEP_SLEEP (waking is a reboot).
  *        If the deep sleep condition goes away while the clock is paused (a charger is plugged in), RESUME_CLOCK once.
+ *      - An image on trial (trial = 1: a new image that is not marked valid yet) never goes into deep sleep: waking is a restart, and the bootloader answers a restart of an unproven image with the old one, so a good image would
+ *        go back because its owner went to bed. When a deep sleep is due it saves what it can and stays alive: the clock is paused as for a deep sleep and the light sleeps run from one sync window to the next (no minute wakes),
+ *        and each window is the image's chance to reach the Hub. The moment it is valid the next look is the deep sleep.
+ *        What this costs is battery, and the battery wins: the shutdown at batt_shutdown_mv (ew_power_low_battery) does not ask about the trial. The image goes back then; an empty cell is damage, a second push is not.
  *      - Then, by the sync mode (the system setting under 省電; EW_SYNC_*):
  *          LIVE: MODEM_SLEEP (the Wi-Fi link is kept up in modem sleep, the CPU sleeps by itself, the minute tick is the ui task's own timer; no explicit light sleep, no windows).
  *          15 minutes, hourly: light sleep, timed by the next sync window when the lock screen is 省電 (static: no clock to tick, so no minute wakes), otherwise the minute-clock loop:
@@ -87,7 +91,8 @@ typedef struct {
     uint32_t ms_to_minute;     /* ms until the next minute boundary plus the tick margin of the profile (ew_power_ms_to_minute); EW_POWER_NO_CLOCK when the clock is not trusted */
     uint32_t standby_ms;       /* 進待機到現在多久（含睡著的時間）；還沒待機給 0 */
     int lock_static;           /* 鎖定畫面顯示＝省電（系統設定 lockshow）：不畫時鐘、每分鐘不更新，待機睡眠直接睡到下一個同步窗口 */
-    uint32_t since_sync_ms;    /* 距離上一個同步窗口開始多久（含睡著的時間，呼叫端算；lock_static 時政策用它算睡眠計時） */
+    uint32_t since_sync_ms;    /* 距離上一個同步窗口開始多久（含睡著的時間，呼叫端算；lock_static、或試用中時鐘暫停時，政策用它算睡眠計時） */
+    int trial;                 /* the running image is on trial (node_on_trial): no deep sleep, which is a restart and sends it back */
 } ew_power_input;
 
 enum { EW_WAKE_TIMER = 0, EW_WAKE_USER = 1, EW_WAKE_BOOT = 2 };

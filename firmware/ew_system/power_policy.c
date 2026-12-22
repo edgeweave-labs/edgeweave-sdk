@@ -87,7 +87,7 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     const ew_power_profile *p = in->profile;
     ew_power_decision d = {EW_POWER_STAY, 0u};
     uint32_t period, timer;
-    int deep;
+    int due, deep;
 
     if (in->ota_active || in->keep_awake || in->debug_active) {
         return d;                                        /* rule 1（debug_active＝Debug Mode：不另開睡眠路徑，是電源政策的一個輸入） */
@@ -101,8 +101,9 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     if (!in->lock_ready) {
         return d;                                        /* rule 3a: the lock screen is not drawn yet; asleep, it would stay half drawn */
     }
-    deep = ew_power_deep_due(p, in->battery_pct, in->on_usb, in->standby_ms);
-    if (in->clock_paused && !deep) {
+    due = ew_power_deep_due(p, in->battery_pct, in->on_usb, in->standby_ms);
+    deep = due && !in->trial;                            /* a deep sleep ends with a restart, and a restart sends an image on trial back */
+    if (in->clock_paused && !due) {
         d.action = EW_POWER_RESUME_CLOCK;                /* the reason for the pause is gone (a charger came): the clock ticks again */
         return d;
     }
@@ -129,8 +130,12 @@ ew_power_decision ew_power_next(const ew_power_input *in)
             return d;
         }
     }
+    if (due && !in->clock_paused) {
+        d.action = EW_POWER_PAUSE_CLOCK;                 /* the screen says the clock is paused first (the next look finds the system busy, then the sleep) */
+        return d;
+    }
     if (deep) {
-        d.action = in->clock_paused ? EW_POWER_DEEP_SLEEP : EW_POWER_PAUSE_CLOCK;   /* the screen says the clock is paused first (the next look finds the system busy, then the sleep) */
+        d.action = EW_POWER_DEEP_SLEEP;
         return d;
     }
     if (ew_power_sync_period_ms(p, in->sync_mode) == 0u) {
@@ -141,9 +146,9 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     d.action = EW_POWER_LIGHT_SLEEP;
     period = ew_power_sync_period_ms(p, in->sync_mode);
     /* 省電鎖定畫面：沒有時鐘要每分鐘畫，睡眠計時直接到下一個同步窗口（醒來時 ew_power_sync_due 成立、開窗口）；時鐘模式照舊睡到下一個整分鐘。 */
-    timer = in->lock_static ? ew_power_ms_to_sync(p, in->sync_mode, in->since_sync_ms)
+    timer = in->lock_static || in->clock_paused ? ew_power_ms_to_sync(p, in->sync_mode, in->since_sync_ms)
                             : (in->ms_to_minute != EW_POWER_NO_CLOCK ? in->ms_to_minute : period);
-    {                                                    /* the last sleep ends exactly at the long idle deep sleep time (at least 1 ms) */
+    if (!in->trial) {                                    /* the last sleep ends exactly at the long idle deep sleep time (at least 1 ms) */
         const uint32_t left = in->standby_ms >= p->deep_idle_ms ? 1u : p->deep_idle_ms - in->standby_ms;
         if (left < timer) {
             timer = left;

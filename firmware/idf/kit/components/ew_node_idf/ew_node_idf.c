@@ -206,6 +206,12 @@ static void p_sleep(void *ctx, uint32_t seconds)
     esp_deep_sleep_start();
 }
 
+static void p_wait(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1u);
+}
+
 /* ---- the node */
 
 void ew_node_idf_start(void)
@@ -247,6 +253,7 @@ void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat)
     plat->store_put = p_put;
     plat->wake_reason = p_wake;
     plat->deep_sleep = p_sleep;
+    plat->wait_ms = p_wait;
     plat->log = p_log;
     plat->lock = p_lock;
     plat->unlock = p_unlock;
