@@ -6,6 +6,8 @@
  *   enabled                            what the platform was asked for so far: {"n":count,"from":"<the last one>"}
  *   show remote|local <white|black>    display.scene.show of an empty scene
  *   paint <0|1>                        node_local_paint that sets the mark (1) or takes it away (0)
+ *   snapshot <args hex>                display.scene.snapshot as the Hub makes it: ok, the pixel (5, 3) that came back, the sha256 the reply carries
+ *   stuck <0|1>                        1 = the platform cannot take the mark off for a snapshot
  *   px <x> <y>                         one pixel of the framebuffer, and how many times the panel was refreshed
  */
 #include <stdio.h>
@@ -20,7 +22,7 @@ static node N;
 static uint8_t *FB, out[4096], buf[NODE_RPC_MAX];
 static unsigned enables, presents;
 static char last_from[NODE_DEBUG_FROM];
-static int mark_on;
+static int mark_on, stuck;
 
 static int p_connect(void *c) { (void)c; return -1; }
 static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
@@ -60,6 +62,14 @@ static void mark(void *c, uint8_t *fb, int w, int h)
 }
 static void unmark(void *c, uint8_t *fb, int w, int h) { (void)c; (void)h; fb[3 * w + 5] = 0u; }
 
+static int lift(void *c, uint8_t *fb, int w, int h, int up)
+{
+    if (!mark_on) { return 0; }
+    if (stuck) { return -1; }
+    if (up) { unmark(c, fb, w, h); } else { mark(c, fb, w, h); }
+    return 1;
+}
+
 static size_t unhex(const char *h, uint8_t *o, size_t cap)
 {
     size_t n = 0;
@@ -77,7 +87,7 @@ static void hexout(const char *ev, const uint8_t *p, size_t n)
 }
 
 /* As a request from the Hub: the origin stays REMOTE; the reply is caught in a buffer instead of a link. */
-static size_t remote(const char *cap, const char *method, const uint8_t *args, size_t n)
+static size_t remote_into(uint8_t *o, size_t room, const char *cap, const char *method, const uint8_t *args, size_t n)
 {
     rpc_req q;
 
@@ -88,17 +98,20 @@ static size_t remote(const char *cap, const char *method, const uint8_t *args, s
     q.args = args;
     q.args_len = n;
     N.call_origin = NODE_ORIGIN_REMOTE;
-    N.cap_buf = out; N.cap_cap = sizeof(out); N.cap_len = 0u; N.cap_overflow = 0;
+    N.cap_buf = o; N.cap_cap = room; N.cap_len = 0u; N.cap_overflow = 0;
     (void)dispatch_req(&N, &q);
     N.cap_buf = NULL;
     return N.cap_len;
 }
+
+static size_t remote(const char *cap, const char *method, const uint8_t *args, size_t n) { return remote_into(out, sizeof(out), cap, method, args, n); }
 
 int main(void)
 {
     node_config cfg;
     node_platform plat;
     char line[2048], who[16], a[32], b[1024];
+    uint8_t *big = (uint8_t *)malloc((size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height + 1024u);
     const size_t fb_bytes = node_fb_needed(&EDGEWEAVE_BOARD);
 
     node_config_defaults(&cfg);
@@ -110,8 +123,9 @@ int main(void)
     plat.display_present_ex = p_present; plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake; plat.deep_sleep = p_sleep;
     plat.debug_status = d_status; plat.debug_enable = d_enable; plat.debug_disable = d_disable;
     plat.scene_drawn = mark;
+    plat.scene_lift = lift;
     FB = (uint8_t *)calloc(1, fb_bytes);
-    if (FB == NULL || node_init(&N, &cfg, &plat, FB, fb_bytes) != 0) { return 4; }
+    if (big == NULL || FB == NULL || node_init(&N, &cfg, &plat, FB, fb_bytes) != 0) { return 4; }
     while (fgets(line, sizeof(line), stdin) != NULL) {
         size_t n = 0;
         int x, y;
@@ -127,6 +141,18 @@ int main(void)
         } else if (sscanf(line, "paint %d", &x) == 1) {
             mark_on = x;
             printf("{\"event\":\"paint\",\"rc\":%d}\n", node_local_paint(&N, x ? mark : unmark, NULL));
+        } else if (sscanf(line, "stuck %d", &stuck) == 1) {
+            printf("{\"event\":\"stuck\"}\n");
+        } else if (sscanf(line, "snapshot %1023s", b) == 1) {
+            const size_t al = unhex(b, buf, sizeof(buf)), px = (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height;
+            size_t i;
+            int ok = 0;
+            char sha[65] = "";
+            n = remote_into(big, px + 1024u, "screen", "snapshot", buf, al);
+            for (i = 0; i + 80u < n && i < 1024u; ++i) {
+                if (!memcmp(big + i, "sha256\x78\x40", 8)) { memcpy(sha, big + i + 8, 64); ok = 1; break; }
+            }
+            printf("{\"event\":\"snapshot\",\"ok\":%d,\"px\":%d,\"sha\":\"%s\"}\n", ok, ok ? big[n - px + 3u * (size_t)EDGEWEAVE_BOARD.scene.width + 5u] : -1, sha);
         } else if (sscanf(line, "px %d %d", &x, &y) == 2) {
             printf("{\"event\":\"px\",\"v\":%d,\"presents\":%u}\n", N.fb[y * EDGEWEAVE_BOARD.scene.width + x], presents);
         } else if (!strncmp(line, "enabled", 7)) {

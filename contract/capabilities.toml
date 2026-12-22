@@ -209,6 +209,8 @@
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
 # Letting a blob go (2026-12-22): audio.mic, camera.still and sys.capture get `discard { blob }` (the app gives back a blob it holds and does not want), and audio.mic gets `cancel` (a recording that was not taken yet; camera.still has had one).
 #   Before, a recording that nobody wanted kept its room until the app stopped, and the next `start` failed with busy. New methods of local kinds: contract_version does not change.
+# Reading a scene back without the mark of Debug Mode (2026-12-22): display.scene.snapshot takes an optional `scene`. Who sent a scene and compares what came back pixel by pixel (the check of a device that is being added) asks for the scene itself;
+#   without it the picture is what a person sees, as before. A node that does not know the argument ignores it, a Hub that does not send it sees no change: contract_version does not change.
 # The speaker (2026-11-29, Metalio AUD-2): new local kind audio.speaker (permission class speaker, a class of its own like mic): play (a blob of audio/pcm16 that the app holds), stop, set_volume, data point ended.
 #   Playing takes the blob over: the handle is single use, like a handle that was sent. A board declares the kind only when it has the driver, and leaves the driver out on a boot when its hardware is not there.
 # The camera (2026-11-29, Metalio CAM-1): new local kind camera.still (permission class camera, a class of its own like mic): take (starts one shot), get (the picture as a blob of image/jpeg), cancel, data point done.
@@ -369,8 +371,8 @@ ambient＝沒有人在操作的畫面（鎖定畫面、時鐘牆）：大更新�
   result = { ok = "bool", error = "text?" }   # error 指出第幾個元素、違反哪一條
 
   [capability."display.scene".methods.snapshot]
-  summary = "讀回目前 framebuffer，當作真機證據。pixels 每像素 1 byte，值是 palette 的索引，列優先。node_id／boot_id 是回覆者當下的身分，sha256 是 pixels 的雜湊。"
-  args    = {}
+  summary = "讀回目前 framebuffer，當作真機證據。pixels 每像素 1 byte，值是 palette 的索引，列優先。node_id／boot_id 是回覆者當下的身分，sha256 是 pixels 的雜湊。scene＝true：不含系統自己蓋在畫面上的東西（除錯模式的標示；它在螢幕上照樣在），送畫面的人拿它逐像素比對自己畫的；不給就是人看到的樣子。舊韌體不看這個參數。"
+  args    = { scene = "bool?" }
   result  = { width = "int", height = "int", format = "text", palette = "list<Color>", pixels = "bytes", node_id = "int", boot_id = "text", sha256 = "text" }   # 後三個是身分證據
 
 [types.Scene]
