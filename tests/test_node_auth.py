@@ -102,5 +102,22 @@ class ANodeWithoutAKey(unittest.TestCase):
             self.assertLessEqual({"enable", "disable"}, m["debug"], mode)
 
 
+class ANodeThatNeverSleeps(unittest.TestCase):
+    """A board on a cable (the kit's stay_awake) with a framebuffer and no app of its own answered `ok` to the Hub's pictures and never put one on its panel: the panel was driven at the end of a round, and its round has none."""
+
+    def test_a_picture_reaches_the_panel_while_the_connection_is_open(self):
+        r = run("shows=1", "nokey")
+        self.assertEqual((r["connected"], r["replies"]), (1, 1), r)
+        self.assertEqual((r["presents"], r["presents_after"], r["on_panel"]), (1, 1, 1), r)
+
+    def test_pictures_that_follow_each_other_are_one_refresh_with_the_last(self):
+        r = run("shows=6", "nokey")
+        self.assertEqual((r["replies"], r["presents"], r["presents_after"], r["on_panel"]), (6, 1, 1, 0), r)
+
+    def test_a_connection_that_ends_right_after_the_picture_does_not_lose_it(self):
+        r = run("shows=1", "hurry", "nokey")
+        self.assertEqual((r["replies"], r["presents"], r["presents_after"], r["on_panel"]), (1, 0, 1, 1), r)
+
+
 if __name__ == "__main__":
     unittest.main()

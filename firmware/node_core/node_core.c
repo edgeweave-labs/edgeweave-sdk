@@ -4370,11 +4370,14 @@ static int screen_hold_active(const node *n)
  * Hub 換頁時（按鍵）會對會睡的節點送 hold，連線會再開幾十秒，收尾要等到那之後，電子紙的整頁刷新（約 20 秒）才開始，
  * 使用者就等了「hold＋刷新」那麼久（2026-11-23 真機：按鍵後將近一分鐘才換頁）。
  * 條件不認得任何板子：只看 hold、有沒有新畫面、請求有沒有停下來（見 present_settle_ms）。螢幕亮著的 hold 另有 screen_hold_active 那一條路。
- * 沒有 hold 的一般醒來不經過這裡：照舊在收尾時刷（show 回覆之後 linger 一下就收尾，不會多等）。 */
+ * 沒有 hold 的一般醒來不經過這裡：照舊在收尾時刷（show 回覆之後 linger 一下就收尾，不會多等）。
+ * 不睡的節點（awake_forever）沒有收尾，畫面只能從這裡上屏；自己發光的螢幕刷新不花時間，不必等請求停下來（Hub 一直送的動態畫面才看得到）。 */
 static int early_present_due(node *n)
 {
-    return n->fb_dirty && !n->cfg.awake_forever && !n->ota_active && holding(n) &&
-           (uint32_t)(now(n) - n->deliver_t) >= n->cfg.present_settle_ms;
+    if (!n->fb_dirty || n->ota_active || !(n->cfg.awake_forever || holding(n))) {
+        return 0;
+    }
+    return (n->cfg.awake_forever && n->cfg.board->emissive) || (uint32_t)(now(n) - n->deliver_t) >= n->cfg.present_settle_ms;
 }
 
 /* 收尾的等待（答覆之後的 linger、沒人理的 wait）從這個時間起算：螢幕剛滅的那一刻比答覆或醒來的時間新就以它為準，
@@ -4718,6 +4721,13 @@ static int node_cycle_once(node *n)
     }
     if (n->cfg.awake_forever) {
         link_down(n);
+        lock_(n);
+        if (n->fb_dirty) {                       /* 連線在請求停下來之前就斷了：已經回 ok 的畫面還是要上屏，下一輪從頭開始就沒有它了 */
+            present_cycle(n);
+            n->fb_dirty = 0;
+            n->offline = 0;
+        }
+        unlock_(n);
         n->result.answered = n->answered;
         return 0;
     }

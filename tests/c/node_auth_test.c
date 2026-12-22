@@ -12,6 +12,9 @@
  * With several modes (argv[2], ...) the same node runs one round after the other, each with its own peer, all of them with or without a key as the first one says; what is counted is the last round.
  * records=N (argv[1] before the mode): the link is a carriage of whole records like Bluetooth's: it says it carries payloads of N bytes, hands out one record a receive, and ends when one does not fit;
  * and the data point is one of 1500 bytes, so the largest frames do come.
+ * shows=N (before the mode as well): the node never sleeps (cfg.awake_forever: a board on a cable), and the peer sends N pictures, one after the other, 300 ms apart, stays for ten seconds more and goes.
+ * Then `presents` says how often the panel was driven while the connection was open, `presents_after` how often in the whole round, `on_panel` the color of the picture that was there last.
+ * hurry (after shows=N): the peer goes at once after its last picture.
  * Prints one JSON line for tests/test_node_auth.py: what the round ended as, how often the platform was asked to do each thing, and how many replies the peer got.
  */
 #include <stdio.h>
@@ -39,6 +42,8 @@ static size_t H_msg_len;
 static uint16_t H_seq, H_node_max_rx, H_next_id;
 static int H_closed, H_said_hello, H_sent;
 static uint16_t H_carries;
+static int H_shows, H_shown, H_hurry, presents, presents_open, on_panel;
+static uint32_t H_show_at;
 static size_t H_largest;
 static unsigned replies, debug_enables, ota_begins, log_tails, ext_calls, data_points;
 static uint8_t manifest[4096];
@@ -143,6 +148,17 @@ static void h_requests(void)
     h_deliver(WEAVE_TOPIC_DATA_FIRST, EMPTY, sizeof(EMPTY));       /* a data point of some other node */
 }
 
+static void h_show(int color)
+{
+    uint8_t a[160];
+    ncbor_w w;
+
+    ncbor_w_init(&w, a, sizeof(a)); ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "scene"); ncbor_w_map(&w, 2); ncbor_w_text(&w, "background"); ncbor_w_text(&w, EDGEWEAVE_BOARD.scene.palette[color]);
+    ncbor_w_text(&w, "elements"); ncbor_w_array(&w, 0);
+    h_request(100u + (uint64_t)color, "screen", "show", a, w.len);
+}
+
 static void h_challenge(const uint8_t *nonce_n, int right)
 {
     static const char L_HUB[] = "edgeweave-auth-v1:hub";
@@ -186,6 +202,7 @@ static void h_on_message(void)
     }
     h_ack(h.id);
     if (h.topic == WEAVE_TOPIC_MANIFEST && pl <= sizeof(manifest)) { memcpy(manifest, p, pl); manifest_len = pl; }
+    if (h.topic == WEAVE_TOPIC_MANIFEST && !H_sent && H_shows > 0) { H_sent = 1; H_show_at = clock_ms; return; }
     if (h.topic == WEAVE_TOPIC_MANIFEST && !H_sent) { h_requests(); }   /* a peer that was let in (good, nokey) */
 }
 
@@ -243,6 +260,15 @@ static int p_recv(void *c, uint8_t *b, size_t cap, int t)
     size_t n;
 
     (void)c;
+    if (H_shows > 0 && H_sent && H_out_off >= H_out_len && (int32_t)(clock_ms - H_show_at) >= 0) {
+        if (H_shown < H_shows) {
+            h_show(++H_shown % 2);
+            H_show_at = clock_ms + (H_shown < H_shows ? 300u : H_hurry ? 1u : 10000u);
+        } else {
+            if (!H_closed) { presents_open = presents; }
+            H_closed = 1;
+        }
+    }
     if (H_out_off >= H_out_len) {
         H_out_off = H_out_len = 0;
         clock_ms += (uint32_t)(t > 0 ? t : 1);                     /* nothing to read: the time the node was ready to wait passes */
@@ -264,7 +290,7 @@ static uint16_t p_carries(void *c) { (void)c; return H_carries; }
 static void p_close(void *c) { (void)c; }
 static uint32_t p_now(void *c) { (void)c; clock_ms += 1u; return clock_ms; }
 static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); return 0; }
-static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)fb; (void)w; (void)h; (void)info; return 0; }
+static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)w; (void)h; (void)info; ++presents; on_panel = fb[0]; return 0; }
 static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
 static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
 static void p_log(void *c, const char *line) { (void)c; (void)line; }
@@ -325,6 +351,12 @@ int main(int argc, char **argv)
         --argc;
         ++argv;
     }
+    if (argc > 1 && strncmp(argv[1], "shows=", 6) == 0) {
+        H_shows = atoi(argv[1] + 6);
+        --argc;
+        ++argv;
+        if (argc > 1 && strcmp(argv[1], "hurry") == 0) { H_hurry = 1; --argc; ++argv; }
+    }
     MODE = mode_of(argc > 1 ? argv[1] : "");
     if (MODE < 0 || fb == NULL) {
         fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey|nokey_open\n", argv[0]);
@@ -342,7 +374,8 @@ int main(int argc, char **argv)
     cfg.name = "auth-test";
     cfg.token = "";
     cfg.fw_version = "auth-test";
-    cfg.deep = 1;
+    cfg.deep = H_shows == 0;
+    cfg.awake_forever = H_shows > 0;
     if (MODE != NOKEY && MODE != NOKEY_OPEN) {
         cfg.key = KEY;
         cfg.key_len = sizeof(KEY);
@@ -359,8 +392,8 @@ int main(int argc, char **argv)
         manifest_len = 0u;
         rc = node_run_cycle(&N);
     }
-    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"largest\":%u,\"max_rx\":%u,\"manifest\":\"",
-           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points, (unsigned)H_largest, (unsigned)H_node_max_rx);
+    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"largest\":%u,\"max_rx\":%u,\"presents\":%d,\"presents_after\":%d,\"on_panel\":%d,\"manifest\":\"",
+           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points, (unsigned)H_largest, (unsigned)H_node_max_rx, presents_open, presents, on_panel);
     for (i = 0; i < (int)manifest_len; ++i) { printf("%02x", manifest[i]); }
     printf("\"}\n");
     free(fb);
