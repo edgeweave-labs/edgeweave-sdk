@@ -162,8 +162,8 @@ class OneApp(unittest.TestCase):
     def test_a_board_that_does_not_ask_for_it_is_built_as_before(self):
         b = board("esp32c3", 4, caps=self.LIT)
         self.assertIn('#define EW_BOARD_LEVEL "node"', bb.hardware(b))
-        self.assertIn("#define EW_BOARD_APP 0", bb.hardware(b))
-        self.assertIn("set(EW_BOARD_APP 0)", bb.cmake(b, "t"))
+        self.assertNotIn("EW_BOARD_APP", bb.hardware(b))  # a board that does not ask for it gets the files it had before
+        self.assertNotIn("EW_BOARD_APP", bb.cmake(b, "t"))
         self.assertNotIn("ewapps", bb.partitions(b))
         self.assertNotIn("WIFI_STATIC_RX", bb.sdkconfig(b, "/x.csv"))
         self.assertEqual(self.limit(bb.limits(b), "NODE_RPC_MAX"), 16384)
