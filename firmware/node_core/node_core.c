@@ -799,6 +799,8 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
     return 1;
 }
 
+int node_can(const node *n, const node_cap_desc *cap, const char *method) { return method_declared(n, cap, method); }
+
 /* How many methods of the capability are declared; in *yes whether the capability is: one that has methods and can do none of them on this boot is not.
  * It keeps its topics (node_init gives them by the board table), so the numbers of the others do not depend on which drivers are there. */
 static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)

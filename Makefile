@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -183,6 +183,18 @@ $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtim
 $(BUILD)/fw/lua-flash-test: tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# One app on a device without PSRAM: the host of one app (firmware/ew_solo) with the real node_core, runtime and package rules, on a model of the device (tests/test_solo.py)
+$(BUILD)/gen/board_testsolo.h: tests/fixtures/boards/test-solo.toml firmware/tools/gen_board.py firmware/ew_system/CAPGATE.toml $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/gen_board.py $< $@
+$(BUILD)/gen/solo_catalog.c: firmware/tools/embed_app.py runtime/embed_apps.py $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/embed_app.py - $@
+SOLO_SRC = $(wildcard firmware/ew_solo/*.c) $(addprefix firmware/ew_system/,app_msg.c app_package.c ew_cbor.c raster_text.c) firmware/ew_font/ew_font.c
+$(BUILD)/fw/solo-test: tests/c/solo_test.c $(SOLO_SRC) $(wildcard firmware/ew_solo/*.h) $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) runtime/rt_core.c runtime/rt_core.h runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) \
+  $(BUILD)/gen/solo_catalog.c $(BUILD)/gen/board_testsolo.h $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(subst board_testfull,board_testsolo,$(SYS_TEST_FLAGS)) -Ifirmware/ew_solo tests/c/solo_test.c $(SOLO_SRC) $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) runtime/rt_core.c runtime/wcbor.c $(BUILD)/rt_embed.c \
+	  $(BUILD)/gen/solo_catalog.c $(LUA_OBJS) -lm -o $@
 
 $(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw

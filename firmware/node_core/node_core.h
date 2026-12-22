@@ -682,6 +682,8 @@ int node_run_cycle(node *n);
 int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
                     uint8_t *out, size_t out_cap, size_t *out_len);
 int node_local_sample(node *n);
+/* 1 = this capability of the board can do `method` on this boot (the platform gave what it needs): the same answer the Hub's manifest is made from. */
+int node_can(const node *n, const node_cap_desc *cap, const char *method);
 
 /* Hub 已經說「這次同步沒有更多東西要送」（node.sleep.settled）了嗎：每次連上 Hub（一輪開始）歸零，收到 settled 設 1。
  * 電源迴圈在待機的計時器醒來時，拿它決定能不能提早睡（舊 Hub 從不送它，電源政策退回時間上限）。任何 task 都可以呼叫。 */
