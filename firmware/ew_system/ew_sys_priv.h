@@ -390,6 +390,7 @@ typedef struct {
     char page[EW_PAGE_MAX];             /* the page name the app declared (sys.app.page); empty = none */ \
     uint8_t launch[EW_LAUNCH_MAX];      /* the arguments the system started the app with, a CBOR map (sys.app.get: launch) */ \
     size_t launch_len; \
+    uint32_t pic_no, pic_first;         /* the number of this app's newest picture (node_show_mark), and the first number that is its own: what was pressed on an older one was pressed on somebody else's screen */ \
     uint8_t pic_done;                   /* this run's picture for the next launch is kept already (recent.c) */
 
 /* What is remembered of an app that ran (recent.c) */
@@ -427,6 +428,7 @@ typedef struct {
     char ask_ret[EW_APP_ID_MAX];         /* ... the overlay's own app ... */
     char ask_mode[EW_OVL_MODE_MAX];      /* ... and the mode it was open in; after the answer the app under comes back and the overlay opens again (empty = no question is waiting) */
     char open_mode[EW_OVL_MODE_MAX];     /* the `mode` of the pending open request */
+    uint32_t mark;                       /* its newest picture (node_show_mark) */
     ew_sess *parked;                     /* the foreground app's session (heap) */
     ew_sess *scratch;                    /* the overlay's session while the foreground's is the running one (heap) */
     uint32_t parked_gen;                 /* the foreground app's fg_gen */
@@ -552,6 +554,10 @@ struct ew_system {
     volatile unsigned home_posted;       /* 左鍵點過幾次（投遞當下就加一，並中止正在跑的那一輪） */
     unsigned home_taken;                 /* 已經處理的次數 */
     unsigned home_skip;                  /* 一輪結束時就先回首頁了：佇列裡對應的那個 HOME 動作不用再做一次 */
+    uint32_t marks;                      /* the pictures so far (every show of an app, an overlay, a launch picture has its number) */
+    uint32_t launch_mark;                /* the launch picture of the app that starts now; 0 = none */
+    uint32_t reply_mark;                 /* the picture the call that is answered now made; 0 = none */
+    struct { int on, known, up, x, y; uint32_t t_down, t_up, seen; } press;     /* the contact that is going on (ew_press_note): what its finger saw when it came down */
     int swallow;                         /* 滑動解鎖時手指還沒放開：這一次接觸的其餘部分吃掉，到 up（滑動沒有 tap） */
     volatile int hub;
     volatile int wifi;                   /* 平台最後一次回報的 Wi-Fi 狀態（ew_system_wifi_changed）；和 hub 一起決定「狀態變了」 */
@@ -725,6 +731,7 @@ void ew_msg_put_metrics(ncbor_w *w);
 #define EW_MSG_REPLY_HEAD 40u            /* the head of a reply, at most */
 void ew_msg_reply_head(ncbor_w *w, int64_t id, int ok);                           /* a reply up to its `result` (or `error`), which the caller writes next */
 size_t ew_msg_reply(uint8_t *out, size_t cap, int64_t id, const uint8_t *result, size_t len, const char *error);     /* error NULL = ok with `result`; 0 = does not fit */
+size_t ew_msg_add_uint(uint8_t *msg, size_t len, size_t cap, const char *key, uint32_t value);
 size_t ew_msg_data(uint8_t *out, size_t cap, int handle, const char *name, const uint8_t *value, size_t len);
 
 /* ew_cbor.c */
@@ -911,6 +918,7 @@ int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n);        /* rt_plat
 void ew_apphost_reset_app(ew_system *s);                              /* 清掉綁定、訂閱、待處理的呼叫 */
 int ew_apphost_pump(ew_system *s);                                    /* 處理排著的呼叫，回覆一一送回 app */
 void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len);
+void ew_apphost_deliver_touch(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len);
 void ew_apphost_announce_offline(ew_system *s);
 void ew_apphost_drop_pending(ew_system *s);                           /* 丟掉排著的呼叫（app 馬上要被停掉） */
 void ew_present_last(ew_system *s, const char *refresh);              /* 把前景 app 最後一張畫面（重新附加外框）再畫一次；refresh 是 show 的 refresh 參數（full…），NULL＝auto */
@@ -943,6 +951,7 @@ int ew_fg_home_in_front(const ew_system *s);          /* 前景是首頁（上�
 void ew_fg_start_pass(ew_system *s, const ew_app_def *def);     /* 在空的一塊裡跑 def 的快照更新：啟動、請它結束（widget_pass.c 停掉它） */
 
 /* session.c: the running app put aside while another one runs in its fields */
+int ew_press_stale(const ew_system *s, const ew_ev *e);      /* a tap that was pressed while the screen still showed another app: not for this one */
 uint32_t ew_sess_park(ew_system *s, ew_sess *out);
 void ew_sess_unpark(ew_system *s, const ew_sess *parked, uint32_t gen);
 void ew_sess_swap(ew_system *s, ew_sess *out, const ew_sess *in);

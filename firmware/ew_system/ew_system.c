@@ -1,5 +1,6 @@
 /* ew_system：系統層的對外介面與每一圈的工作（投遞、輸入分派、計時）。app 的生命週期在 fgapp.c、呼叫路由在 apphost.c。 */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ew_sys_priv.h"
@@ -594,8 +595,55 @@ static void apply(ew_system *s, const ew_kact *a)
     }
 }
 
+/* What the finger saw when it came down: the newest picture that was finished on the panel then (node_shown_at). A tap belongs to the contact whose end came just before it (the panel and the USB line both post them together). */
+#define EW_TAP_AFTER_UP_MS 100u
+#define EW_TAP_AFTER_UP_PX 40
+static void press_note(ew_system *s, const ew_ev *e)
+{
+    uint32_t seen;
+
+    if (e->kind == EW_TOUCH_TAP && s->press.up &&
+        (e->t - s->press.t_up > EW_TAP_AFTER_UP_MS || abs(e->x - s->press.x) > EW_TAP_AFTER_UP_PX || abs(e->y - s->press.y) > EW_TAP_AFTER_UP_PX)) {
+        s->press.on = 0;
+    }
+    if (e->kind == EW_TOUCH_DOWN || !s->press.on) {
+        s->press.t_down = e->t;
+        s->press.seen = 0u;
+        s->press.on = 1;
+        s->press.up = 0;
+    }
+    if (node_shown_at(s->node, s->press.t_down, &seen) != 0) {
+        s->press.known = 0;
+    } else {
+        s->press.known = 1;
+        if (seen != 0u) {                    /* asked at every step: a picture that was drawn meanwhile and changed no pixel is what the finger saw, too. 0 = the list is past it: what was known stays */
+            s->press.seen = seen;
+        }
+    }
+    if (e->kind == EW_TOUCH_UP) {
+        s->press.up = 1;
+        s->press.t_up = e->t;
+        s->press.x = e->x;
+        s->press.y = e->y;
+    } else if (e->kind == EW_TOUCH_TAP) {
+        s->press.on = 0;
+    }
+}
+
+int ew_press_stale(const ew_system *s, const ew_ev *e)
+{
+    if (e->kind != EW_TOUCH_TAP || !s->press.known || (int32_t)(s->press.seen - s->pic_first) >= 0) {
+        return 0;
+    }
+    ew_logf((ew_system *)s, "tap at %d,%d left out: it was pressed on the screen before this one", e->x, e->y);
+    return 1;
+}
+
 static void deliver_touch(ew_system *s, const ew_ev *e)
 {
+    if (s->fg_kind == EW_FG_APP && ew_press_stale(s, e)) {
+        return;
+    }
     ew_recent_input(s);
     if (s->fg_kind == EW_FG_APP) {
         unsigned i;
@@ -621,7 +669,7 @@ static void deliver_touch(ew_system *s, const ew_ev *e)
         ncbor_w_int(&w, e->x);
         ncbor_w_text(&w, "y");
         ncbor_w_int(&w, e->y);
-        ew_apphost_deliver_data(s, cap, "event", buf, w.len);
+        ew_apphost_deliver_touch(s, cap, "event", buf, w.len);
         ew_fg_after_turn(s);
     } else if (s->fg_kind == EW_FG_REMOTE) {
         ew_lock(s);
@@ -727,6 +775,7 @@ static void handle_event(ew_system *s, const ew_ev *e)
         }
         break;
     case EW_EV_TOUCH:
+        press_note(s, e);
         if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
             if (ew_swipe_feed(&s->p.shell->lock.slider, &s->swipe, e->kind, e->x, e->y)) {
                 s->swallow = e->kind == 3;   /* 這一下接觸的其餘部分不送給 app，也不算使用者的新動作：滑動中解鎖就吃到 up（滑動沒有 tap）；在 up 才判斷出來的接觸已經結束 */

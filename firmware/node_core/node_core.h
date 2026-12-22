@@ -157,6 +157,7 @@ typedef struct {
 } node_present;
 
 /* 最近一次交給面板的刷新的紀錄（node_last_present）：量測「輸入→畫完→刷新開始→刷新結束」用 */
+#define NODE_LIT_KEEP 8u              /* how many finished pictures node_shown_at remembers */
 typedef struct {
     unsigned seq;                     /* 第幾次刷新（開機算起，每次交給面板加一） */
     uint32_t t_draw;                  /* 平台 now_ms：app 的畫面（場景）剛畫進 framebuffer 的時間（本機 show 回來；沒有就等於 t_start） */
@@ -555,6 +556,10 @@ struct node {
     node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
     int present_nowait;                   /* node_present_nowait: a local show does not wait for the panel */
     int handing;                          /* the refresh that is being decided comes from a local show that must not wait */
+    uint32_t mark_next, mark;             /* node_show_mark: the caller's number for the next local picture; the number of the one in the framebuffer */
+    uint32_t mark_open;                   /* ... and of the one the panel was given last */
+    struct { uint32_t mark, t; } lit[NODE_LIT_KEEP];     /* the pictures that were finished on the panel, the newest last, and when */
+    unsigned lit_n;
     volatile int panel_open;              /* a refresh was handed over without waiting and nobody has seen its end yet */
     int present_due;                      /* a local show was drawn while the panel moved: the framebuffer is ahead of the panel, node_present_due_now sends it */
     int due_req;                          /* the strongest refresh request (NODE_REFRESH_*) of the pictures that wait */
@@ -764,6 +769,11 @@ void node_ghost_limits(const node *n, unsigned *low, unsigned *hard);
  * is kept in the framebuffer, a later one replaces it, and the owner of the loop sends the newest one when the panel has stopped (node_present_due_now). Off (the default): every show returns when the panel is done.
  * It needs plat.display_settle; without it nothing changes. */
 void node_present_nowait(node *n, int on);
+/* What did somebody see at a moment? The caller numbers its pictures: the next local show carries `mark` (0 = nobody counts). node_shown_at gives the number of the newest picture that was finished on the panel
+ * at `t` (now_ms of the platform): 0 and `*mark`; `*mark` = 0 when it is older than the last NODE_LIT_KEEP. -1 = not known: no local picture was finished yet (no panel, or one that is drawn in bands). A picture that
+ * changed no pixel was on the panel as long as the one before it. */
+void node_show_mark(node *n, uint32_t mark);
+int node_shown_at(node *n, uint32_t t, uint32_t *mark);
 int node_panel_moving(node *n);              /* 1 = a refresh that was not waited for is still running; 0 = the panel stands still (and node_last_present has its real t_end) */
 int node_present_due(node *n);               /* 1 = a drawn picture waits for the panel */
 void node_present_due_now(node *n);          /* sends the waiting picture, if there is one and the panel stands still */

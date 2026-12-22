@@ -143,6 +143,7 @@ void ew_overlay_close(ew_system *s, const char *why)
         s->banner[0] = '\0';
         return;                                        /* another app or the lock screen is drawn next: no picture of the foreground in between, no waiting for the Hub */
     }
+    s->pic_no = s->pic_first = ++s->marks;             /* what is still pressed on the overlay is not for the app under it */
     (void)ew_present_last_ex(s, NULL, NULL, 0);        /* the covered area is drawn again from the foreground scene (the node refreshes what changed) */
     if (s->hub) {
         ew_remote_hub_changed(s, 1);                   /* the overlay's release took the Hub's binding of this device: bind the foreground app again */
@@ -262,7 +263,7 @@ void ew_overlay_touch(ew_system *s, const ew_ev *e)
     uint8_t buf[48];
     ncbor_w w;
 
-    if (cap == NULL || s->rt == NULL || e->kind < 1 || e->kind > 4) {
+    if (cap == NULL || s->rt == NULL || e->kind < 1 || e->kind > 4 || ew_press_stale(s, e)) {
         return;
     }
     ncbor_w_init(&w, buf, sizeof(buf));
@@ -273,7 +274,7 @@ void ew_overlay_touch(ew_system *s, const ew_ev *e)
     ncbor_w_int(&w, e->x);
     ncbor_w_text(&w, "y");
     ncbor_w_int(&w, e->y);
-    ew_apphost_deliver_data(s, cap, "touch", buf, w.len);
+    ew_apphost_deliver_touch(s, cap, "touch", buf, w.len);
     ew_fg_after_turn(s);
 }
 
@@ -404,6 +405,7 @@ static size_t overlay_show(ew_system *s, const uint8_t *args, size_t n)
     uint8_t *fresh, *old = s->ovl.scene;
     size_t old_len = s->ovl.scene_len;
     unsigned old_n = s->ovl.n;
+    const uint32_t old_mark = s->ovl.mark;
     char err[96];
     int rc;
 
@@ -425,6 +427,7 @@ static size_t overlay_show(ew_system *s, const uint8_t *args, size_t n)
     s->ovl.scene_len = count > 0 ? ilen : 0u;
     s->ovl.n = (unsigned)count;
     s->ovl.dropped = 0;
+    s->ovl.mark = ++s->marks;
     err[0] = '\0';
     ew_overlay_with_foreground(s, 1);
     rc = ew_present_last_ex(s, NULL, err, sizeof(err));
@@ -435,6 +438,7 @@ static size_t overlay_show(ew_system *s, const uint8_t *args, size_t n)
         s->ovl.scene = old;                             /* what was shown stays what the overlay has */
         s->ovl.scene_len = old_len;
         s->ovl.n = old_n;
+        s->ovl.mark = old_mark;
         ew_free(s, fresh);
         if (left_out && old_n > 0) {                    /* the foreground was drawn alone: draw the old overlay on it again */
             ew_overlay_with_foreground(s, 1);
@@ -450,6 +454,7 @@ static size_t overlay_show(ew_system *s, const uint8_t *args, size_t n)
         return ew_result_error(s, err[0] != '\0' ? err : "the scene was refused");
     }
     ew_free(s, old);
+    s->pic_no = s->reply_mark = s->ovl.mark;
     return ok_result(s, (unsigned)count, 1);
 }
 
