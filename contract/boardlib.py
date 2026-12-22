@@ -6,7 +6,6 @@ functions to the platform's folders. The first folder that has a model id wins; 
 Only "my models" are ever written (`mine_dir`, given to import_text); an import always lands there, as a draft.
 This module does not import the platform: refusals carry a code and parameters, the platform words them (i18n/boardtext.py).
 """
-import itertools
 import os
 import re
 import tomllib
@@ -123,52 +122,76 @@ def find_model(model_id, folders):
 
 # ---------------------------------------------------------------- editing TOML text without losing comments
 
-_TABLE = re.compile(r"\s*\[")
-_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
-LOOKS = 8                    # how many lines may look like one key before the first table: one is the key, the others are in texts
+# What decides where a statement of a TOML text ends: strings of the four kinds, comments, brackets, line ends. No part of it is read twice (`*+`), whatever the text is.
+_TOKEN = re.compile(r'''"""(?:[^"\\]|\\.|"(?!""))*+"{3,5}|\'{3}(?:[^\']|\'(?!\'\'))*+\'{3,5}|"(?:[^"\\\n]|\\.)*+"|\'[^\'\n]*+\'|\#[^\n]*+|[\[\]{}\n]''', re.S)
+
+
+def _statements(text):
+    """[(start, end)] of the statements in front of the first table of a valid TOML text, blank lines and comments too, each with its line end."""
+    out, start, depth = [], 0, 0
+    for m in _TOKEN.finditer(text):
+        c = m.group()
+        if c in ("[", "{"):
+            if depth == 0 and not text[start:m.start()].strip():         # nothing in front of it: a table begins
+                return out
+            depth += 1
+        elif c in ("]", "}"):
+            depth -= 1
+        elif c == "\n" and depth == 0:
+            out.append((start, m.end()))
+            start = m.end()
+    return out + [(start, len(text))]
+
+
+def _edit(text, data, key, value_toml):
+    """(new text, what it says) with a top-level `key = <value_toml>`; `data` is what `text` says. The line of the key is replaced (its trailing comment stays), or a line is added behind the last
+    top-level one. LibraryError('edit_failed') when that does not change this key and nothing else.
+
+    A line that looks like the key may be part of a multi-line string, and replacing it there would move the end of that string: what was text would become fields. So the statements are told
+    apart first, and the result is read back and compared as a whole. The text is a stranger's: it is read once for each edit, whatever is in it."""
+    want, _ = bp.parse_toml("%s = %s" % (key, value_toml))
+    if data is None or want is None:
+        raise LibraryError("edit_failed", key=key)
+    pat, at = re.compile(r"\s*%s\s*=\s*" % re.escape(key)), 0
+    for start, end in _statements(text):
+        line = text[start:end]
+        m = pat.match(line)
+        if m:
+            new = text[:start] + m.group() + value_toml + _comment(line[m.end():].removesuffix("\n")) + line[len(line.removesuffix("\n")):] + text[end:]
+            break
+        if line.strip() and not line.lstrip().startswith("#"):
+            at = end
+    else:
+        head = text[:at]
+        line = "%s = %s" % (key, value_toml)
+        new = head + line + "\n" + text[at:] if not head or head.endswith("\n") else head + "\n" + line + text[at:]
+    said = bp.parse_toml(new)[0]
+    if said is None or _words(said) != _words({**data, **want}):
+        raise LibraryError("edit_failed", key=key)
+    return new, said
+
+
+def _words(data):
+    """What a TOML text says, to be compared: a nan is the same as itself."""
+    return {k: repr(v) for k, v in data.items()}
 
 
 def set_top_level(text, key, value_toml):
-    """Set a top-level `key = <value_toml>` in TOML text: replace the line (its trailing comment stays), or add the line after the
-    last top-level line. The result says what the text said and nothing else than this key has changed; LibraryError('edit_failed') when no line does that.
-
-    A line that looks like the key may be part of a multi-line string, and replacing it there moves the end of that string: what was text becomes fields. So every edit is read
-    back and compared as a whole, and the first one that changes only this key is taken."""
-    old, _ = bp.parse_toml(text)
-    want, _ = bp.parse_toml("%s = %s" % (key, value_toml))
-    if old is not None and want is not None:
-        for new in _edits(text, key, value_toml):
-            if bp.parse_toml(new)[0] == {**old, **want}:
-                return new
-    raise LibraryError("edit_failed", key=key)
-
-
-def _edits(text, key, value_toml):
-    """The places where the key may go: a line that looks like it, behind the last top-level line, the very beginning (always top level). The text is a stranger's: whoever tries these reads the
-    whole of it again each time, so there are at most LOOKS lines of the first kind, and what is asked of a line takes a time that grows with its length and not with its square."""
-    lines = text.split("\n")
-    end = next((i for i, l in enumerate(lines) if _TABLE.match(l)), len(lines))
-    pat = re.compile(r"\s*%s\s*=\s*" % re.escape(key))
-    looks = ((i, m) for i, m in ((i, pat.match(lines[i])) for i in range(end)) if m)
-    for i, m in itertools.islice(looks, LOOKS):
-        yield "\n".join(lines[:i] + [m.group() + value_toml + _comment(lines[i][m.end():])] + lines[i + 1:])
-    at = end
-    while at > 0 and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")):
-        at -= 1
-    for i in (at, 0):
-        yield "\n".join(lines[:i] + ["%s = %s" % (key, value_toml)] + lines[i:])
+    """Set a top-level `key = <value_toml>` in TOML text (see `_edit`)."""
+    return _edit(text, bp.parse_toml(text)[0], key, value_toml)[0]
 
 
 def _comment(rest):
-    """The comment behind a value on the same line, with the blanks in front of it, or nothing."""
-    m = _STRING.match(rest)
-    at = rest.find("#", m.end() if m else 0)
-    return rest[len(rest[:at].rstrip()):] if at >= 0 else ""
+    """The comment behind a value, with the blanks in front of it, or nothing."""
+    at = None
+    for m in _TOKEN.finditer(rest):
+        at = m.start() if m.group()[0] == "#" else None
+    return rest[len(rest[:at].rstrip()):] if at is not None else ""
 
 
 def _edited(text, key, value, toml_value):
-    new = set_top_level(text, key, toml_value)
-    if bp.parse_toml(new)[0].get(key) != value:
+    new, said = _edit(text, bp.parse_toml(text)[0], key, toml_value)
+    if said[key] != value:
         raise LibraryError("edit_failed", key=key)
     return new
 
@@ -195,6 +218,11 @@ def _write(path, text):
 
 # ---------------------------------------------------------------- import / verify
 
+def _fits(text):
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise LibraryError("too_big", kb=MAX_BYTES // 1024)
+
+
 def check_text(text):
     """(data, problems) of uploaded text; raises LibraryError('too_big' / 'not_text')."""
     if isinstance(text, bytes):
@@ -202,8 +230,7 @@ def check_text(text):
             text = text.decode("utf-8")
         except UnicodeDecodeError:
             raise LibraryError("not_text") from None
-    if len(text.encode("utf-8")) > MAX_BYTES:
-        raise LibraryError("too_big", kb=MAX_BYTES // 1024)
+    _fits(text)
     data, problems = bp.parse_toml(text)
     if problems:
         return None, problems
@@ -225,7 +252,7 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
     if mid == "board":                                   # board.toml makes a folder a pack (board_files)
         raise LibraryError("reserved_id", id=mid)
     if mid != data["id"]:
-        text = _edited(text, "id", mid, _quote(mid))
+        text, data = _edit(text, data, "id", _quote(mid))
     for e in list_models(folders):
         if e["id"] == mid and e["origin"] != MINE and not e["shadowed"]:
             raise LibraryError("id_taken", id=mid, origin=e["origin"])
@@ -235,8 +262,9 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
         raise LibraryError("exists", id=mid)
     keep = trust_status and data.get("status") == "verified" and not data.get("todo")
     status = "verified" if keep else "draft"
-    text = _edited(text, "status", status, _quote(status))
-    problems = check_text(text)[1]                       # the last word is about the text that is saved, not the one that came in
+    text, data = _edit(text, data, "status", _quote(status))
+    _fits(text)
+    problems = bp.validate(data)                         # the last word is about the text that is saved, not the one that came in
     if problems:
         raise LibraryError("invalid", problems)
     _write(dest, text if text.endswith("\n") else text + "\n")

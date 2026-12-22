@@ -6,6 +6,7 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import contract
 from contract import boardlib as lib, boardprofile as bp
@@ -53,7 +54,7 @@ class ImportTests(unittest.TestCase):
 
     def test_an_edit_that_cannot_be_made_is_refused_and_nothing_is_saved(self):
         with self.assertRaises(lib.LibraryError) as cm:
-            self.put(HEAD + "status = \'\'\'\ndraft\'\'\'\n" + CAP)
+            self.put(HEAD + '"status" = "draft"\n' + CAP)                # the key in quotes: a second one in front of the tables would be one too many
         self.assertIn(cm.exception.code, ("edit_failed", "invalid"))
         self.assertEqual(list(self.mine.iterdir()), [])
 
@@ -121,6 +122,53 @@ class FolderTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in lib.list_models(folders)], ["board", "x1"])
         self.assertEqual(lib.find_model("x1", folders)[1]["name"], "x")
         self.assertEqual([lib.file_for(self.mine, i, lib.MINE).name for i in ("x1", "board")], ["x1.toml", "board.toml"])
+
+
+class EditTests(unittest.TestCase):
+    """An import writes the id and the status into the text it was given. It finds the one line that is the key, whatever else looks like it."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-board-import-")
+        self.addCleanup(d.cleanup)
+        self.mine = Path(d.name)
+
+    def take(self, text):
+        r = lib.import_text(text, [], self.mine, model_id="other", force=True)
+        saved = Path(r["path"]).read_text(encoding="utf-8")
+        return saved, bp.parse_toml(saved)[0]
+
+    def test_a_value_that_is_not_a_number_is_kept(self):
+        saved, data = self.take(HEAD + "x_offset = nan\nx_list = [1.0, nan, -nan]\n" + CAP + "[x_more]\na = nan\n")
+        self.assertEqual((data["id"], data["status"]), ("other", "draft"))
+        self.assertNotEqual(data["x_offset"], data["x_offset"])
+        self.assertIn("x_list = [1.0, nan, -nan]", saved)
+
+    def test_lines_that_look_like_the_key_or_a_table_stay_what_they_are(self):
+        look = 'x_note = """\n%s"""\nx_rows = [\n  [1, 2],\n[3, 4]]\nx_q = \'\'\'\nid = "no"\'\'\'\'\nx_e = "a \\" # [" # status = 1\n' % ('id = 1\nstatus = 1\n[id]\n' * 20)
+        for text in (look + HEAD, HEAD + look):
+            saved, data = self.take(text + CAP)
+            self.assertEqual((data["id"], data["status"]), ("other", "draft"))
+            before = bp.parse_toml(text + CAP)[0]
+            self.assertEqual({k: v for k, v in data.items() if k not in ("id", "status")}, {k: v for k, v in before.items() if k not in ("id", "status")})
+
+    def test_a_value_of_several_lines_is_replaced_whole(self):
+        for value in ("\'\'\'\ndraft\'\'\'", '"""\\\n  draft"""'):
+            saved, data = self.take(HEAD + "status = %s  # mine\n" % value + CAP)
+            self.assertEqual(data["status"], "draft")
+            self.assertIn('\nstatus = "draft"  # mine\n', saved)
+
+    def test_the_text_is_read_three_times_whatever_is_in_it(self):
+        """Once as it came, once behind each edit. It was up to twenty-five times, some seconds of the processor for the longest file that is taken."""
+        text = HEAD + 'x_note = """\n%s"""\nx_big = [%s]\n' % ("id = 1\nstatus = 1\n" * 20, "1," * 50_000) + CAP
+        real, long = bp.parse_toml, []
+
+        def counted(t):
+            if len(t) > 1000:
+                long.append(len(t))
+            return real(t)
+        with mock.patch.object(bp, "parse_toml", counted):
+            lib.import_text(text, [], self.mine, model_id="other")
+        self.assertLessEqual(len(long), 3)
 
 
 class LongTextTests(unittest.TestCase):
