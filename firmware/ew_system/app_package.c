@@ -553,7 +553,7 @@ int ew_pkg_begin_parse(const uint8_t *args, size_t n, ew_pkg_begin *a, char *why
 {
     ncbor_r r;
     uint64_t pairs, i;
-    unsigned k;
+    unsigned k, seen = 0u;
 
     why[0] = '\0';
     memset(a, 0, sizeof(*a));
@@ -567,10 +567,24 @@ int ew_pkg_begin_parse(const uint8_t *args, size_t n, ew_pkg_begin *a, char *why
         return -1;
     }
     for (i = 0; i < pairs; ++i) {
+        static const char *const KNOWN[] = {"id", "rev", "target", "perms", "files"};
         const char *key;
         size_t kl;
         if (ncbor_r_text(&r, &key, &kl) != 0) {
             snprintf(why, wc, "bad_args");
+            break;
+        }
+        /* A key is given once. Every field below is filled as it is read, and `files` adds the sizes up while it replaces the list: given twice, the total was no longer the sum of
+         * the files that were kept, and the bytes beyond them were written behind the last file (install.c, solo_pkg.c). */
+        for (k = 0; k < sizeof(KNOWN) / sizeof(KNOWN[0]); ++k) {
+            if (ncbor_text_is(key, kl, KNOWN[k])) {
+                if ((seen & (1u << k)) != 0u) {
+                    snprintf(why, wc, "bad_args: %s twice", KNOWN[k]);
+                }
+                seen |= 1u << k;
+            }
+        }
+        if (why[0] != '\0') {
             break;
         }
         if (ncbor_text_is(key, kl, "id")) {

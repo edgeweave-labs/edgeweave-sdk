@@ -407,8 +407,14 @@ static int m_chunk(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
     }
     while (done < dlen) {
         ew_inst_file *f = &in->files[in->cur];
-        const size_t take = dlen - done < (size_t)(f->size - f->got) ? dlen - done : (size_t)(f->size - f->got);
+        size_t take;
         char p[PATHBUF];
+
+        if (in->cur >= in->nfiles) {             /* total is the sum of the files (ew_pkg_begin_parse), so there is no byte without a file; said here because the loop depends on it */
+            snprintf(why, sizeof(why), "bad_chunk: more bytes than the files have");
+            break;
+        }
+        take = dlen - done < (size_t)(f->size - f->got) ? dlen - done : (size_t)(f->size - f->got);
         staging_path(s, p, sizeof(p), f->path);
         if (f->got == 0 && mkdirs_for(s, fs, f->path) != 0) {
             snprintf(why, sizeof(why), "write_failed: %s", f->path);

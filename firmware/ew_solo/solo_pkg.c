@@ -289,8 +289,13 @@ static int m_chunk(ew_solo *s, const uint8_t *args, size_t n, uint8_t *out, size
     if (check_files(s, why, sizeof(why)) == 0) {             /* steps over empty files */
         while (len > 0 && why[0] == '\0') {
             ew_inst_file *f = &in->files[in->cur];
-            const size_t take = len < f->size - f->got ? len : f->size - f->got;
+            size_t take;
 
+            if (in->cur >= in->nfiles) {         /* total is the sum of the files (ew_pkg_begin_parse), so there is no byte without a file; said here because the loop and the room that was checked depend on it */
+                snprintf(why, sizeof(why), "bad_chunk: more bytes than the files have");
+                break;
+            }
+            take = len < f->size - f->got ? len : f->size - f->got;
             if (put(s, file_off(in, in->cur) + f->got, d, take) != 0) {
                 snprintf(why, sizeof(why), "write_failed: %s", f->path);
                 break;

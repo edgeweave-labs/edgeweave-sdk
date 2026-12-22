@@ -381,6 +381,22 @@ class Install(unittest.TestCase):
         self.assertEqual(d.send(1000)["error"], "bad_sha: main.lua")
         self.assertEqual(d.run()["state"], "empty")
 
+    def test_a_list_of_files_given_twice_is_refused(self):
+        """The sizes of both lists were added up while only the second list was kept: the bytes beyond its files were written behind the last one, over whatever the flash has there."""
+        a = self.A(files={"big.lua": "-- " + "x" * 3000})
+        files = {"app.cbor": app_manifest.manifest(a, a["files"], "r1"), **a["files"]}
+        entries = [{"p": p, "n": len(b), "h": app_manifest.sha256_hex(b)} for p, b in files.items()]
+        pairs = [("id", "t"), ("rev", "r1"), ("target", "internal"), ("perms", {}), ("files", entries), ("files", entries[:2])]
+        raw = bytes([0xA0 + len(pairs)]) + b"".join(cbor.dumps(k) + cbor.dumps(v) for k, v in pairs)
+        d = Device(self, flash=FLASH)
+        r = d.do("call", "begin", raw.hex())
+        self.assertEqual(r["rc"], 0)
+        r = cbor.loads(bytes.fromhex(r["hex"]))
+        self.assertEqual((r["ok"], r.get("error")), (False, "bad_args: files twice"))
+        stream = b"".join(files.values())
+        self.assertEqual(d.call("chunk", offset=0, data=stream[:1000])["error"], "not_started: begin first")
+        self.assertEqual(d.run()["state"], "empty")
+
     def test_the_app_is_stopped_while_a_new_one_comes_and_goes_on_when_it_stops_coming(self):
         d = Device(self, flash=FLASH)
         d.install(self.A())
