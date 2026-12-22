@@ -195,6 +195,67 @@ class TheAppActsInItsLevelEvent(Case):
         self.assertEqual(self.d.now["mic_open"], 0)
 
 
+class APlaybackThatEndsBehindAnOverlay(Case):
+    """An app that waits for `ended` to play the next clip waited for ever when the clip ran out while an overlay was open."""
+
+    def setUp(self):
+        super().setUp()
+        self.d("session 7")
+        self.d("hear 1")
+
+    def clip(self):
+        self.assertTrue(self.d("play %d" % self.record(3000)["blob"]["$blob"])["ok"], self.d.now)
+
+    def test_the_app_is_told_when_it_runs_again(self):
+        for how, why in (("spk_end", "done"), ("spk_cut", "preempted")):
+            with self.subTest(why=why):
+                before = self.d.now["events"]
+                self.clip()
+                self.d("session 8")
+                self.d(how)
+                self.assertIsNone(self.d("step"))               # not the overlay's news
+                self.holds(0, 0)
+                self.d("end")
+                self.d("session 7")
+                self.assertEqual(self.d("step"), {"why": why})
+                self.assertIsNone(self.d("step"))               # once
+                self.assertEqual(self.d.now["events"], before + 1)
+
+    def test_what_the_overlay_plays_itself_is_the_overlays(self):
+        self.clip()
+        self.d("session 8")
+        self.d("spk_end")
+        self.d("step")
+        self.clip()
+        self.d("spk_cut")
+        self.assertEqual(self.d("step"), {"why": "preempted"})
+        self.d("end")
+        self.d("session 7")
+        self.assertEqual(self.d("step"), {"why": "done"})
+
+    def test_old_news_does_not_end_the_next_clip(self):
+        for act in ("play", "hush"):
+            with self.subTest(act=act):
+                self.clip()
+                rec = self.record(3000)["blob"]["$blob"]
+                self.d("session 8")
+                self.d("spk_end")
+                self.d("step")
+                self.d("session 7")
+                self.assertTrue(self.d("%s %d" % (act, rec))["ok"])
+                self.assertIsNone(self.d("step"))
+                self.d("end")
+
+    def test_an_app_that_is_gone_is_not_told_and_neither_is_the_next(self):
+        self.clip()
+        self.d("session 8")
+        self.d("spk_end")
+        self.d("step")
+        self.d("session 7")
+        self.d("end")                                          # stopped without a turn (an app that is removed, the lock)
+        self.assertIsNone(self.d("step"))
+
+
 class TheAppActsInItsDoneEvent(Case):
     """The same for a camera shot: the driver is given back before the app is told, so what the app starts in that turn is the next shot and not the one that is about to be ended."""
 

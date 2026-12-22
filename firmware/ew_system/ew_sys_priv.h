@@ -474,6 +474,8 @@ typedef struct {
     uint32_t samples;
     unsigned volume;                     /* 0 to 100: what the next playback starts with (set_volume, the shell's start value) */
     uint8_t volume_set;                  /* volume has its value (the shell's start value is read once) */
+    const char *owed;                    /* the `why` of a playback that ended while its session was parked (behind an overlay, during a widget pass); NULL = nothing to tell. One is enough: one session is parked at a time */
+    uint32_t owed_gen;                   /* that session */
 } ew_spk;
 #endif
 #if EW_CAP_CAMERA_STILL
