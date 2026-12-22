@@ -130,6 +130,7 @@ static void add_cap(ew_system *s, const char *id, const char *kind, const uint8_
 {
     ew_cap *c;
     if (s->nlcaps >= EW_MAX_LCAPS) {
+        ew_logf(s, "capability %s (%s) dropped: the table of local capabilities is full (%u)", id, kind, (unsigned)EW_MAX_LCAPS);
         return;
     }
     c = &s->lcaps[s->nlcaps++];

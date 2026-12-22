@@ -1,0 +1,183 @@
+#define _POSIX_C_SOURCE 200809L
+/*
+ * blob-test: who holds the bytes of a blob. The real blob.c, audio_mic.c, audio_speaker.c and camera_still.c on fake drivers and an allocator that counts what is still allocated.
+ * Commands on stdin, one JSON line each for tests/test_blob_store.py:
+ *   start [seconds]   mic.start            stop               mic.stop
+ *   feed <samples>    the microphone has captured this many more samples        fail   the next read of the microphone fails        step   one turn of the ui task
+ *   take <bytes>      camera.take, and the driver has a JPEG of that many bytes at once (0 = it says DONE without one)          get    camera.get
+ *   play <id>         speaker.play         spk_end            the playback ends
+ *   noshrink 0|1      an allocation that makes a block smaller fails (1)        nomem 0|1   a new allocation fails
+ *   end               the session stops    quit
+ * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ew_sys_priv.h"
+
+static ew_system S;
+static ew_shell SHELL;
+static uint8_t outbuf[EW_OUT_MAX];
+
+/* ---- the allocator: realloc semantics, n = 0 frees and returns NULL (ew_sysplat.alloc) */
+typedef struct { size_t n; size_t pad; } head;
+static void t_free(head *h) { memset(h + 1, 0xdd, h->n); free(h); }     /* bytes that are read after they were given back are not the samples any more */
+static unsigned blocks;
+static size_t bytes;
+static int no_shrink, no_mem;
+
+static void *t_alloc(void *c, void *ptr, size_t n)
+{
+    head *h = ptr != NULL ? (head *)ptr - 1 : NULL, *q;
+
+    (void)c;
+    if (n == 0u) {
+        if (h != NULL) { --blocks; bytes -= h->n; t_free(h); }
+        return NULL;
+    }
+    if (h != NULL ? (no_shrink && n < h->n) : no_mem) { return NULL; }
+    q = (head *)malloc(sizeof(head) + n);                    /* always a new block: whoever keeps the old pointer after a block was made smaller reads 0xdd */
+    if (q == NULL) { return NULL; }
+    q->n = n;
+    if (h != NULL) { memcpy(q + 1, ptr, n < h->n ? n : h->n); --blocks; bytes -= h->n; t_free(h); }
+    ++blocks;
+    bytes += n;
+    return q + 1;
+}
+
+/* ---- what the files under test use of the rest of the system layer */
+const char *const ew_bytes_fields[] = {0};            /* generated for a build; not looked at here */
+const unsigned ew_bytes_fields_count = 0u;
+void *ew_alloc(ew_system *s, size_t n) { return s->p.alloc(s->p.ctx, NULL, n); }
+void ew_free(ew_system *s, void *p) { if (p != NULL) { (void)s->p.alloc(s->p.ctx, p, 0); } }
+void ew_lock(ew_system *s) { (void)s; }
+void ew_unlock(ew_system *s) { (void)s; }
+const char *ew_perm_gate(ew_system *s, int perm) { (void)s; (void)perm; return NULL; }
+void ew_fg_after_turn(ew_system *s) { (void)s; }
+int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; (void)name; return 0; }
+void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; (void)name; (void)cbor; (void)len; }
+
+size_t ew_result_error(ew_system *s, const char *error)
+{
+    ncbor_w w;
+
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 0);
+    ncbor_w_text(&w, "error");
+    ncbor_w_text(&w, error);
+    return w.len;
+}
+
+size_t ew_result_not_supported(ew_system *s, const char *kind, const char *method) { (void)kind; (void)method; return ew_result_error(s, "not_supported"); }
+
+/* ---- the drivers */
+static unsigned mic_ready, mic_opens, mic_closes;
+static int mic_fail;
+static int m_open(void *c) { (void)c; ++mic_opens; mic_ready = 0u; return 0; }
+static void m_close(void *c) { (void)c; ++mic_closes; }
+static int m_read(void *c, int16_t *pcm, size_t max)
+{
+    size_t i, n = mic_ready < max ? mic_ready : max;
+
+    (void)c;
+    if (n == 0u && mic_fail) { mic_fail = 0; return -1; }    /* the samples that came before the failure are read first */
+    for (i = 0; i < n; ++i) { pcm[i] = (int16_t)(i + 1u); }
+    mic_ready -= (unsigned)n;
+    return (int)n;
+}
+static const ew_mic_ops MIC = {m_open, m_read, m_close};
+
+static uint8_t *jpeg;
+static uint32_t jpeg_n;
+static int c_start(void *c) { (void)c; return 0; }
+static int c_state(void *c) { (void)c; return EW_CAM_DONE; }
+static int c_result(void *c, const uint8_t **p, uint32_t *n, uint16_t *w, uint16_t *h) { (void)c; *p = jpeg; *n = jpeg_n; *w = 4; *h = 3; return 0; }
+static void c_release(void *c) { (void)c; }
+static const ew_camera_ops CAM = {c_start, c_state, c_result, c_release};
+
+static int spk_state = EW_SPK_IDLE;
+static int s_play(void *c, const uint8_t *pcm, uint32_t n, unsigned v) { (void)c; (void)v; spk_state = EW_SPK_PLAYING; return pcm[0] == 1u && n > 0u ? 0 : -3; }
+static void s_stop(void *c) { (void)c; spk_state = EW_SPK_IDLE; }
+static void s_volume(void *c, unsigned v) { (void)c; (void)v; }
+static int s_state(void *c) { (void)c; return spk_state; }
+static const ew_speaker_ops SPK = {s_play, s_stop, s_volume, s_state};
+
+static void report(size_t n)
+{
+    unsigned count;
+    uint32_t held;
+    size_t i;
+
+    ew_blob_stats(&S, &count, &held);
+    printf("{\"out\":\"");
+    for (i = 0; i < n; ++i) { printf("%02x", S.outbuf[i]); }
+    printf("\",\"blobs\":%u,\"held\":%u,\"blocks\":%u,\"bytes\":%u,\"mic_open\":%u}\n", count, (unsigned)held, blocks, (unsigned)bytes, mic_opens - mic_closes);
+    fflush(stdout);
+}
+
+int main(void)
+{
+    char line[128];
+
+    SHELL.blob.max_blobs = 4;                                /* the numbers of a board with a 30 second microphone: 960,000 bytes reserved, 1.5 MB together */
+    SHELL.blob.max_bytes = 1536u * 1024u;
+    SHELL.mic.max_seconds = 30;
+    S.p.shell = &SHELL;
+    S.p.alloc = t_alloc;
+    S.p.mic = &MIC;
+    S.p.camera = &CAM;
+    S.p.speaker = &SPK;
+    S.outbuf = outbuf;
+    S.fg_gen = 7u;
+    while (fgets(line, sizeof(line), stdin) != NULL) {
+        uint8_t args[64];
+        ncbor_w w;
+        size_t n = 0u;
+        unsigned v = 0u;
+        const int has = sscanf(line, "%*s %u", &v) == 1;
+        char cmd[16] = "";
+
+        (void)sscanf(line, "%15s", cmd);
+        ncbor_w_init(&w, args, sizeof(args));
+        if (!strcmp(cmd, "start")) {
+            ncbor_w_map(&w, has ? 1u : 0u);
+            if (has) { ncbor_w_text(&w, "max_seconds"); ncbor_w_uint(&w, v); }
+            n = ew_prov_mic(&S, "start", args, w.len);
+        } else if (!strcmp(cmd, "stop")) {
+            n = ew_prov_mic(&S, "stop", NULL, 0u);
+        } else if (!strcmp(cmd, "feed")) {
+            mic_ready += v;
+        } else if (!strcmp(cmd, "fail")) {
+            mic_fail = 1;
+        } else if (!strcmp(cmd, "step")) {
+            ew_mic_step(&S); ew_camera_step(&S); ew_speaker_step(&S);
+        } else if (!strcmp(cmd, "take")) {
+            free(jpeg);
+            jpeg = v != 0u ? (uint8_t *)calloc(1u, v) : NULL;
+            jpeg_n = v;
+            n = ew_prov_camera(&S, "take", NULL, 0u);
+        } else if (!strcmp(cmd, "get")) {
+            n = ew_prov_camera(&S, "get", NULL, 0u);
+        } else if (!strcmp(cmd, "play")) {
+            ncbor_w_map(&w, 1); ncbor_w_text(&w, "blob"); ncbor_w_map(&w, 1); ncbor_w_text(&w, "$blob"); ncbor_w_uint(&w, v);
+            n = ew_prov_speaker(&S, "play", args, w.len);
+        } else if (!strcmp(cmd, "spk_end")) {
+            spk_state = EW_SPK_DONE;
+        } else if (!strcmp(cmd, "noshrink")) {
+            no_shrink = (int)v;
+        } else if (!strcmp(cmd, "nomem")) {
+            no_mem = (int)v;
+        } else if (!strcmp(cmd, "end")) {
+            ew_blob_session_end(&S);
+        } else {
+            break;
+        }
+        report(n);
+    }
+    ew_blob_free_all(&S);
+    free(jpeg);
+    return blocks == 0u ? 0 : 5;
+}

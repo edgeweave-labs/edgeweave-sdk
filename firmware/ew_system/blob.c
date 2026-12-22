@@ -109,13 +109,14 @@ void ew_blob_seal(ew_system *s, ew_blob *b, uint32_t len)
     if (len > b->cap) {
         len = b->cap;
     }
-    smaller = len > 0u && len < b->cap ? (uint8_t *)s->p.alloc(s->p.ctx, b->data, len) : NULL;       /* a recording that ended early gives the rest of its reservation back */
+    smaller = len < b->cap ? (uint8_t *)s->p.alloc(s->p.ctx, b->data, len) : NULL;   /* a recording that ended early gives the rest of its reservation back;
+                                                                                       alloc frees on n = 0, so a recording that failed at once (len = 0) gives it all back */
     ew_lock(s);
-    if (smaller != NULL) {
+    if (smaller != NULL || len == 0u) {
         b->data = smaller;
     }
     b->len = len;
-    b->cap = smaller != NULL ? len : b->cap;
+    b->cap = (smaller != NULL || len == 0u) ? len : b->cap;
     b->state = BLOB_READY;
     ew_unlock(s);
 }

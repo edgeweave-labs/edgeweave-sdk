@@ -37,6 +37,7 @@ checks the length and the hash at `commit` (`bad_blob`); refuses a chunk out of 
 
 `audio.mic` records into a blob that the system layer reserved at `start` for the longest time the shell allows (`ew_shell.mic.max_seconds`, Metalio 30 s). The driver is the board layer's (`ew_sysplat.mic`: `open`, `read`, `close`; 16 kHz, 16 bit, mono;
 `read` does not wait). The ui task takes the samples on its own turns, tells the app `level` (at most once a second) and `ended` (the longest time was reached; the blob waits for `stop`), and `stop` returns the handle and gives back the rest of the reservation.
+A recording that has no sample (the driver failed at once, or `stop` came before the first one) gives all of it back and has no blob: `stop` answers `ok` with `samples` 0 and without `blob`. One that breaks off keeps the part it has.
 One recording at a time; it belongs to the session that started it. A board declares `audio.mic` only when it has the driver, and a board whose hardware may not be there on a given boot (a module that does not answer) leaves `ew_sysplat.mic` NULL: the capability is not in the local pool then, and an app that needs it optionally gets `nil`. A simulated host provides it with a fake source (`gen_board.py --also-declare`, capability-gating.md).
 
 ## The speaker (`audio_speaker.c`)
@@ -59,5 +60,6 @@ It belongs to the session that started it, like a recording.
 
 ## Not covered
 
+- An app cannot let a blob go. A handle that it does not send or play (a recording that is too short to be speech, one it throws away after `ended` with `error`, one whose upload failed and is not tried again) keeps its place and its bytes until the session ends.
 - A blob is not a stream: nothing reads it while it is being made, and a call cannot take a blob that is still `FILLING`.
 - The Hub's side of a call that names a handle is single-owner: a call with a handle that goes to a provider through a gate that rewrites arguments (`rpc_gates`) sees the bytes, because the handle is replaced before the gates run.
