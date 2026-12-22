@@ -50,7 +50,7 @@ typedef struct {
     uint32_t standby_min_max;       /* 超過就夾住（輸入來自設定值，不信任） */
     uint32_t sync_period_ms[EW_SYNC_MODES];   /* T1: the period of each sync mode (0 for EW_SYNC_LIVE: the link is kept, no windows). A multiple of the minute, so with a trusted clock every n-th tick is also a sync window. */
     uint32_t sync_slack_ms;         /* a minute wake counts as the sync wake when the last window began this much less than the period ago (jitter of the wake) */
-    uint32_t tick_margin_ms;        /* the minute timer ends this long after the boundary: the clock has certainly carried over to the new minute */
+    uint32_t tick_margin_ms;        /* the minute timer ends this long after the boundary: the clock has certainly carried over to the new minute. Also the shortest light sleep the policy asks for (a timer of 1 ms ends before the chip is asleep) */
     uint32_t sync_cap_ms;           /* 同步窗口（計時器醒來）的硬上限：Wi-Fi 重連、連 Hub、宣告、收完排隊的東西；Hub 沒送 settled（舊 Hub、連不上）就用它收尾 */
     uint32_t touch_idle_ms;         /* 使用者叫醒（碰螢幕）之後，最後一次輸入起算閒置這麼久才再睡 */
     uint32_t boot_lock_ms;          /* 深睡醒來的開機（落在鎖定畫面）：至少醒著這麼久（使用者要看得到滑桿） */
@@ -114,7 +114,7 @@ typedef struct {
 ew_power_decision ew_power_next(const ew_power_input *in);
 
 /* The decision while Debug Mode lets the device sleep for a while (usb.debug.sleep: the sleep of a device in use is tested with the cable in it): what ew_power_next says of the same device on battery and
- * not in Debug Mode, for the `left_ms` that are left of it. It never becomes a deep sleep (that is a restart: whoever tests would lose the device), and a timer never goes past the end. left_ms 0 = ew_power_next. */
+ * not in Debug Mode, for the `left_ms` that are left of it. It never becomes a deep sleep (that is a restart: whoever tests would lose the device), and a timer never goes past the end. left_ms 0, or too little for a sleep (p->tick_margin_ms) = ew_power_next. */
 ew_power_decision ew_power_next_nap(const ew_power_input *in, uint32_t left_ms);
 
 /* Is it time to write the picture of the panel to flash (node_persist_flush)? pending = node_persist_pending(); when = which moment asks; idle_ms = time since the last input; locked = the device is in standby (the lock screen).
@@ -135,7 +135,7 @@ uint32_t ew_power_ms_to_minute(const ew_power_profile *p, int64_t epoch_ms);
 uint32_t ew_power_sync_period_ms(const ew_power_profile *p, int mode);
 /* Is the wake that is happening now the sync window: the last window began at least the mode's period minus p->sync_slack_ms ago. Never for EW_SYNC_LIVE. */
 int ew_power_sync_due(const ew_power_profile *p, int mode, uint32_t since_sync_ms);
-/* Milliseconds until the next sync window is due (the timer a static lock screen sleeps for: no minute wakes). 0 for EW_SYNC_LIVE (no windows); 1 when already due. */
+/* Milliseconds until the next sync window is due (the timer a static lock screen sleeps for: no minute wakes). 0 for EW_SYNC_LIVE (no windows); never less than p->tick_margin_ms otherwise, also when already due. */
 uint32_t ew_power_ms_to_sync(const ew_power_profile *p, int mode, uint32_t since_sync_ms);
 /* Does a deep sleep pay off now: not on USB, and the battery is below p->deep_batt_pct percent (an unreadable battery does not count), or the lock has lasted p->deep_idle_ms. */
 int ew_power_deep_due(const ew_power_profile *p, int battery_pct, int on_usb, uint32_t standby_ms);
@@ -164,8 +164,8 @@ enum { EW_BOOT_UNKNOWN = 0, EW_BOOT_POWER_ON = 1, EW_BOOT_SOFTWARE = 2, EW_BOOT_
 int ew_boot_locked(int boot, int saved_lock);
 
 /* 經過的時間（毫秒，32 位元會繞回）：now - then，但絕不為負。輸入與觸控 task 會在另一個執行緒更新時間戳，呼叫端讀到的 then 可能比 now 新幾毫秒，
- * 直接相減會繞成約 4294967 秒的「閒置」讓政策立刻進待機（v0.2.6 真機：使用者正在碰螢幕卻被踢進待機）。有號差 > 0 才回 now - then，否則 0；
- * 繞回（now 已越過 2^32、then 在繞回之前）照常算對。then 比 now 新超過約 24 天的差距無法分辨，當成「剛剛才發生」＝0。 */
+ * 直接相減會繞成約 4294967 秒的「閒置」讓政策立刻進待機（v0.2.6 真機：使用者正在碰螢幕卻被踢進待機）。then 比 now 新、差距在 2^20 ms（約 17 分鐘；實際只有幾毫秒）以內＝「剛剛才發生」＝0；
+ * 其他一律是過去，最長算到約 49.7 天（32 位元毫秒的一圈）。繞回（now 已越過 2^32、then 在繞回之前）照常算對。 */
 uint32_t ew_power_elapsed_ms(uint32_t now, uint32_t then);
 
 /* 該不該低電量關機：vbat_mv 是電量計的電壓（讀不到給 0）；current_known＝電流讀到了；current_ma 正＝充電。
