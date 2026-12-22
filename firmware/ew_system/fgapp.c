@@ -498,13 +498,15 @@ void ew_fg_open_remote(ew_system *s)
         ew_fg_go_home(s, NULL);
         return;
     }
+    ew_unlock(s);
+    ew_app_background(s, "switch");
+    ew_fg_stop(s);
+    ew_lock(s);                                         /* only now: stopping an app that borrowed from the Hub writes its release into argbuf */
     ncbor_w_init(&w, s->argbuf, EW_ARG_MAX);
     ncbor_w_map(&w, 1);
     ncbor_w_text(&w, "scene");
     ncbor_w_raw(&w, s->stash, s->stash_len);
     ew_unlock(s);
-    ew_app_background(s, "switch");
-    ew_fg_stop(s);
     alen = w.len;
     s->fg_kind = EW_FG_REMOTE;
     s->rk_head = s->rk_tail = 0;
