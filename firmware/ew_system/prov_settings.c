@@ -712,44 +712,11 @@ static size_t sys_set(ew_system *s, const sargs *a)
     }
 }
 
-/* App 的權限（唯讀；Hub 之後管「先問我」）：由它需要的能力種類推出來 */
-static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int *notify, int *control, int *overlay)
-{
-    unsigned i, j;
-
-    *net = *notify = *control = *overlay = 0;
-    for (i = 0; i < def->nneeds; ++i) {
-        const char *kind = def->needs[i].kind;
-        const char *perm = "read";
-        int local = 0;
-        for (j = 0; j < ew_catalog_count; ++j) {
-            if (strcmp(ew_catalog[j].kind, kind) == 0) {
-                perm = ew_catalog[j].permission;
-            }
-        }
-        for (j = 0; j < s->nlcaps; ++j) {
-            if (strcmp(s->lcaps[j].kind, kind) == 0) {
-                local = 1;
-            }
-        }
-        if (strcmp(perm, "network") == 0) {
-            *net = 1;
-        }
-        if (strcmp(kind, "sys.notify") == 0) {
-            *notify = 1;
-        }
-        if (strcmp(perm, "control") == 0 && !local) {      /* 控制「別的裝置」：本機沒有、要向主機借的 control 能力 */
-            *control = 1;
-        }
-        if (strcmp(perm, "overlay") == 0) {                /* 疊在畫面上、看畫面（sys.overlay、sys.inspect、sys.capture）：只有用得到的 App 才有這一列 */
-            *overlay = 1;
-        }
-    }
-}
-
 /* 一項權限：內建的系統 app 一律「自動」（唯讀）；其他 app 用得到的才能改（key、options 給 app_perm 用）；用不到的就是「用不到」 */
-static void put_perm(ncbor_w *w, ew_system *s, const ew_app_def *def, const char *label, int used, int perm)
+static void put_perm(ncbor_w *w, ew_system *s, const ew_app_def *def, int used, int perm)
 {
+    const char *label = ew_perm_label(perm);
+
     if (!used || def->system) {
         ncbor_w_map(w, 2);
         ncbor_w_text(w, "label");
@@ -793,7 +760,12 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
     }
     perm = ew_perm_key(a->key, a->keyn);
     if (perm < 0) {
-        return fail(s, "bad_args: key 要是 net、notify、control 或 overlay");
+        char err[96];
+        size_t at = (size_t)snprintf(err, sizeof(err), "bad_args: key 要是其中一個：");
+        for (perm = 0; perm < EW_PERM_COUNT && at < sizeof(err); ++perm) {
+            at += (size_t)snprintf(err + at, sizeof(err) - at, "%s%s", perm > 0 ? "、" : "", ew_perm_name(perm));
+        }
+        return fail(s, err);
     }
     for (state = 0; state <= EW_PERM_DENY; ++state) {
         const char *l = ew_perm_state_label(state);
@@ -805,7 +777,7 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
         return fail(s, "bad_args: value 要是 自動、先問我 或 不允許");
     }
     if (ew_perm_set(s, def, perm, state) != 0) {
-        return fail(s, "這台裝置存不了權限");
+        return fail(s, s->p.kv_put == NULL ? "這台裝置存不了權限" : "沒有改：存不下這項權限（儲存空間有問題或已滿）");
     }
     return ok_result(s);
 }
@@ -816,8 +788,7 @@ static size_t sys_app(ew_system *s, const sargs *a)
     uint8_t blob[EW_KV_MAX];
     size_t bn;
     ncbor_w w;
-    unsigned i, j, n_out;
-    int net, notify, control, overlay;
+    unsigned i, j, n_out, used, show, rows = 0u;
     int home = -1;                                   /* 放在首頁：-1＝這個 app 沒有小工具 */
 
     if (!a->has_id) {
@@ -834,7 +805,8 @@ static size_t sys_app(ew_system *s, const sargs *a)
     if (def->widget_sizes != 0) {
         home = ew_widget_shown(s, def->id);          /* T8 的 ui.widget 版面：放上首頁與否 */
     }
-    perm_flags(s, def, &net, &notify, &control, &overlay);
+    used = ew_perm_used(s, def);
+    show = used | 1u << EW_PERM_NET | 1u << EW_PERM_NOTIFY | 1u << EW_PERM_CONTROL;    /* 這三列一直都有（用不到的寫「用不到」）；其他的只有用得到的 App 才有 */
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     n_out = 6u + (home >= 0 ? 1u : 0u);
     ncbor_w_map(&w, n_out);
@@ -892,12 +864,14 @@ static size_t sys_app(ew_system *s, const sargs *a)
         ncbor_w_bool(&w, home != 0);
     }
     ncbor_w_text(&w, "perms");
-    ncbor_w_array(&w, overlay ? 4u : 3u);
-    put_perm(&w, s, def, "連網路", net, EW_PERM_NET);
-    put_perm(&w, s, def, "發通知", notify, EW_PERM_NOTIFY);
-    put_perm(&w, s, def, "控制其他裝置", control, EW_PERM_CONTROL);
-    if (overlay) {
-        put_perm(&w, s, def, "疊在畫面上、看畫面", overlay, EW_PERM_OVERLAY);
+    for (i = 0; i < EW_PERM_COUNT; ++i) {
+        rows += (show >> i) & 1u;
+    }
+    ncbor_w_array(&w, rows);
+    for (i = 0; i < EW_PERM_COUNT; ++i) {
+        if ((show >> i) & 1u) {
+            put_perm(&w, s, def, (int)((used >> i) & 1u), (int)i);
+        }
     }
     return w.overflow ? fail(s, "too_large: result does not fit") : w.len;
 }

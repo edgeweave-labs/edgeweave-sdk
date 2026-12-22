@@ -790,19 +790,33 @@ int ew_pkg_files_match(const uint8_t *blob, size_t len, const ew_inst_file *file
     return 0;
 }
 
-/* ---- The permission classes */
-static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic", "speaker", "camera"};
+/* ---- The permission classes: the one table of them. key: in the store, in the calls and in what the Hub is told; label: what the owner reads (settings, notices); contract: the permission class of a kind in
+ * contract/capabilities.toml that asks for it ("" = not by the kind's class: a notification is asked for by the kind sys.notify, perm.c) */
+static const struct { const char *key, *label, *contract; } k_perm[EW_PERM_COUNT] = {
+    [EW_PERM_NET] = {"net", "連網路", "network"},
+    [EW_PERM_NOTIFY] = {"notify", "發通知", ""},
+    [EW_PERM_CONTROL] = {"control", "控制其他裝置", "control"},
+    [EW_PERM_OVERLAY] = {"overlay", "疊在畫面上、看畫面", "overlay"},
+    [EW_PERM_MIC] = {"mic", "麥克風", "mic"},
+    [EW_PERM_SPEAKER] = {"speaker", "喇叭", "speaker"},
+    [EW_PERM_CAMERA] = {"camera", "相機", "camera"},
+};
 
 const char *ew_perm_name(int perm)
 {
-    return perm >= 0 && perm < EW_PERM_COUNT ? k_key[perm] : "";
+    return perm >= 0 && perm < EW_PERM_COUNT ? k_perm[perm].key : "";
+}
+
+const char *ew_perm_label(int perm)
+{
+    return perm >= 0 && perm < EW_PERM_COUNT ? k_perm[perm].label : "";
 }
 
 int ew_perm_key(const char *key, size_t n)
 {
     int i;
     for (i = 0; i < EW_PERM_COUNT; ++i) {
-        if (strlen(k_key[i]) == n && memcmp(k_key[i], key, n) == 0) {
+        if (strlen(k_perm[i].key) == n && memcmp(k_perm[i].key, key, n) == 0) {
             return i;
         }
     }
@@ -816,9 +830,14 @@ int ew_perm_of_kind(const char *kind)
 
     for (i = 0; i < ew_catalog_count; ++i) {
         if (strcmp(ew_catalog[i].kind, kind) == 0) {
-            const char *c = ew_catalog[i].permission;
+            int p;
 
-            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : (strcmp(c, "speaker") == 0 ? EW_PERM_SPEAKER : (strcmp(c, "camera") == 0 ? EW_PERM_CAMERA : -1)))));
+            for (p = 0; p < EW_PERM_COUNT; ++p) {
+                if (k_perm[p].contract[0] != '\0' && strcmp(k_perm[p].contract, ew_catalog[i].permission) == 0) {
+                    return p;
+                }
+            }
+            return -1;
         }
     }
     return -1;

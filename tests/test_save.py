@@ -5,10 +5,11 @@ value that is gone after a restart. One rule for what an app keeps: it counts as
 """
 import json
 import subprocess
+import tomllib
 import unittest
 
 from contract import cbor
-from tests.support import build
+from tests.support import ROOT, build
 
 VOL = 0
 
@@ -113,6 +114,43 @@ class WhatTheUserChanges(Saving):
         for _ in range(2):                                        # the second time there is nothing to take away, which is no failure
             self.assertTrue(self.d.call("settings", "app_reset", id="todo")["ok"])
         self.assertEqual(self.d.call("settings", "app", id="todo")["items"][0]["value"], "a")
+
+
+class ThePermissionsOfAnApp(Saving):
+    KEYS = ["net", "notify", "control", "overlay", "mic", "speaker", "camera"]
+
+    def rows(self, app):
+        return self.d.call("settings", "app", id=app)["perms"]
+
+    def test_every_class_an_app_asks_for_has_a_row_that_can_be_changed(self):
+        rows = self.rows("todo")
+        self.assertEqual([r["key"] for r in rows], self.KEYS)
+        for r in rows:
+            self.assertEqual((r["value"], r["options"]), ("先問我", ["自動", "先問我", "不允許"]))
+        for key in self.KEYS:
+            self.assertTrue(self.d.call("settings", "app_perm", id="todo", key=key, value="不允許")["ok"])
+        self.d("boot")
+        self.assertEqual({r["value"] for r in self.rows("todo")}, {"不允許"})
+
+    def test_a_system_app_shows_every_class_it_uses_too(self):
+        self.assertEqual([(r["label"], r["value"]) for r in self.rows("page")], [(r["label"], "自動") for r in self.rows("todo")])
+
+    def test_an_app_that_only_draws_has_the_three_rows_every_app_has(self):
+        self.assertEqual([(r["label"], r["value"]) for r in self.rows("sun")], [(w, "用不到") for w in ("連網路", "發通知", "控制其他裝置")])
+
+    def test_the_words_are_those_of_the_contract_where_it_has_the_same_class(self):
+        words = tomllib.loads((ROOT / "contract" / "capabilities.toml").read_text(encoding="utf-8"))["permissions"]
+        label = {r["key"]: r["label"] for r in self.rows("todo")}
+        for key in ("overlay", "mic", "speaker", "camera"):
+            self.assertEqual(label[key], words[key])
+
+    def test_a_wrong_key_is_answered_with_every_right_one(self):
+        self.assertTrue(self.d.call("settings", "app_perm", id="todo", key="cam", value="自動")["error"].endswith("、".join(self.KEYS)))
+
+    def test_a_permission_that_cannot_be_saved_does_not_change(self):
+        self.d("store full")
+        self.assertIn("沒有改", self.d.call("settings", "app_perm", id="todo", key="mic", value="自動")["error"])
+        self.assertEqual({r["value"] for r in self.rows("todo")}, {"先問我"})
 
 
 class WhatAnAppKeeps(Saving):

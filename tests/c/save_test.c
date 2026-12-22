@@ -1,6 +1,6 @@
 /*
  * save-test: what the user changes on the device (system settings, app settings, the home layout) and what an app keeps (weave.store), on a persistent store whose writes can fail.
- * The real prov_settings.c, prov_widget.c and store.c; commands on stdin, one JSON line each for tests/test_save.py.
+ * The real prov_settings.c, prov_widget.c, perm.c and store.c; commands on stdin, one JSON line each for tests/test_save.py.
  *   store ok|full|none           the persistent store: works, refuses every change, or is not there (as on a board without one)
  *   boot                         the device starts: everything in memory is gone, what was saved is read
  *   call settings|widget <method> <hex>     a call of the settings page or the home (a system app)
@@ -75,14 +75,17 @@ static int no_store;
 static const char *const k_opts[] = {"a", "b"};
 static const ew_setting_decl k_decls[] = {{.key = "sort", .label = "sort", .unit = "", .kind = EW_SET_CHOICE, .nopts = 2, .opts = k_opts, .def_s = ""}};
 static const uint8_t k_defaults[] = {0xa1, 0x64, 's', 'o', 'r', 't', 0x61, 'a'};
+static const ew_app_need k_all[] = {{.kind = "audio.mic"}, {.kind = "audio.speaker"}, {.kind = "camera.still"}, {.kind = "sys.overlay"}, {.kind = "net.http"}, {.kind = "light.led"}, {.kind = "display.scene"}, {.kind = "sys.notify"}};
+static const ew_app_need k_draws[] = {{.kind = "display.scene"}};
 static const ew_app_def k_apps[] = {
-    {.id = "page", .name = "page", .system = 1, .widget_sizes = EW_WSIZE_SMALL, .version = "", .rev = ""},
-    {.id = "todo", .name = "todo", .widget_sizes = EW_WSIZE_SMALL, .settings = k_defaults, .settings_len = sizeof(k_defaults), .decls = k_decls, .ndecls = 1, .version = "", .rev = ""},
-    {.id = "sun", .name = "sun", .widget_sizes = EW_WSIZE_SMALL, .version = "", .rev = ""},
+    {.id = "page", .name = "page", .system = 1, .needs = k_all, .nneeds = 8, .widget_sizes = EW_WSIZE_SMALL, .version = "", .rev = ""},
+    {.id = "todo", .name = "todo", .needs = k_all, .nneeds = 8, .widget_sizes = EW_WSIZE_SMALL, .settings = k_defaults, .settings_len = sizeof(k_defaults), .decls = k_decls, .ndecls = 1, .version = "", .rev = ""},
+    {.id = "sun", .name = "sun", .needs = k_draws, .nneeds = 1, .widget_sizes = EW_WSIZE_SMALL, .version = "", .rev = ""},
 };
 #define NAPPS (sizeof(k_apps) / sizeof(k_apps[0]))
-const ew_kind_def ew_catalog[1];
-const unsigned ew_catalog_count = 0u;
+const ew_kind_def ew_catalog[] = {{.kind = "audio.mic", .permission = "mic"}, {.kind = "audio.speaker", .permission = "speaker"}, {.kind = "camera.still", .permission = "camera"}, {.kind = "sys.overlay", .permission = "overlay"},
+                                  {.kind = "net.http", .permission = "network"}, {.kind = "light.led", .permission = "control"}, {.kind = "display.scene", .permission = "control"}, {.kind = "sys.notify", .permission = "read"}};
+const unsigned ew_catalog_count = sizeof(ew_catalog) / sizeof(ew_catalog[0]);
 const char *const ew_bytes_fields[1];
 const unsigned ew_bytes_fields_count = 0u;
 static uint32_t t_now(void *c) { (void)c; return now; }
@@ -95,13 +98,9 @@ unsigned ew_app_count(const ew_system *s) { (void)s; return NAPPS; }
 const ew_app_def *ew_app_at(const ew_system *s, unsigned i) { (void)s; return &k_apps[i]; }
 const ew_app_def *ew_app_find(const ew_system *s, const char *id) { unsigned i; (void)s; for (i = 0; i < NAPPS; ++i) { if (strcmp(k_apps[i].id, id) == 0) { return &k_apps[i]; } } return NULL; }
 int ew_app_exists(ew_system *s, const char *id) { return ew_app_find(s, id) != NULL; }
+void ew_overlay_note_ask(ew_system *s) { (void)s; }
 int ew_install_call(ew_system *s, const char *m, const uint8_t *a, size_t n, uint8_t *o, size_t c, size_t *l) { (void)s; (void)m; (void)a; (void)n; (void)o; (void)c; (void)l; return -1; }
 int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t cap) { (void)s; (void)op; (void)id; (void)err; (void)cap; return -1; }
-int ew_perm_key(const char *key, size_t n) { (void)key; (void)n; return -1; }
-const char *ew_perm_name(int perm) { (void)perm; return ""; }
-int ew_perm_state(ew_system *s, const ew_app_def *d, int perm) { (void)s; (void)d; (void)perm; return 0; }
-int ew_perm_set(ew_system *s, const ew_app_def *d, int perm, int state) { (void)s; (void)d; (void)perm; (void)state; return -1; }
-const char *ew_perm_state_label(int state) { (void)state; return ""; }
 #ifndef ew_usb_calling
 int ew_usb_calling(const ew_system *s) { (void)s; return 0; }
 #endif
@@ -138,6 +137,7 @@ static void boot(void)
     S.kr.keys = &shell.keys;
     S.p.now_ms = t_now;
     if (!no_store) { S.p.kv_get = t_get; S.p.kv_put = t_put; S.p.kv_del = t_del; }
+    S.lcaps[S.nlcaps++].kind = "display.scene";       /* the device has a screen of its own: drawing on it is not controlling another device */
     ew_settings_load(&S);
     ew_widgets_init(&S);
     ew_store_load(&S, &k_apps[1]);

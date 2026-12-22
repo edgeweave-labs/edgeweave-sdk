@@ -115,7 +115,7 @@ $(BUILD)/fw/install-test: $(INSTALL_TEST_SRC) $(SYS_TEST_HDR)
 	$(CC) $(SYS_TEST_FLAGS) $(INSTALL_TEST_SRC) -o $@
 
 # what the user changes and what an app keeps, on a persistent store whose writes can fail (tests/c/save_test.c): what is not saved does not take effect, or is tried again
-SAVE_TEST_SRC = tests/c/save_test.c $(addprefix firmware/ew_system/,prov_settings.c prov_widget.c store.c ew_cbor.c keyroute.c) firmware/node_core/node_cbor.c
+SAVE_TEST_SRC = tests/c/save_test.c $(addprefix firmware/ew_system/,prov_settings.c prov_widget.c perm.c app_package.c store.c ew_cbor.c keyroute.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c)
 $(BUILD)/fw/save-test: $(SAVE_TEST_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) $(SAVE_TEST_SRC) -o $@

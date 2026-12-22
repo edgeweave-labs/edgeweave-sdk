@@ -680,7 +680,8 @@ int ew_pkg_chunk_parse(const uint8_t *args, size_t n, int64_t *offset, const uin
 int ew_pkg_arg_id(const uint8_t *args, size_t n, char *id, size_t cap);           /* the `id` of remove and rollback */
 int ew_pkg_files_match(const uint8_t *blob, size_t len, const ew_inst_file *files, unsigned nfiles, const char *rev, char *why, size_t wc);
 int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
-const char *ew_perm_name(int perm);
+const char *ew_perm_name(int perm);                                               /* the key of a class ("" = no such class) */
+const char *ew_perm_label(int perm);                                              /* what the owner reads for it: 連網路, 發通知, ... The only place with these words */
 int ew_perm_of_kind(const char *kind);                                            /* the class that using a kind asks for (EW_PERM_*), -1 = none */
 
 /* app_msg.c: the messages between an app and its host (pure functions, also used by firmware/ew_solo) */
@@ -773,7 +774,8 @@ void ew_store_flush(ew_system *s, int last);              /* last = 1: the app i
 int ew_store_wait_ms(const ew_system *s, uint32_t now);  /* until the next try of a store that could not be saved; -1 = nothing waits */
 size_t ew_store_put_init(ew_system *s, ncbor_w *w);                               /* 把整份寫成 init 訊息的 store 欄位 */
 void ew_store_drop(ew_system *s, const char *app_id);                             /* app 被移除：刪掉它的存放 */
-/* perm.c：權限（net、notify、control）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
+/* perm.c：權限（EW_PERM_*）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
+unsigned ew_perm_used(const ew_system *s, const ew_app_def *def);                 /* the classes the app's declared needs ask for: bit 1 << EW_PERM_* */
 int ew_perm_state(ew_system *s, const ew_app_def *def, int perm);                 /* EW_PERM_* */
 int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state);        /* 0＝存好了 */
 void ew_perm_load(ew_system *s, const ew_app_def *def);                           /* 啟動時讀進 s->fg_perm */

@@ -972,7 +972,7 @@ void ew_install_step(ew_system *s)
                 if (in->perms[p] >= 0) {
                     if (ew_perm_set(s, d, (int)p, in->perms[p]) != 0) {   /* 不能吞掉：權限沒存好，owner 要看得到 */
                         ew_logf(s, "install: permission %s of %s FAILED to save", ew_perm_name((int)p), in->id);
-                        note(s, "權限沒存好", d->name, ew_perm_name((int)p));
+                        note(s, "權限沒存好", d->name, ew_perm_label((int)p));
                     } else {
                         ew_logf(s, "install: permission %s of %s saved", ew_perm_name((int)p), in->id);
                     }
