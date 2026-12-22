@@ -18,5 +18,7 @@ void wbuf_free(wbuf *b);
 const char *wcbor_encode(lua_State *L, int idx, wbuf *b);
 /* 解一個值並 push 到堆疊；*used 是消耗的 bytes。失敗回傳錯誤訊息，否則 NULL。 */
 const char *wcbor_decode(lua_State *L, const uint8_t *p, size_t n, size_t *used);
+/* 這個值是一則 {op = "reply", id = 整數, ...} 嗎：是就回 1，*id 是它的 id。只走過位元組，不碰 Lua、不配置記憶體，所以解不開的回覆也認得出是誰的。 */
+int wcbor_reply_id(const uint8_t *p, size_t n, int64_t *id);
 
 #endif

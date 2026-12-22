@@ -72,7 +72,8 @@ const char *rt_init_error(const rt *r);
  * rt_new 之後、第一次 rt_deliver 之前呼叫；沒呼叫＝不檢查（只有 Lua 自己的 200 層上限，那要上百 KB 的堆疊）。 */
 void rt_set_stack_end(rt *r, const void *lowest);
 
-/* 處理一則 Hub→app 訊息（CBOR）。解不開回 -1（已經送出一則 error 給 Hub）。 */
+/* 處理一則 Hub→app 訊息（CBOR）。解不開回 -1（已經送出一則 error 給 Hub）。
+ * 例外是呼叫的回覆：放不進 app 剩下的記憶體、或層數太多時，等它的那個呼叫會得到 {ok = false, error = "result_too_large"} 或 "result_unreadable: ..."，回 0，不送 error。 */
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n);
 /* 處理到期的睡眠。 */
 void rt_tick(rt *r);

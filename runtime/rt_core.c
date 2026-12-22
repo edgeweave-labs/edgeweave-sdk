@@ -703,24 +703,69 @@ static int decode_body(lua_State *L)
     return j->err == NULL ? 1 : 0;
 }
 
+typedef struct {
+    int64_t id;
+    const char *error;
+} refusal_job;
+
+static int refusal_body(lua_State *L)
+{
+    const refusal_job *j = (const refusal_job *)lua_touserdata(L, 1);
+
+    lua_createtable(L, 0, 4);
+    lua_pushstring(L, "reply");
+    lua_setfield(L, -2, "op");
+    lua_pushinteger(L, (lua_Integer)j->id);
+    lua_setfield(L, -2, "id");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "ok");
+    lua_pushstring(L, j->error);
+    lua_setfield(L, -2, "error");
+    return 1;
+}
+
+/* A message did not become Lua values (the error of decode_body is on the stack, or in j). A reply has a call that waits for it, and nothing else would ever wake that one: the reply is replaced by one
+ * that says why there is none, for which a full memory gets a little more room, as for the report of an error. Returns 1 with that reply on the stack. Any other message is reported and let go. */
+static int refuse(rt *r, const uint8_t *cbor, size_t n, int status, const char *err)
+{
+    lua_State *L = r->L;
+    refusal_job j;
+    char why[96];
+
+    if (wcbor_reply_id(cbor, n, &j.id)) {
+        snprintf(why, sizeof why, "result_unreadable: %s", err != NULL ? err : "?");
+        j.error = status == LUA_ERRMEM ? "result_too_large" : why;
+        lua_pushcfunction(L, refusal_body);
+        lua_pushlightuserdata(L, &j);
+        r->mem_slack = OOM_SLACK;
+        status = lua_pcall(L, 1, 1, 0);
+        r->mem_slack = 0;
+        if (status == LUA_OK) {
+            return 1;
+        }
+        err = NULL;
+    }
+    if (err != NULL) {
+        rt_emit_error(r, "runtime", err);
+    } else {
+        emit_failure(r);
+    }
+    return 0;
+}
+
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
 {
     lua_State *L = r->L;
     decode_job j;
-    int top = lua_gettop(L);
+    int top = lua_gettop(L), st;
 
     j.cbor = cbor;
     j.n = n;
     j.err = NULL;
     lua_pushcfunction(L, decode_body);
     lua_pushlightuserdata(L, &j);
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {   /* the message does not fit in what the app has left */
-        emit_failure(r);
-        lua_settop(L, top);
-        return -1;
-    }
-    if (j.err != NULL) {
-        rt_emit_error(r, "runtime", j.err);
+    st = lua_pcall(L, 1, 1, 0);              /* not LUA_OK: the message does not fit in what the app has left */
+    if ((st != LUA_OK || j.err != NULL) && !refuse(r, cbor, n, st, j.err)) {
         lua_settop(L, top);
         return -1;
     }

@@ -12,14 +12,14 @@ from contract import cbor
 from tests.support import build
 
 INIT = {"op": "init", "app": "t", "needs": {}, "settings": {}, "store": {}}
-SCREEN = {"d": {"count": "one", "caps": [{"handle": 1, "node": "n", "id": "i", "kind": "display.scene", "spec": {}, "online": True, "data": [], "methods": {"show": ["scene"]}}]}}
+SCREEN = {"d": {"count": "one", "caps": [{"handle": 1, "node": "n", "id": "i", "kind": "display.scene", "spec": {}, "online": True, "data": ["tick"], "methods": {"show": ["scene"]}}]}}
 
 
 def run(source, messages=(INIT,), args=(), timeout=20):
     """The app with these messages on its input; returns (exit status, what it logged, the errors the runtime reported). A status below zero is the signal that ended the runtime."""
     with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-rt-") as d:
         (Path(d) / "main.lua").write_text('local weave = require "weave"\n' + source, encoding="utf-8")
-        data = "".join(cbor.dumps(m).hex() + "\n" for m in messages)
+        data = "".join((m if isinstance(m, str) else (m if isinstance(m, bytes) else cbor.dumps(m)).hex()) + "\n" for m in messages)          # text is a line as it is
         p = subprocess.run([str(build("build/weave-rt")), str(Path(d) / "main.lua"), *args], input=data, capture_output=True, text=True, timeout=timeout)
     logs, errors = [], []
     for line in p.stdout.splitlines():
@@ -250,6 +250,75 @@ class StartingAnAppWithLittleMemory(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             got = dict(zip(sizes, pool.map(lambda kb: run("weave.log('up')", args=("--mem-limit", str(kb * 1024 + 512)))[0], sizes)))
         self.assertEqual({kb: rc for kb, rc in got.items() if rc not in (0, 3, 4)}, {})
+
+
+class AReplyTheAppCannotTake(unittest.TestCase):
+    """The runtime could not turn the reply into Lua values, said so to its host and let the reply go. The call that waited for it waited for ever, and with it the main function of the app."""
+
+    SRC = """
+        local d = weave.need("d")
+        d:on("tick", function() weave.log("still listens") end)
+        %s
+        local r = d:show({})
+        weave.log("answer", tostring(r.ok), tostring(r.error))
+        r = d:show({})
+        weave.log("next answer", tostring(r.ok), tostring(r.error))
+    """
+    TICK = {"op": "data", "handle": 1, "name": "tick", "value": 1}
+
+    def ask(self, result, *args, before=""):
+        reply = result if isinstance(result, tuple) else ({"op": "reply", "id": 1, "ok": True, "result": result},)
+        rc, logs, errors = run(self.SRC % before, ({**INIT, "needs": SCREEN}, *reply, self.TICK, {"op": "reply", "id": 2, "ok": True, "result": None}), args)
+        self.assertEqual(rc, 0, errors)
+        return logs, errors
+
+    def test_one_that_is_larger_than_its_memory_is_an_error_of_that_call(self):
+        logs, errors = self.ask(b"x" * 2_000_000, "--mem-limit", "1000000")
+        self.assertEqual(logs, ["answer false result_too_large", "still listens", "next answer true nil"])
+        self.assertEqual(errors, [])                                      # the app was told, and it is the one who asked: nothing of it went wrong
+
+    def test_one_of_many_small_parts_too(self):
+        logs, errors = self.ask([{"a": i, "b": [i]} for i in range(40_000)], "--mem-limit", "1000000")
+        self.assertEqual((logs[0], errors), ("answer false result_too_large", []))
+
+    def test_one_with_more_levels_than_the_runtime_takes(self):
+        head = cbor.dumps({"op": "reply", "id": 1, "ok": True, "result": 1})[:-1]
+        logs, errors = self.ask((head + b"\x81" * 60 + b"\x01",))
+        self.assertTrue(logs[0].startswith("answer false result_unreadable: "), logs)
+        self.assertEqual((logs[1:], errors), (["still listens", "next answer true nil"], []))
+
+    def test_an_app_whose_memory_is_full_gets_it_as_well(self):
+        full = """
+            local hold = {}
+            local fits = pcall(function() for i = 1, 1e6 do hold[i] = i .. "................................" end end)
+            for i = 1, 40 do hold[i] = nil end                           -- as good as full: enough for this line and the call
+            weave.log(tostring(fits))
+        """
+        logs, errors = self.ask(b"x" * 500_000, "--mem-limit", "1000000", before=full)
+        self.assertEqual(logs[:2], ["false", "answer false result_too_large"], errors)
+
+    def test_a_report_for_which_there_is_no_room_ends_nothing(self):
+        """The report itself allocates. An app that keeps everything, its own coroutine included, leaves no room for one, and an error outside of a protected call is the end of the process."""
+        rc, logs, errors = run("""
+            local d = weave.need("d")
+            local kept = {false, false}
+            local n = 0
+            local function fill() while true do last = {last} end end
+            d:on("tick", function()
+              n = n + 1
+              kept[n] = coroutine.running()
+              pcall(fill)
+            end)
+            weave.log("runs")
+        """, ({**INIT, "needs": SCREEN}, self.TICK, "zz", "0"), ("--mem-limit", "1000000", "--instr-limit", "1000000000"))
+        self.assertEqual((rc, logs), (0, ["runs"]), errors)
+        self.assertLess(len(errors), 2)                                   # one of the two lines of rubbish was not reported: so this is the case
+
+    def test_what_is_no_reply_or_names_no_call_is_reported_as_before(self):
+        for bad in ({"op": "data", "handle": 1, "name": "tick", "value": b"x" * 2_000_000}, {"op": "reply", "ok": True, "result": b"x" * 2_000_000}, {"op": "reply", "id": "1", "result": b"x" * 2_000_000}):
+            with self.subTest(bad=[k for k in bad]):
+                rc, logs, errors = run(self.SRC % "", ({**INIT, "needs": SCREEN}, bad, self.TICK), ("--mem-limit", "1000000"))
+                self.assertEqual((rc, logs, len(errors)), (0, ["still listens"], 1), errors)
 
 
 if __name__ == "__main__":

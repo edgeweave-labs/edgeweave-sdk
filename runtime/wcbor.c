@@ -370,3 +370,94 @@ const char *wcbor_decode(lua_State *L, const uint8_t *p, size_t n, size_t *used)
     }
     return err;
 }
+
+/* Goes past one value of any depth, with nothing but a count of the values that are still to come: every turn of the loop takes a byte, and a length is never more than the bytes that are left. */
+static int skip(rd *r)
+{
+    uint64_t left = 1, arg;
+
+    while (left > 0u) {
+        int major, info;
+
+        if (r->i >= r->n) {
+            return -1;
+        }
+        major = r->p[r->i] >> 5;
+        info = r->p[r->i++] & 0x1f;
+        if (major == 6 || read_arg(r, info, &arg) != NULL) {        /* also a simple value: its argument is the number itself */
+            return -1;
+        }
+        --left;
+        if (major >= 2 && major <= 5) {
+            if (arg > r->n - r->i) {
+                return -1;
+            }
+            if (major <= 3) {
+                r->i += (size_t)arg;
+            } else {
+                left += major == 4 ? arg : 2u * arg;
+            }
+        }
+    }
+    return 0;
+}
+
+/* The text or byte string that comes next is s (1), something else (0; the reader is past it), or not to be read (-1) */
+static int next_is(rd *r, const char *s)
+{
+    const size_t at = r->i, len = strlen(s);
+    rd t = *r;
+    uint64_t n;
+
+    if (skip(r) != 0) {
+        return -1;
+    }
+    ++t.i;
+    return (r->p[at] >> 5 == 2 || r->p[at] >> 5 == 3) && read_arg(&t, r->p[at] & 0x1f, &n) == NULL && n == len && memcmp(r->p + t.i, s, len) == 0;
+}
+
+int wcbor_reply_id(const uint8_t *p, size_t n, int64_t *id)
+{
+    rd r;
+    uint64_t count, v;
+    int is_reply = 0, has_id = 0;
+
+    r.p = p;
+    r.n = n;
+    r.i = 1;
+    if (n == 0u || p[0] >> 5 != 5 || read_arg(&r, p[0] & 0x1f, &count) != NULL) {
+        return 0;
+    }
+    for (; count > 0u && !(is_reply && has_id); --count) {
+        const size_t key = r.i;
+        rd k = r;
+        int hit = next_is(&r, "op");
+
+        if (hit < 0) {
+            return 0;
+        }
+        if (hit) {
+            hit = next_is(&r, "reply");
+            if (hit <= 0) {
+                return 0;
+            }
+            is_reply = 1;
+            continue;
+        }
+        k.i = key;
+        if (next_is(&k, "id") == 1) {
+            if (r.i >= n || p[r.i] >> 5 != 0) {
+                return 0;
+            }
+            ++r.i;
+            if (read_arg(&r, p[r.i - 1u] & 0x1f, &v) != NULL || v > (uint64_t)INT64_MAX) {
+                return 0;
+            }
+            *id = (int64_t)v;
+            has_id = 1;
+        } else if (skip(&r) != 0) {
+            return 0;
+        }
+    }
+    return is_reply && has_id;
+}
