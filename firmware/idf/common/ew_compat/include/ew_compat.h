@@ -4,13 +4,20 @@
 //   ew_compat_attach ：把 node_platform 的 ota_*／restart／log_tail／boot_info 接到 Molt。板子層不碰 OTA。
 #include <cstddef>
 
+#include "sdkconfig.h"
+
 extern "C" {
 #include "node_core.h"
 }
 
 // 遠端 log 緩衝大小。放在 RTC 慢速記憶體（ESP32-S3 共 8 KB），要和同一塊記憶體裡別的東西（lcd349 的 UsbNote 20 bytes）共用：
 // 4 KB 大約能留 40–60 行。改大要先確認 RTC 還放得下（連結失敗或 build 的 map 檔看得到用量）。
+// ESP32-H2 的 RTC 記憶體總共只有 4 KB，緩衝減半；沒有 RTC 記憶體的晶片（C2、C61）放一般 RAM 的 noinit 區：重開機、當機還讀得到，深睡之後從空的開始（contract/chips.toml 的 rtc_kb）。
+#if CONFIG_IDF_TARGET_ESP32H2
+constexpr size_t kEwLogRingBytes = 2048;
+#else
 constexpr size_t kEwLogRingBytes = 4096;
+#endif
 
 void ew_compat_init();
 void ew_compat_attach(node_platform *plat);

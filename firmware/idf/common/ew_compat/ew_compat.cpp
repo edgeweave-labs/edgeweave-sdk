@@ -11,6 +11,7 @@
 #include "molt/ota_push.hpp"
 #include "molt/remote_log.hpp"
 #include "molt/reset_reason.hpp"
+#include "soc/soc_caps.h"
 
 namespace {
 
@@ -19,7 +20,11 @@ int (*g_ota_gate)(void *ctx, char *why, size_t cap) = nullptr;
 int (*g_ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed) = nullptr;
 // 遠端 log 緩衝放 RTC 記憶體（RTC_NOINIT：重開機、當機、看門狗、深睡都不清；斷電才會丟），所以重開之後 weave device log
 // 還讀得到上一次開機的最後幾行。是否採用這塊記憶體（魔術字＋檢查碼）、開機分隔行都是 Molt 的事。
+#if SOC_RTC_MEM_SUPPORTED
 RTC_NOINIT_ATTR remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
+#else
+__NOINIT_ATTR remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
+#endif
 
 int ota_begin(void *, uint32_t size) { return g_push.begin(size) == ESP_OK ? 0 : -1; }
 int ota_write(void *, uint32_t, const uint8_t *data, size_t len) { return g_push.write(data, len) == ESP_OK ? 0 : -1; }

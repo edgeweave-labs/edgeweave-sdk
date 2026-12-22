@@ -1,0 +1,6 @@
+include("$ENV{EW_BOARD_BUILD}")
+set(priv edgeweave_node ew_node_idf log)
+if(NOT EW_BOARD_CHIP STREQUAL "esp32")
+    list(APPEND priv esp_driver_tsens)
+endif()
+idf_component_register(SRCS "app_main.c" INCLUDE_DIRS "${EW_CONFIG_DIR}" PRIV_REQUIRES ${priv})

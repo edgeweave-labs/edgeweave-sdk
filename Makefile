@@ -15,7 +15,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_debugmode:ew_debugmode ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
-.PHONY: all gen test clean check-clean check-docs
+.PHONY: all gen test clean check-clean check-docs matrix
 
 all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
@@ -31,6 +31,10 @@ test: check-clean all
 # Cleanliness check (tools/check_clean.py): generic rules; a maintainer adds `CHECK_CLEAN_ARGS=--require-private` and a deny list (EDGEWEAVE_CLEAN_DENY)
 check-clean:
 	@$(PY) tools/check_clean.py $(CHECK_CLEAN_ARGS)
+
+# Build the kit's example node for every ESP32 family (needs ESP-IDF in the environment: `. $$IDF_PATH/export.sh`); not part of `make test`
+matrix:
+	$(PY) firmware/tools/build_matrix.py
 
 # Documentation check: every relative link in the Markdown documents resolves
 check-docs:
