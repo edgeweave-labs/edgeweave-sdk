@@ -208,6 +208,31 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(cm.exception.reason, wire.RESET_LIMIT_EXCEEDED)
         run(go())
 
+    def test_a_message_over_the_limit_is_refused_before_a_byte_leaves_and_the_session_goes_on(self):
+        async def go():
+            async with Pair() as p:
+                r, w = await p.connect()
+                c = await session.initiate(r, w, 0xBBBB, xid=5)
+                s = await p.server_session
+                for one, other in ((c, s), (s, c)):
+                    seq = one.tx_seq
+                    with self.assertRaises(session.MessageTooLarge) as cm:
+                        await one.send_message(bytes(session.DEFAULT_MAX_MESSAGE + 1))
+                    self.assertEqual((cm.exception.size, cm.exception.limit), (session.DEFAULT_MAX_MESSAGE + 1, session.DEFAULT_MAX_MESSAGE))
+                    self.assertEqual(one.tx_seq, seq)
+                    await one.send_message(b"next")
+                    self.assertEqual(await other.recv_message(), b"next")
+        run(go())
+
+    def test_the_http_profile_has_no_message_limit_for_the_sender(self):
+        """A body of the HTTP profile is a stream to the one who reads it: how much a device takes is its own business."""
+        async def go():
+            async with Pair(profiles=(wire.PROFILE_HTTP,)) as p:
+                r, w = await p.connect()
+                await session.initiate(r, w, 0xBBBB, xid=5, profile=wire.PROFILE_HTTP)
+                self.assertIsNone((await p.server_session).max_send)
+        run(go())
+
     def test_clean_close_and_abrupt_close(self):
         async def go():
             async with Pair() as p:
