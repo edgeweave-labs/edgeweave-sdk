@@ -4,6 +4,7 @@ Driven through build/fw/solo-test (tests/c/solo_test.c): the real node_core, run
 on this 64-bit machine as on an ESP32; what an app takes on a chip is measured there (docs/design/small-devices.md).
 """
 import json
+import select
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,9 @@ class Device:
     def do(self, *words):
         self.p.stdin.write(" ".join(map(str, words)) + "\n")
         self.p.stdin.flush()
+        if not select.select([self.p.stdout], [], [], 20)[0]:
+            self.p.kill()
+            raise AssertionError("solo-test does not answer to %r" % (words,))
         line = self.p.stdout.readline()
         if not line:
             raise AssertionError("solo-test ended at %r: %s" % (words, self.p.wait(5)))
@@ -237,6 +241,37 @@ class AnAppThatFails(unittest.TestCase):
         log = d.log()
         self.assertEqual(i["state"], "running", (i, log))
         self.assertIn("app t: alive", log)
+
+
+class TheStackOfTheTaskEnds(unittest.TestCase):
+    """The task that runs the app has a small stack. Lua counts nested calls, not bytes: 200 of them fit in no such stack."""
+    DEEP = {
+        "a function called back by gsub": "local function f(n) return (string.gsub('x', 'x', function() return f(n + 1) end)) end f(0)",
+        "pcall in pcall": "local function f(n) return pcall(f, n + 1) end weave.log(tostring(f(0))) local function g() return g() + 1 end g()",
+        "coroutines in coroutines": "local function f() return coroutine.wrap(f)() end f()",
+        "an __index function": "local t = setmetatable({}, {__index = function(t, k) return t[k + 1] end}) local x = t[1]",
+        "a __tostring": "local t = setmetatable({}, {__tostring = function(t) return tostring(t) end}) local x = tostring(t)",
+        "brackets in the source": "local x = " + "(" * 180 + "1" + ")" * 180,
+        "a pattern": "weave.log(tostring(string.find(string.rep('a', 160), string.rep('a?', 150))))",
+        "a sort in a sort": "local function s() table.sort({3, 2, 1}, function() s() return false end) end s()",
+    }
+
+    def test_an_app_that_goes_too_deep_is_ended_and_the_device_goes_on(self):
+        for name, lua in self.DEEP.items():
+            with self.subTest(name):
+                d = Device(self, mem=2000 * KB, builtin=app(lua))
+                i = d.run()
+                if name not in ("a pattern", "brackets in the source"):     # these two may fit
+                    self.assertEqual(i["state"], "stopped")
+                    self.assertRegex(i["why"], "overflow|記憶體|(main.lua:2: ){5}")            # the position of every level comes first, and the sentence is cut
+                d.click()
+                d.run(100)
+
+    def test_an_app_may_catch_it(self):
+        lua = "local function f() return (string.gsub('x', 'x', f)) end local ok, e = pcall(f) weave.log(ok and 'ok' or e) weave.log('alive')"
+        d = Device(self, mem=2000 * KB, builtin=app(lua))
+        self.assertEqual(d.run()["state"], "running")
+        self.assertIn("app t: alive", d.log())
 
 
 class Calls(unittest.TestCase):

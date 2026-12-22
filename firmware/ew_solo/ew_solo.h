@@ -47,6 +47,7 @@ typedef struct {
     const ew_solo_flash *flash;                                                  /* NULL = the app is the one in the firmware, nothing can be installed */
     const ew_app_pkg *builtin;                                                   /* the app in the firmware (runtime/embed_apps.py); NULL = none. An installed app comes first */
     uint64_t instr_limit;                                                        /* per turn; 0 = RT_DEFAULT_INSTR_LIMIT */
+    const void *stack_end;                                                       /* the lowest address the stack of the app's task may reach while the app runs: its real end plus a few KB for the last call; NULL = not checked */
     void (*wake)(void *ctx);                                                     /* any task: the app's task should call ew_solo_step now; NULL = it comes by itself often enough */
 } ew_solo_cfg;
 

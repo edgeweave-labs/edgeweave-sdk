@@ -649,6 +649,7 @@ static void start_app(ew_solo *s)
         end_app(s, EW_SOLO_REFUSED, "cannot run here", why);
         return;
     }
+    rt_set_stack_end(r, s->c.stack_end);
     s->info.limit = limit;
     set_state(s, EW_SOLO_RUNNING, s->def->id, "");
     solo_lock(s);

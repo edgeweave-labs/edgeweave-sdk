@@ -471,6 +471,7 @@ LUA_API int (lua_gethookmask) (lua_State *L);
 LUA_API int (lua_gethookcount) (lua_State *L);
 
 LUA_API int (lua_setcstacklimit) (lua_State *L, unsigned int limit);
+LUA_API void (lua_setcstackend) (lua_State *L, const void *end);  /* edgeweave: the lowest address the C stack may reach */
 
 struct lua_Debug {
   int event;

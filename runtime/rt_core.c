@@ -491,6 +491,11 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
     return r;
 }
 
+void rt_set_stack_end(rt *r, const void *lowest)
+{
+    lua_setcstackend(r->L, lowest);
+}
+
 const char *rt_init_error(const rt *r)
 {
     return r->init_error;

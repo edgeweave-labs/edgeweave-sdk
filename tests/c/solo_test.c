@@ -8,11 +8,14 @@
  *   remote               a picture from the Hub: is it drawn
  *   info | log | screen  what the host says; the log lines since the last time; the rows of the last picture (one digit per pixel) and how many pictures were sent
  *   reboot               power off and on: memory gone, flash and store kept
+ * The app's task has a stack of its own of STACK bytes with nothing behind it: running over the end is a crash, as on the device.
  *   cut <n>              the power fails at the n-th flash operation from now (that one and all after it do nothing) */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 
 #include BOARD_HEADER
 
@@ -21,6 +24,8 @@
 #define W 128
 #define H 128
 #define ROWS 16
+#define STACK 49152u                         /* of the app's task: the frames of this machine are about three times those of a chip */
+#define STACK_KEEP 16384u                    /* what the last call may still take (a line of the log goes through printf) */
 
 /* ---- memory: every block carries its size; used + n over the end = NULL, like a heap */
 static size_t mem_max, mem_used, mem_peak;
@@ -150,6 +155,28 @@ static ew_app_file files[16];
 static ew_app_pkg pkg;
 static ew_solo_flash fl = {NULL, NULL, 0, f_erase, f_write};
 
+/* ew_solo_step on the stack of the app's task */
+static ucontext_t back, task;
+static uint8_t *stack;
+static int slept;
+static void on_task(void) { slept = ew_solo_step(S); }
+static void make_stack(void)
+{
+    stack = (uint8_t *)mmap(NULL, STACK + 65536u, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED || mprotect(stack + 65536u, STACK, PROT_READ | PROT_WRITE) != 0) { exit(8); }
+    stack += 65536u;
+}
+static int step(void)
+{
+    getcontext(&task);
+    task.uc_stack.ss_sp = stack;
+    task.uc_stack.ss_size = STACK;
+    task.uc_link = &back;
+    makecontext(&task, on_task, 0);
+    swapcontext(&back, &task);
+    return slept;
+}
+
 static void boot(void)
 {
     ew_solo_cfg c;
@@ -160,6 +187,7 @@ static void boot(void)
     c.room = m_room;
     c.builtin = pkg.manifest != NULL ? &pkg : NULL;
     c.instr_limit = 200000;
+    c.stack_end = stack + STACK_KEEP;
     if (flash_size > 0) {
         fl.map = flash;
         fl.size = flash_size;
@@ -213,6 +241,7 @@ int main(int argc, char **argv)
         }
         pkg.files = files;
     }
+    make_stack();
     boot();
     while (fgets(line, sizeof(line), stdin) != NULL) {
         char *cmd = strtok(line, " \n"), *a = strtok(NULL, " \n"), *b = strtok(NULL, " \n");
@@ -221,7 +250,7 @@ int main(int argc, char **argv)
         if (strcmp(cmd, "step") == 0) {
             const uint32_t end = now_ms + (uint32_t)atoi(a);
             do {
-                int ms = ew_solo_step(S);
+                int ms = step();
                 now_ms += ms > 0 ? (uint32_t)ms : 1u;
             } while ((int32_t)(end - now_ms) > 0);
             printf("{}\n");
