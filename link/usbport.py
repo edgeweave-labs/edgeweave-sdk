@@ -23,8 +23,8 @@ class Port:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)          # pyserial's exclusive open and esptool take the same lock
             except OSError as e:
                 raise PortBusy(errno.EBUSY, "another program is using the port", path) from e
+            tty.setraw(self.fd, termios.TCSANOW)
             attrs = termios.tcgetattr(self.fd)
-            tty.cfmakeraw(attrs)
             attrs[2] = (attrs[2] | termios.CLOCAL | termios.CREAD) & ~termios.HUPCL       # closing leaves DTR and RTS as they are
             termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
         except BaseException:
