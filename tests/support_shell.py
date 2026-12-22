@@ -26,6 +26,10 @@ class LockGeom(ctypes.Structure):
     _fields_ = [("date", TextPos), ("time", TextPos), ("sync", TextPos), ("slider", Slider)]
 
 
+class ChromeGeom(ctypes.Structure):
+    _fields_ = [("bar_h", ctypes.c_int16), ("bar_px", ctypes.c_int16)]
+
+
 class PowerProfile(ctypes.Structure):
     _fields_ = [("standby_min_default", ctypes.c_uint32), ("standby_min_max", ctypes.c_uint32), ("sync_period_ms", ctypes.c_uint32 * 3),
                 ("sync_slack_ms", ctypes.c_uint32), ("tick_margin_ms", ctypes.c_uint32), ("sync_cap_ms", ctypes.c_uint32),
@@ -57,7 +61,7 @@ class WifiProfile(ctypes.Structure):
 
 
 class Shell(ctypes.Structure):
-    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("speaker", SpeakerCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
+    _fields_ = [("keys", Keys), ("lock", LockGeom), ("chrome", ChromeGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("speaker", SpeakerCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
 
 
 class PowerInput(ctypes.Structure):

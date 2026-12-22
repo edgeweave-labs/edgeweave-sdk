@@ -14,8 +14,13 @@ local U = {}
 U.__index = U
 
 -- o.cache：文字遮罩最多留幾筆（預設 80；超過整批清掉重來）。首頁有三片面板，要放得下三片的字，不然每次換片都重新點陣化。
+-- o.body：內文的字級（標題列以外的字：列的說明、選項、標籤、按鈕），預設 BODY_BASE；最大 BODY_MAX（再大，80／52／48 高的列與按鈕就放不下）。給裝置有內嵌的字級，沒有的會取最接近的字型。
+-- 版面跟著長：有一行標題的零件（choice、stepper、field、section）各高 ui:body_grow()，先算高度的人要加上它（choice 問 ui:choice_h）；row 80、kv 52、toggle 68 不變。
+local BODY_BASE, BODY_MAX = 16, 20
+
 function U.new(screen, text, o)
   local self = setmetatable({}, U)
+  self:set_body(o and o.body or BODY_BASE)
   self.screen, self.text_cap = screen, text
   self.W, self.H = screen.spec.width, screen.spec.height
   self.els = {}
@@ -23,6 +28,14 @@ function U.new(screen, text, o)
   self.cache, self.cache_n = {}, 0
   self.cache_max = (o and o.cache) or 80
   return self
+end
+
+-- 換內文的字級（使用者改了文字大小）：下一次畫就用新的；之前排好的頁高度會變，要重排。
+function U:set_body(px)
+  if math.type(px) ~= "integer" or px < BODY_BASE or px > BODY_MAX then
+    error(string.format("weave.ui：body 要是 %d 到 %d 的整數", BODY_BASE, BODY_MAX), 2)
+  end
+  self.body, self.grow = px, nil
 end
 
 -- ================================================================ 文字與基本形狀
@@ -57,6 +70,20 @@ end
 function U:text_h(str, px, maxw)
   local m = self:mask(str, px, maxw)
   return m and m.h or px
+end
+
+-- 內文的一行比預設字級高多少（量字型的行高；預設字級就是 0，一次都不量）
+function U:body_grow()
+  if self.body == BODY_BASE then return 0 end
+  if not self.grow then self.grow = self:text_h("國", self.body) - self:text_h("國", BODY_BASE) end
+  return self.grow
+end
+
+-- 這一段內文用哪個字級：一行放得進 maxw 就用 body，放不下（會換行，擠出固定高度的列）就退回預設字級，所以放大不會讓原本看得到的字變成看不到
+function U:body_px(str, maxw)
+  if self.body == BODY_BASE then return BODY_BASE end
+  local m = self:mask(str, self.body, maxw)
+  return (m and m.h > self:text_h("國", self.body)) and BODY_BASE or self.body
 end
 
 function U:rect(x, y, w, h, o)
@@ -410,10 +437,10 @@ end
 
 -- ================================================================ 清單、按鈕、選項（回傳高度；需要的話自己登記點擊區域）
 
--- 按鈕：圓角框、置中的字。o.fn＝點下去做的事；o.filled＝實心反白（主要動作）；o.px 字級（預設 16）。回傳 h。
+-- 按鈕：圓角框、置中的字。o.fn＝點下去做的事；o.filled＝實心反白（主要動作）；o.px 字級（預設是內文的字級）。回傳 h。
 function U:button(x, y, w, h, label, o)
   o = o or {}
-  local px = o.px or 16
+  local px = o.px or self:body_px(label, w - 16)
   if o.dashed then            -- 現在按了沒有用（灰掉）：虛線外框（1 bit 的面板沒有灰）、字照常置中、不登記點擊
     self:dashed(x, y, w, h)
     self:text(x + w // 2, y + (h - self:text_h(label, px)) // 2, label, px, { center = true, max_width = w - 16 })
@@ -437,7 +464,7 @@ U.SEG_H = SEG_H
 local function seg_fits(self, labels, w)
   local cell = w // #labels
   for _, l in ipairs(labels) do
-    local m = self:mask(l, 16)
+    local m = self:mask(l, self.body)
     if m and m.w + 16 > cell then return false end
   end
   return true
@@ -449,19 +476,19 @@ end
 
 -- 分段按鈕（選一個）：labels 是選項的字，sel 是目前選的編號（1 起）；pick(i) 在點下去時呼叫。每個選項平分寬度；字放不下就改成直排。回傳用掉的高度。
 function U:segmented(x, y, w, labels, sel, pick)
-  local n = #labels
+  local n, body = #labels, self.body
   if seg_fits(self, labels, w) then
     local cell = w // n
     self:box(x, y, w, SEG_H)
     for i, l in ipairs(labels) do
       local cx = x + (i - 1) * cell
       local cw = (i == n) and (w - cell * (n - 1)) or cell
-      local ty = y + (SEG_H - self:text_h(l, 16)) // 2
+      local ty = y + (SEG_H - self:text_h(l, body)) // 2
       if i == sel then
         self:rect(cx + 2, y + 2, cw - 4, SEG_H - 4, { filled = true })
-        self:text(cx + cw // 2, ty, l, 16, { center = true, color = "white" })
+        self:text(cx + cw // 2, ty, l, body, { center = true, color = "white" })
       else
-        self:text(cx + cw // 2, ty, l, 16, { center = true })
+        self:text(cx + cw // 2, ty, l, body, { center = true })
       end
       if i > 1 then self:rect(cx, y + 2, 1, SEG_H - 4, { filled = true }) end
       self:hotspot(cx, y, cw, SEG_H, i, function() pick(i) end)
@@ -471,41 +498,46 @@ function U:segmented(x, y, w, labels, sel, pick)
   local rh = 48
   for i, l in ipairs(labels) do
     local ry = y + (i - 1) * rh
+    local px = self:body_px(l, w - 32)
     self:rect(x, ry, w, rh, { radius = 6 })
     if i == sel then
       self:rect(x + 3, ry + 3, w - 6, rh - 6, { filled = true, radius = 4 })
-      self:text(x + 16, ry + (rh - self:text_h(l, 16)) // 2, l, 16, { color = "white", max_width = w - 32 })
+      self:text(x + 16, ry + (rh - self:text_h(l, px)) // 2, l, px, { color = "white", max_width = w - 32 })
     else
-      self:text(x + 16, ry + (rh - self:text_h(l, 16)) // 2, l, 16, { max_width = w - 32 })
+      self:text(x + 16, ry + (rh - self:text_h(l, px)) // 2, l, px, { max_width = w - 32 })
     end
     self:hotspot(x, ry, w, rh, i, function() pick(i) end)
   end
   return #labels * 48
 end
 
--- 選一個：標題（16 px）在上、分段按鈕在下。回傳用掉的高度（標題 28＋按鈕＋16 的間隔）。
+-- 標題在上、控制項在下的零件（choice、stepper、field）：畫標題那一行（預設字級高 28），回傳控制項的 y
+local function draw_label(self, x, y, w, label)
+  self:text(x, y + 4, label, self:body_px(label, w))
+  return y + 28 + self:body_grow()
+end
+
+-- 選一個：標題（內文字級）在上、分段按鈕在下。回傳用掉的高度（標題＋按鈕＋16 的間隔）。
 function U:choice(x, y, w, label, labels, sel, pick)
-  self:text(x, y + 4, label, 16)
-  local sh = self:segmented(x, y + 28, w, labels, sel, pick)
-  return 28 + sh + 16
+  local by = draw_label(self, x, y, w, label)
+  return by - y + self:segmented(x, by, w, labels, sel, pick) + 16
 end
 
 function U:choice_h(labels, w)
-  return 28 + self:segmented_h(labels, w) + 16
+  return 28 + self:body_grow() + self:segmented_h(labels, w) + 16
 end
 
 -- 開／關：標題在左、兩段按鈕在右。pick(on)。回傳 68。
 function U:toggle(x, y, w, label, on, pick)
-  local m = self:mask(label, 16, w - 170)
-  self:text(x, y + 8 + (SEG_H - (m and m.h or 16)) // 2, label, 16, { max_width = w - 170 })
+  local px = self:body_px(label, w - 170)
+  self:text(x, y + 8 + (SEG_H - self:text_h(label, px, w - 170)) // 2, label, px, { max_width = w - 170 })
   self:segmented(x + w - 160, y + 8, 160, { "開", "關" }, on and 1 or 2, function(i) pick(i == 1) end)
   return 68
 end
 
--- 數字：標題在上、［－］值［＋］在下。pick(新值)。回傳 28＋52＋16。
+-- 數字：標題在上、［－］值［＋］在下。pick(新值)。回傳 96＋ui:body_grow()（標題＋52＋16）。
 function U:stepper(x, y, w, label, value, unit, lo, hi, step, pick)
-  self:text(x, y + 4, label, 16)
-  local by, bw = y + 28, 84
+  local by, bw = draw_label(self, x, y, w, label), 84
   self:box(x, by, bw, SEG_H)
   self:box(x + w - bw, by, bw, SEG_H)
   self:text(x + bw // 2, by + 6, "－", 28, { center = true })
@@ -514,29 +546,29 @@ function U:stepper(x, y, w, label, value, unit, lo, hi, step, pick)
   self:text(x + w // 2, by + 10, str, 28, { center = true })
   if value > lo then self:hotspot(x, by, bw, SEG_H, "minus", function() pick(math.max(lo, value - step)) end) end
   if value < hi then self:hotspot(x + w - bw, by, bw, SEG_H, "plus", function() pick(math.min(hi, value + step)) end) end
-  return 28 + SEG_H + 16
+  return by - y + SEG_H + 16
 end
 
--- 只顯示的文字欄（裝置沒有鍵盤）：標題在上、框裡一行字。回傳 28＋52＋16。
+-- 只顯示的文字欄（裝置沒有鍵盤）：標題在上、框裡一行字。回傳 96＋ui:body_grow()（標題＋52＋16）。
 function U:field(x, y, w, label, value)
   local shown = value ~= "" and value or "（空的）"
-  self:text(x, y + 4, label, 16)
-  self:rect(x, y + 28, w, 52, { radius = 6 })
-  self:text(x + 12, y + 28 + (52 - self:text_h(shown, 16)) // 2, shown, 16, { max_width = w - 24 })
-  return 28 + 52 + 16
+  local by, px = draw_label(self, x, y, w, label), self:body_px(shown, w - 24)
+  self:rect(x, by, w, 52, { radius = 6 })
+  self:text(x + 12, by + (52 - self:text_h(shown, px)) // 2, shown, px, { max_width = w - 24 })
+  return by - y + 52 + 16
 end
 
--- 清單的一列（高 80）：標題（28 px）、說明（16 px）、下面一條細線；o.fn 有的話整列可以點、右邊畫「›」（o.chevron＝false 不畫）；o.tag 在右邊畫一個反白小標籤。回傳 80。
+-- 清單的一列（高 80）：標題（28 px）、說明（內文字級）、下面一條細線；o.fn 有的話整列可以點、右邊畫「›」（o.chevron＝false 不畫）；o.tag 在右邊畫一個反白小標籤。回傳 80。
 function U:row(x, y, w, title, sub, o)
   o = o or {}
   local h = o.h or 80
   self:rect(x, y + h - 1, w, 1, { filled = true })
   self:text(x, y + 8, title, 28, { max_width = w - 70 })
-  if sub and sub ~= "" then self:text(x, y + 46, sub, 16, { max_width = w - 70 }) end
+  if sub and sub ~= "" then self:text(x, y + 46, sub, self:body_px(sub, w - 70), { max_width = w - 70 }) end
   if o.tag then
-    local tw = self:text(0, y + 12, o.tag, 16, { right = x + w })
-    self:rect(x + w - tw - 10, y + 8, tw + 20, 28, { filled = true, radius = 6 })
-    self:text(0, y + 14, o.tag, 16, { right = x + w, color = "white" })
+    local tw = self:text(0, y + 12, o.tag, self.body, { right = x + w })
+    self:rect(x + w - tw - 10, y + 8, tw + 20, 28 + self:body_grow(), { filled = true, radius = 6 })
+    self:text(0, y + 14, o.tag, self.body, { right = x + w, color = "white" })
   elseif o.fn and o.chevron ~= false then
     self:text(0, y + 18, "›", 28, { right = x + w })
   end
@@ -546,16 +578,21 @@ end
 
 -- 唯讀的一列（高 52）：左邊名字、右邊值、下面一條線（last＝最後一列，線粗一點）。
 function U:kv(x, y, w, label, value, last)
-  self:text(x, y + 16, label, 16)
-  self:text(0, y + 16, value, 16, { right = x + w })
+  local px = self.body
+  if px ~= BODY_BASE then             -- 名字和值放不進同一行就一起退回預設字級（兩邊同一個大小）
+    local a, b = self:mask(label, px), self:mask(value, px)
+    if (a and a.w or 0) + (b and b.w or 0) + 12 > w then px = BODY_BASE end
+  end
+  self:text(x, y + 16, label, px)
+  self:text(0, y + 16, value, px, { right = x + w })
   self:rect(x, y + 51, w, last and 2 or 1, { filled = true })
   return 52
 end
 
--- 小標題（高 34）
+-- 小標題。回傳 34＋ui:body_grow()。
 function U:section(x, y, str)
-  self:text(x, y + 8, str, 16)
-  return 34
+  self:text(x, y + 8, str, self.body)
+  return 34 + self:body_grow()
 end
 
 -- 空狀態：最多一句短的（畫面上不寫說明）。rect 是 ui.chrome 回的可用矩形。回傳用掉的高度。
@@ -566,7 +603,7 @@ end
 
 -- 頁碼「2 / 3」：右緣在 right、頂端在 y。只有一頁時什麼都不畫。
 function U:page_mark(cur, total, right, y)
-  if total and total > 1 then self:text(0, y, cur .. " / " .. total, 16, { right = right }) end
+  if total and total > 1 then self:text(0, y, cur .. " / " .. total, self.body, { right = right }) end
 end
 
 -- 頁點：n 個圓點排成一排、置中在 cx，現在這一個是實心；cy 是圓心的高度
@@ -591,21 +628,24 @@ function U.paginate(blocks, avail)
   return pages
 end
 
--- 首頁樞紐標題列（Windows Phone 的 pivot）：三個標題由左到右排，現在這個又粗又大（28 px，疊兩次錯開 1 px 當粗體），其他的小而淡（16 px）。
+-- 首頁樞紐標題列（Windows Phone 的 pivot）：三個標題由左到右排，現在這個又粗又大（疊兩次錯開 1 px 當粗體），其他的小而淡。
+-- o（選用）：big、small＝兩種字級（預設 28、16），h＝點擊範圍的高（預設 44）。
 -- 回傳每個標題的點擊範圍 { { x, y, w, h }, ... }（點一下就跳過去）和標題列右緣。
-function U:pivot_header(titles, cur, x, y)
+function U:pivot_header(titles, cur, x, y, o)
+  o = o or {}
+  local BIG, SMALL = o.big or 28, o.small or 16
   local regions = {}
   local gap = 22
   for i, t in ipairs(titles) do
     local big = i == cur
-    local px = big and 28 or 16
+    local px = big and BIG or SMALL
     local m = self:mask(t, px)
     local w = m and m.w or 0
     local h = m and m.h or px
-    local ty = y + (28 - h) // 2 + (big and 0 or 4)
+    local ty = y + (BIG - h) // 2 + (big and 0 or 4)
     self:text(x, ty, t, px)
     if big then self:text(x + 1, ty, t, px) w = w + 1 end
-    regions[i] = { x = x - 8, y = y - 6, w = w + 16, h = 44 }
+    regions[i] = { x = x - 8, y = y - 6, w = w + 16, h = o.h or 44 }
     x = x + w + gap
   end
   return regions, x - gap
@@ -625,11 +665,12 @@ function U:menu(x, y, w, title, tag, items)
   for k = 0, MENU_BORDER - 1 do self:rect(x + k, y + k, w - 2 * k, h - 2 * k, { radius = 8 - k }) end
   local ix, iw = x + MENU_BORDER, w - 2 * MENU_BORDER
   local tw = 0
-  local tm = (tag and tag ~= "") and self:mask(tag, 16) or nil
+  local tm = (tag and tag ~= "") and self:mask(tag, self.body) or nil
   if tm then
     tw = tm.w + 12
-    self:rect(ix + iw - 18 - tw, y + MENU_BORDER + (MENU_HEAD - 28) // 2, tw, 28, { radius = 4 })
-    self:text(ix + iw - 18 - tw + 6, y + MENU_BORDER + (MENU_HEAD - tm.h) // 2, tag, 16)
+    local th = 28 + self:body_grow()
+    self:rect(ix + iw - 18 - tw, y + MENU_BORDER + (MENU_HEAD - th) // 2, tw, th, { radius = 4 })
+    self:text(ix + iw - 18 - tw + 6, y + MENU_BORDER + (MENU_HEAD - tm.h) // 2, tag, self.body)
   end
   local nm = self:mask(title, 28, iw - 36 - tw - 12)
   local ty = y + MENU_BORDER + (MENU_HEAD - (nm and nm.h or 28)) // 2

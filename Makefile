@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -156,6 +156,13 @@ $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtim
 $(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# ---- The system chrome (status bar, title row, banner) as the items it adds to a scene, for a given shell (tests/test_ew_chrome.py): the real chrome.c and scene_compose.c on stubs
+CHROME_SRC = firmware/ew_system/chrome.c firmware/ew_system/scene_compose.c firmware/ew_system/ew_cbor.c firmware/node_core/node_cbor.c firmware/ew_font/ew_font.c
+$(BUILD)/fw/chrome-test: tests/c/chrome_test.c $(CHROME_SRC) $(wildcard firmware/ew_system/*.h) firmware/node_core/node_core.h firmware/ew_font/ew_font.h $(BUILD)/rt_embed.c $(LUA_OBJS) $(BUILD)/gen/weave_contract.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ifirmware/ew_system -Ifirmware/node_core -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include -Ideps/lua/src \
+	  tests/c/chrome_test.c $(CHROME_SRC) $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic

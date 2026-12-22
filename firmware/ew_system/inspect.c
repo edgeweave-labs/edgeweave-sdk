@@ -113,7 +113,7 @@ static size_t inspect_here(ew_system *s, int x, int y)
     ew_chrome_rect(s, &rx, &ry, &rw, &rh);
     chrome = x < rx || x >= rx + rw || y < ry || y >= ry + rh;
     if (chrome) {
-        chrome_label = y < (int)EW_CHROME_BAR_H ? "status bar" : (y < ry ? "title" : "soft keys");
+        chrome_label = y < ew_chrome_bar_h(s) ? "status bar" : (y < ry ? "title" : "soft keys");
     }
     pts_off = ((size_t)cap_el * sizeof(weave_element) + 7u) & ~(size_t)7u;
     pool_off = pts_off + (((size_t)WEAVE_MAX_POINT_INTS * sizeof(int32_t) + 7u) & ~(size_t)7u);

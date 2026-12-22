@@ -257,7 +257,7 @@ static int app_refresh_is(const uint8_t *src, size_t n, const char *what)
 static void build_banner(ew_items *c)
 {
     ew_system *s = c->s;
-    const int w = ew_screen_w(s), y = (int)EW_CHROME_BAR_H;
+    const int w = ew_screen_w(s), y = ew_chrome_bar_h(s);
     const int slim = s->banner_slim != 0;
     const int h = slim ? BANNER_SLIM_H : BANNER_H;
 
