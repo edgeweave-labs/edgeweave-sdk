@@ -274,6 +274,10 @@ typedef struct {
     /* 同上，但帶刷新指示（可為 NULL＝不支援局部刷新）：給了就一律用它（整頁也是），info 一定有；沒給就用 display_present、一律整頁。
      * 板子宣告了 spec.ghost_hard 卻沒給這個函式，核心不會要求局部刷新。局部時 fb 仍是完整的新畫面，rect 是要驅動的外框。 */
     int (*display_present_ex)(void *ctx, const uint8_t *fb, int width, int height, const node_present *info);
+    /* The picture in pieces, for a self-lit screen on a chip that has no room for a whole framebuffer (width*height bytes): rows y to y+rows-1, one byte per pixel, from the top down; blocks until the pixels are
+     * no longer needed. 0 = sent. node_core uses it, and neither of the two above, when node_init got a framebuffer smaller than the screen (at least one row): a scene is drawn and sent when it is shown,
+     * and no picture is kept, so display.scene.snapshot is not announced and the offline marker is not drawn. NULL = this board has a whole framebuffer. */
+    int (*display_rows)(void *ctx, const uint8_t *px, int width, int y, int rows);
     /* 小量持久資料（NVS）：get 回傳長度或 -1；put 回傳 0 成功。 */
     int (*store_get)(void *ctx, const char *key, void *buf, size_t cap);
     int (*store_put)(void *ctx, const char *key, const void *buf, size_t len);
@@ -517,6 +521,7 @@ struct node {
     node_platform plat;
     uint8_t *fb;                      /* 呼叫者給的 framebuffer（width*height bytes） */
     size_t fb_size;
+    int band_rows;                    /* 0 = fb is the whole screen; otherwise fb holds this many rows and the picture goes to the panel in pieces (display_rows) */
     volatile unsigned ghost_scale_pct;    /* node_set_ghost_scale：殘影債門檻的比例（％）；0＝照板子 */
     node_ghost ghost;                     /* 殘影債的帳本：刷新層唯一的一份（node_refresh.h）；ghost_ok＝這塊板子有帳本（不是發光螢幕、支援局部、放得下） */
     int ghost_ok;
@@ -647,8 +652,8 @@ struct node {
  * is a full refresh) and the picture does not survive a sleep. A platform normally puts this block in PSRAM. */
 size_t node_fb_needed(const node_board *board);
 
-/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。沒有螢幕的板子（screen_cap_id 是 NULL）給 NULL、0。
- * 回 -1：參數不對，或平台少了每一輪都要用的 callback：net_connect、net_send、net_recv、net_close、now_ms、random、store_get、store_put、wake_reason、deep_sleep，有螢幕的板子還要 display_present 或 display_present_ex。
+/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX；自己發光的螢幕加上 plat.display_rows 可以只給幾列）。沒有螢幕的板子（screen_cap_id 是 NULL）給 NULL、0。
+ * 回 -1：參數不對，或平台少了每一輪都要用的 callback：net_connect、net_send、net_recv、net_close、now_ms、random、store_get、store_put、wake_reason、deep_sleep，有螢幕的板子還要 display_present、display_present_ex 或（自己發光的螢幕）display_rows。
  * 其他的 callback 都可以是 NULL；沒有的就不宣告給 Hub。 */
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
 

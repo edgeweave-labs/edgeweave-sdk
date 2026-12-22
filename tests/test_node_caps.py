@@ -107,6 +107,23 @@ class NodeCaps(unittest.TestCase):
         self.assertTrue(show("local", 26)["ok"])                                                      # the system layer composes the app's scene, its chrome and the overlay
         self.assertIn("too_many_elements", show("local", 27)["error"])
 
+    def test_a_self_lit_screen_is_drawn_row_by_row_when_the_framebuffer_is_smaller_than_it(self):
+        for rows, pieces in ((8, 8), (24, 3), (1, 64), (64, 1)):
+            with self.subTest(rows=rows):
+                r = ask("bands", rows, 16)
+                self.assertEqual((r["init"], r["rc"], r["pieces"], r["tallest"], r["in_order"], r["end"], r["same"], r["presented"]), (0, 0, pieces, rows, 1, 64, 1, 1))
+                self.assertTrue(cbor.loads(bytes.fromhex(r["out"]))["ok"])
+                self.assertEqual(r["after"], pieces)            # rounds without the Hub, offline ones too, leave the panel alone
+                self.assertEqual(r["methods"], ["show"])        # no picture is kept: no snapshot is promised
+        r = ask("bands", 8, 17)                                 # a scene that is refused sends nothing to the panel
+        self.assertEqual((r["pieces"], r["presented"]), (0, 0))
+        self.assertIn("too_many_elements", cbor.loads(bytes.fromhex(r["out"]))["error"])
+        r = ask("bands", 8, 16, -1)                             # a panel that fails stops the picture at once and the caller is told
+        self.assertEqual(r["pieces"], 1)
+        self.assertIn("display_failed", cbor.loads(bytes.fromhex(r["out"]))["error"])
+        self.assertEqual(ask("bands", 0, 16).get("init"), 0)    # 0 = this test's ordinary full framebuffer
+        self.assertIn("snapshot", ask("bands", 0, 16)["methods"])
+
     def test_a_speaker_without_a_volume_control_is_a_speaker_without_that_method(self):
         self.assertEqual(self.announced("speaker_set_volume")["speaker"]["methods"], ["play", "chunk", "stop"])
 

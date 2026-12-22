@@ -369,10 +369,21 @@ static void put(canvas *c, int64_t x, int64_t y, uint8_t v)
     }
 }
 
+/* Which rows of a shape at y, h rows high, are on the canvas: *from up to (not including) the value returned. A canvas can be a slice of the picture (weave_render_rows): without this every slice
+ * would walk every pixel of every element. */
+static int64_t rows_on(const canvas *c, int64_t y, int64_t h, int64_t *from)
+{
+    const int64_t top = y + c->oy;
+
+    *from = top < 0 ? -top : 0;
+    return h < c->h - top ? h : c->h - top;
+}
+
 static void fill_rect(canvas *c, int64_t x, int64_t y, int64_t w, int64_t h, uint8_t v)
 {
     int64_t i, j;
-    for (j = 0; j < h; ++j) {
+    const int64_t end = rows_on(c, y, h, &j);
+    for (; j < end; ++j) {
         for (i = 0; i < w; ++i) {
             put(c, x + i, y + j, v);
         }
@@ -401,7 +412,7 @@ static int in_rounded(int64_t i, int64_t j, int64_t w, int64_t h, int64_t r)
 static void draw_rect(canvas *c, const weave_element *e, uint8_t v)
 {
     int64_t r = (e->has & WEAVE_HAS_RADIUS) != 0u ? e->radius : 0;
-    int64_t i, j;
+    int64_t i, j, end;
 
     if (r == 0) {                    /* 沒有圓角：維持原本的畫法，舊場景逐像素不變 */
         if (e->filled) {
@@ -414,7 +425,8 @@ static void draw_rect(canvas *c, const weave_element *e, uint8_t v)
         }
         return;
     }
-    for (j = 0; j < e->h; ++j) {
+    end = rows_on(c, e->y, e->h, &j);
+    for (; j < end; ++j) {
         for (i = 0; i < e->w; ++i) {
             if (!in_rounded(i, j, e->w, e->h, r)) {
                 continue;
@@ -436,14 +448,16 @@ static void draw_text(canvas *c, const weave_element *e, uint8_t v)
     uint32_t cp;
     size_t used;
     int32_t stride = (t->cell_w + 7) / 8;
-    int32_t gy, gx;
+    int64_t from, gy;
+    int32_t gx;
+    const int64_t end = rows_on(c, e->y, t->cell_h, &from);
 
     while (i < e->text_len) {
         const uint8_t *g;
         used = utf8_next((const uint8_t *)e->text + i, e->text_len - i, &cp);
         i += used;
         g = t->glyphs + (size_t)(cp - GLYPH_FIRST) * t->glyph_bytes;
-        for (gy = 0; gy < t->cell_h; ++gy) {
+        for (gy = from; gy < end; ++gy) {
             for (gx = 0; gx < t->cell_w; ++gx) {
                 if (g[gy * stride + gx / 8] & (0x80u >> (gx % 8))) {
                     put(c, pen + gx, e->y + gy, v);
@@ -456,9 +470,10 @@ static void draw_text(canvas *c, const weave_element *e, uint8_t v)
 
 static void draw_mask(canvas *c, const weave_element *e, uint8_t v)
 {
-    int64_t stride = mask_stride(e->w);
-    int32_t y, x;
-    for (y = 0; y < e->h; ++y) {
+    int64_t stride = mask_stride(e->w), y;
+    int32_t x;
+    const int64_t end = rows_on(c, e->y, e->h, &y);
+    for (; y < end; ++y) {
         for (x = 0; x < e->w; ++x) {
             if (e->bits[y * stride + x / 8] & (0x80u >> (x % 8))) {
                 put(c, (int64_t)e->x + x, (int64_t)e->y + y, v);
@@ -470,10 +485,12 @@ static void draw_mask(canvas *c, const weave_element *e, uint8_t v)
 /* image：整塊蓋掉底下的內容；像素值就是 palette 索引（validate 已檢查過索引在範圍內）。 */
 static void draw_image(canvas *c, const weave_element *e)
 {
-    int32_t y, x;
-    for (y = 0; y < e->h; ++y) {
+    int64_t y;
+    int32_t x;
+    const int64_t end = rows_on(c, e->y, e->h, &y);
+    for (; y < end; ++y) {
         for (x = 0; x < e->w; ++x) {
-            put(c, (int64_t)e->x + x, (int64_t)e->y + y, (uint8_t)image_pixel(e, x, y));
+            put(c, (int64_t)e->x + x, (int64_t)e->y + y, (uint8_t)image_pixel(e, x, (int32_t)y));
         }
     }
 }
@@ -492,8 +509,12 @@ static void draw_line(canvas *c, int64_t x0, int64_t y0, int64_t x1, int64_t y1,
 {
     int64_t dx = iabs64(x1 - x0), dy = -iabs64(y1 - y0);
     int64_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-    int64_t err = dx + dy, e2;
+    int64_t err = dx + dy, e2, from;
+    const int64_t top = y0 < y1 ? y0 : y1;
 
+    if (rows_on(c, top, iabs64(y1 - y0) + s, &from) <= from) {
+        return;                      /* no row of it is on the canvas */
+    }
     for (;;) {
         stamp(c, x0, y0, s, v);
         if (x0 == x1 && y0 == y1) {
@@ -514,21 +535,27 @@ static void draw_line(canvas *c, int64_t x0, int64_t y0, int64_t x1, int64_t y1,
 weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint8_t *fb, size_t fb_size)
 {
     weave_status st = weave_validate(spec, scene);
+
+    return st.code != WEAVE_OK ? st : weave_render_rows(spec, scene, 0, spec->height, fb, fb_size);
+}
+
+weave_status weave_render_rows(const weave_spec *spec, const weave_scene *scene, int32_t y0, int32_t rows, uint8_t *fb, size_t fb_size)
+{
     canvas c;
     uint32_t i, p;
 
-    if (st.code != WEAVE_OK) {
-        return st;
+    if (y0 < 0 || rows <= 0 || y0 > spec->height - rows) {
+        return status(WEAVE_E_BAD_SPEC, -1);
     }
-    if (fb == NULL || fb_size < (size_t)spec->width * (size_t)spec->height) {
+    if (fb == NULL || fb_size < (size_t)spec->width * (size_t)rows) {
         return status(WEAVE_E_FB_TOO_SMALL, -1);
     }
     c.fb = fb;
     c.w = spec->width;
-    c.h = spec->height;
+    c.h = rows;
     c.ox = 0;
-    c.oy = 0;
-    memset(fb, (int)palette_index(spec, scene->background), (size_t)spec->width * (size_t)spec->height);
+    c.oy = -y0;
+    memset(fb, (int)palette_index(spec, scene->background), (size_t)spec->width * (size_t)rows);
 
     for (i = 0; i < scene->count; ++i) {
         const weave_element *e = &scene->elements[i];

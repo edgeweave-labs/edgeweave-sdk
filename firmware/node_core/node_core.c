@@ -209,6 +209,8 @@ static void tcal_load(node *n)
 
 /* A board without a screen (gen_board.py: no display.scene in the profile): no framebuffer, no display callback, no picture in the store. */
 static int has_screen(const node_board *b) { return b->screen_cap_id != NULL; }
+/* The node has the whole picture in RAM: a screen, and not one that is drawn in pieces (display_rows). */
+static int has_picture(const node *n) { return has_screen(n->cfg.board) && n->band_rows == 0; }
 
 static unsigned bpp_of(const node_board *b)
 {
@@ -263,7 +265,7 @@ static void persist_setup(node *n)
 
     n->base = NULL;
     n->stage = NULL;
-    if (has_screen(b) && n->fb_spare >= pk + sz) {
+    if (has_picture(n) && n->fb_spare >= pk + sz) {
         n->base = n->fb + n->fb_size;
         n->stage = n->base + pk;
     }
@@ -352,7 +354,7 @@ static void fb_restore(node *n)
     int have;
     uint8_t mark = 0u;
 
-    if (!has_screen(b)) {
+    if (!has_picture(n)) {
         return;
     }
     have = fb_load(n);
@@ -764,6 +766,7 @@ static int ota_writer(const node *n) { return n->plat.ota_begin != NULL && n->pl
 
 static int method_declared(const node *n, const node_cap_desc *c, const char *method)
 {
+    if (strcmp(c->kind, "display.scene") == 0) { return strcmp(method, "snapshot") != 0 || has_picture(n); }
     if (strcmp(c->kind, "audio.mic") == 0) { return mic_streams(n); }
     if (strcmp(c->kind, "audio.speaker") == 0) { return speaker_streams(n) && (strcmp(method, "set_volume") != 0 || n->plat.speaker_set_volume != NULL); }
     if (strcmp(c->kind, "actuator.led") == 0) { return n->plat.led_set != NULL; }
@@ -1415,6 +1418,33 @@ static weave_spec scene_limits(const node *n)
     return sp;
 }
 
+/* Draw a scene that passed weave_validate and send it to the panel piece by piece (band_rows). 0 = the whole picture is on the panel. */
+static int present_rows(node *n, const weave_scene *scene)
+{
+    const weave_spec *sp = &n->cfg.board->scene;
+    int rc = 0, y;
+
+    n->lat.t_draw = n->lat.t_start = now(n);
+    for (y = 0; y < sp->height && rc == 0; y += n->band_rows) {
+        const int rows = sp->height - y < n->band_rows ? sp->height - y : n->band_rows;
+
+        (void)weave_render_rows(sp, scene, y, rows, n->fb, (size_t)n->band_rows * (size_t)sp->width);
+        rc = n->plat.display_rows(n->plat.ctx, n->fb, sp->width, y, rows);
+    }
+    n->lat.t_end = now(n);
+    n->lat.partial = 0;
+    n->lat.why = NODE_WHY_NO_PARTIAL;
+    n->lat.fast = 0;
+    n->lat.area_pct = 100u;
+    n->lat.ghost = 0u;
+    n->lat.rect.x = 0; n->lat.rect.y = 0; n->lat.rect.w = sp->width; n->lat.rect.h = sp->height;
+    ++n->lat.seq;
+    n->result.presented = 1;
+    n->result.present_mode = NODE_PRESENT_FULL;
+    n->result.present_rect = n->lat.rect;
+    return rc;
+}
+
 static int rpc_show(node *n, const rpc_req *q)
 {
     ncbor_r r;
@@ -1480,6 +1510,15 @@ static int rpc_show(node *n, const rpc_req *q)
         }
         if (n->plat.scene_stash != NULL) {
             n->plat.scene_stash(n->plat.ctx, scene_raw, scene_raw_len);
+        }
+    } else if (n->band_rows != 0) {
+        st = weave_validate(&limits, &scene);
+        if (st.code != WEAVE_OK) {
+            snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
+            return reply_ok_flag(n, q->id, 0, err);
+        }
+        if (present_rows(n, &scene) != 0) {
+            return reply_ok_flag(n, q->id, 0, "display_failed: the panel did not take the picture");
         }
     } else {
         st = weave_render(&limits, &scene, n->fb, n->fb_size);
@@ -3294,7 +3333,7 @@ static int dispatch_req(node *n, const rpc_req *q)
     }
     if (has_screen(b) && strcmp(q->cap, b->screen_cap_id) == 0) {
         if (strcmp(q->method, "show") == 0) { return rpc_show(n, q); }
-        if (strcmp(q->method, "snapshot") == 0) { return rpc_snapshot(n, q); }
+        if (strcmp(q->method, "snapshot") == 0 && has_picture(n)) { return rpc_snapshot(n, q); }
     } else if (sleep_cap != NULL && strcmp(q->cap, sleep_cap->id) == 0) {
         if (strcmp(q->method, "hint") == 0) { return rpc_hint(n, q); }
         if (strcmp(q->method, "status") == 0) { return rpc_status(n, q); }
@@ -3738,7 +3777,7 @@ static void present_offline_marker(node *n)
     node_refresh_in in;
     node_refresh_plan p;
 
-    if (!has_screen(b)) {
+    if (!has_picture(n)) {
         return;
     }
     in.req = NODE_REFRESH_AUTO;
@@ -3778,7 +3817,7 @@ static void present_cycle(node *n)
     int clean_due = 0;
     uint32_t t0, t_diff, t_ghost, t_mark, t_pack;
 
-    if (!has_screen(b)) {                                /* n->offline is still counted and stored; there is no panel to put the marker on */
+    if (!has_picture(n)) {                               /* n->offline is still counted and stored; there is no panel, or no picture, to put the marker on */
         return;
     }
     if (clean_ok && ghost_active(n) && !b->emissive && !n->panel_unsure) {
@@ -4240,19 +4279,28 @@ static uint32_t clamp_sleep(node *n, uint32_t want)
 static int platform_complete(const node_board *b, const node_platform *p)
 {
     return p->net_connect != NULL && p->net_send != NULL && p->net_recv != NULL && p->net_close != NULL && p->now_ms != NULL && p->random != NULL && p->store_get != NULL && p->store_put != NULL &&
-           p->wake_reason != NULL && p->deep_sleep != NULL && (!has_screen(b) || p->display_present != NULL || p->display_present_ex != NULL);
+           p->wake_reason != NULL && p->deep_sleep != NULL && (!has_screen(b) || p->display_present != NULL || p->display_present_ex != NULL || (b->emissive && p->display_rows != NULL));
 }
 
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size)
 {
     unsigned i, topic = WEAVE_TOPIC_DATA_FIRST;
     size_t px;
+    int rows = 0;
 
     if (n == NULL || cfg == NULL || plat == NULL || cfg->board == NULL || cfg->name == NULL || cfg->board->ncaps > NODE_MAX_CAPS || !platform_complete(cfg->board, plat)) {
         return -1;
     }
     px = has_screen(cfg->board) ? (size_t)cfg->board->scene.width * (size_t)cfg->board->scene.height : 0u;
-    if (has_screen(cfg->board) && (fb == NULL || px == 0u || px > NODE_FB_MAX || fb_size < px)) {
+    if (has_screen(cfg->board) && (fb == NULL || px == 0u)) {
+        return -1;
+    }
+    if (fb_size < px || (has_screen(cfg->board) && plat->display_present == NULL && plat->display_present_ex == NULL)) {      /* no room for the picture: it goes to the panel in pieces, if the platform can take them */
+        rows = (int)((fb_size < px ? fb_size : px) / (size_t)cfg->board->scene.width);
+        if (!cfg->board->emissive || plat->display_rows == NULL || rows == 0) {
+            return -1;
+        }
+    } else if (px > NODE_FB_MAX) {
         return -1;
     }
     memset(n, 0, sizeof(*n));
@@ -4260,7 +4308,8 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->plat = *plat;
     n->fb = fb;
     n->fb_size = px;
-    n->fb_spare = fb_size - px;
+    n->fb_spare = rows == 0 ? fb_size - px : 0u;
+    n->band_rows = rows;
     persist_setup(n);
     n->node_id = node_id_for_name(cfg->name);
     n->ghost_ok = has_screen(cfg->board) && !cfg->board->emissive && cfg->board->ghost_hard != 0u &&

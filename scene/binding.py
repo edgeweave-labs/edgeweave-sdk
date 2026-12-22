@@ -112,6 +112,9 @@ class SceneLib:
         L.weave_render.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct),
                                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
         L.weave_render.restype = StatusStruct
+        L.weave_render_rows.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct), ctypes.c_int32, ctypes.c_int32,
+                                        ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+        L.weave_render_rows.restype = StatusStruct
         L.weave_element_boxes.argtypes = [ctypes.POINTER(SpecStruct), ctypes.POINTER(SceneStruct),
                                           ctypes.POINTER(BoxStruct), ctypes.c_uint32]
         L.weave_element_boxes.restype = ctypes.c_uint32
@@ -213,6 +216,15 @@ class SceneLib:
         fb = (ctypes.c_uint8 * max(n, 1))()
         r = self._result(self.lib.weave_render(ctypes.byref(s), ctypes.byref(sc), fb, n))
         return r, (bytes(fb[:n]) if r.ok else None)
+
+    def render_rows(self, spec, scene, y, rows, room=None):
+        """整張畫面的第 y 列起 rows 列（場景要先通過 validate）；參數不對回傳 None。"""
+        keep = []
+        s, sc = self._spec(spec, keep), self._scene(scene, keep)
+        n = spec["width"] * max(rows, 1)
+        fb = (ctypes.c_uint8 * n)()
+        r = self._result(self.lib.weave_render_rows(ctypes.byref(s), ctypes.byref(sc), y, rows, fb, n if room is None else room))
+        return bytes(fb) if r.ok else None
 
     def element_boxes(self, spec, scene):
         """每個元素的矩形與單獨驗證的結果（不經整份驗證的閘門，被拒絕的場景也能用）。
