@@ -22,6 +22,7 @@
     "pins": {"type": "object", "additionalProperties": {"$ref": "#/$defs/pin_group"}, "description": "Pins and on-board parts, grouped by what they belong to."},
     "i2c_scan": {"type": "array", "items": {"$ref": "#/$defs/i2c_scan_entry"}, "description": "I2C pin pairs the firmware scans at boot."},
     "device": {"$ref": "#/$defs/device", "description": "What the platform's `weave device` commands need to know to build, flash and back up a real board. Only a board with a firmware has it."},
+    "firmware": {"$ref": "#/$defs/firmware", "description": "What the SDK's firmware build cannot work out from the chip and the memory sizes (docs/design/board-support.md). Every key has a default."},
     "capability": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
   },
   "patternProperties": {
@@ -39,6 +40,15 @@
         "usb_by_id": {"type": "string", "minLength": 1, "description": "A part of the name in /dev/serial/by-id, for a USB-serial chip whose name carries no MAC (a CH340). The board is still checked by mac_prefix once found."},
         "reset_after": {"enum": ["hard_reset", "soft_reset", "watchdog_reset"], "description": "How esptool restarts the board after flashing. Default hard_reset."},
         "rescue": {"type": "boolean", "description": "true: the firmware has a factory partition and a rescue image (`weave device build --rescue`, `flash --rescue`, `rescue`). Default false."}
+      },
+      "additionalProperties": false
+    },
+    "firmware": {
+      "type": "object",
+      "properties": {
+        "links": {"type": "array", "minItems": 1, "items": {"enum": ["wifi", "ethernet", "ble"]}, "description": "How this board reaches the Hub, best first. Default: Wi-Fi when the chip has it, else the chip's first link. Ethernet needs a PHY on the board, so it is only used when it is listed."},
+        "psram": {"enum": ["quad", "octal", "hex", "off"], "description": "Which kind of PSRAM psram_mb is; needed for a chip that can have more than one kind (ESP32-S3). off: it is on the board and the firmware does not use it."},
+        "console": {"enum": ["usb_serial_jtag", "usb_otg", "uart"], "description": "Where the log goes and the image comes from. Default: the built-in USB serial of the chip, else UART 0."}
       },
       "additionalProperties": false
     },

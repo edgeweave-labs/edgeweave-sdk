@@ -2,7 +2,7 @@
  *
  * Only compiled for a board that declares the capability (CAPGATE.toml, docs/design/capability-gating.md): a board declares it only when its driver exists. The driver is the board layer's:
  * ew_sysplat.mic (ew_mic_ops: open, read, close; 16 kHz, 16 bit, mono). This file reads what the driver has captured on every turn of the ui task into a blob it reserved when the recording started,
- * so the app never handles samples: `start`, `stop` (the handle of the recording), `level` and `ended` are all it sees, and a screen need not be redrawn while someone speaks.
+ * so the app never handles samples: `start`, `stop` (the handle of the recording), `cancel` (it is not wanted), `level` and `ended` are all it sees, and a screen need not be redrawn while someone speaks.
  * One recording at a time, and it belongs to the session (app or overlay) that started it: when that session stops the recording and its blob go (ew_blob_session_end), and an overlay that opens over a
  * recording app stops that recording (overlay.c). */
 #include <stdio.h>
@@ -49,16 +49,19 @@ static int parse_max(const uint8_t *args, size_t n, int64_t *out)
     return ncbor_r_int(&r, out) == 0 ? 0 : -1;
 }
 
-static size_t put_handle_result(ew_system *s, ew_blob *b, unsigned samples)
+/* `b` is NULL when nothing was recorded: then there is no blob (the contract's `blob` is optional) */
+static size_t put_handle_result(ew_system *s, const ew_blob *b, unsigned samples)
 {
     ncbor_w w;
 
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 5);
+    ncbor_w_map(&w, b != NULL ? 5 : 4);
     ncbor_w_text(&w, "ok");
     ncbor_w_bool(&w, 1);
-    ncbor_w_text(&w, "blob");
-    (void)ew_blob_put_handle(&w, b);
+    if (b != NULL) {
+        ncbor_w_text(&w, "blob");
+        (void)ew_blob_put_handle(&w, b);
+    }
     ncbor_w_text(&w, "seconds");
     ncbor_w_f64(&w, (double)samples / (double)EW_MIC_RATE);
     ncbor_w_text(&w, "samples");
@@ -234,8 +237,25 @@ size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t
             ew_blob_seal(s, b, 2u * s->mic.samples);
         }
         samples = s->mic.samples;
-        memset(&s->mic, 0, sizeof(s->mic));              /* the blob is the app's now (it goes with the app, or when it has been sent) */
+        if (samples == 0u) {                             /* nothing was recorded: an empty blob would only keep a place in the store */
+            ew_blob_release(s, b->id);
+            b = NULL;
+        }
+        memset(&s->mic, 0, sizeof(s->mic));              /* the blob is the app's now (it goes with the app, when it has been sent, or with `discard`) */
         return put_handle_result(s, b, samples);
+    }
+    if (strcmp(method, "cancel") == 0) {
+        ncbor_w w;
+
+        ew_mic_drop(s);
+        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        return w.len;
+    }
+    if (strcmp(method, "discard") == 0) {
+        return ew_blob_discard(s, args, n);
     }
     return ew_result_not_supported(s, "audio.mic", method);
 }

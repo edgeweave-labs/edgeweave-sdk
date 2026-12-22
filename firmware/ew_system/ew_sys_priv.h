@@ -47,7 +47,8 @@
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
-#define EW_MAX_LCAPS 28       /* 本機能力表 */
+#define EW_SYS_LCAPS 22              /* what ew_apphost_build_caps adds by itself when the platform gives every driver: 11 always, http, wifi, cellular, the 7 of CAPGATE.toml, haptic (tests/test_node_caps.py) */
+#define EW_MAX_LCAPS (NODE_MAX_CAPS + EW_SYS_LCAPS)   /* 本機能力表：板子宣告的（node_init 的上限）加上系統層自己的，放得下全部 */
 #define EW_MAX_HANDLES 28     /* 一個 app 最多綁幾個能力 */
 #define EW_MAX_NEEDS 24
 #define EW_MAX_SUBS 24
@@ -65,8 +66,7 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
        EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER, EW_PROV_CAMERA, EW_PROV_MOTION };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
-#define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
-#define EW_CHROME_TITLE_H 60u        /* 標題列：y＝38–97（full 才有），最下面 2 px 是細線 */
+#define EW_CHROME_TITLE_H 60         /* 標題列的高：接在狀態列下面（full 才有），最下面 2 px 是細線。狀態列的高是 shell 的資料：ew_chrome_bar_h */
 #define EW_CHROME_TITLE_MAX 64       /* 標題最多這麼多位元組（含 \0） */
 #define EW_CHROME_ITEMS 40           /* 外框一次最多附加幾個場景元素 */
 
@@ -596,6 +596,7 @@ struct ew_system {
     int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
     unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
     int lock_clock_paused;               /* the lock screen shows --:-- instead of the time (before a deep sleep); cleared when the lock begins or ends; under ew_lock */
+    int64_t lock_day;                    /* 省電鎖定畫面：日期行上次畫到的本地日期序（epoch 日）；-1＝還沒畫過；under ew_lock */
     volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
@@ -674,6 +675,7 @@ int ew_show_text(ew_system *s, const char *title, const char *line);
 /* chrome.c：外框（狀態列、標題列、軟鍵窄帶）——一個地方決定每個 app 的可用矩形，也是唯一把這些東西附加到 app 場景上的地方 */
 size_t ew_prov_chrome(ew_system *s, const char *method, const uint8_t *args, size_t n);
 void ew_chrome_reset(ew_system *s, const ew_app_def *def);                        /* 換前景：外框回到 app.toml 的預設 */
+int ew_chrome_bar_h(const ew_system *s);                                           /* 狀態列的高（含最下面 2 px 粗線）：shell 的 chrome.bar_h，沒給用預設 */
 void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h);          /* 現在 app 可以畫的矩形 */
 int ew_screen_w(const ew_system *s);                                                /* 螢幕（板子宣告的場景）的寬與高 */
 int ew_screen_h(const ew_system *s);
@@ -889,6 +891,8 @@ ew_blob *ew_blob_get(ew_system *s, uint32_t id);                                
 const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint32_t unit, const uint8_t **data, uint32_t *len);   /* NULL = the running app holds a READY blob of that type, no upload names it, and it has at least one whole `unit`-byte sample; else the error text. *data and *len are its bytes */
 void ew_blob_take(ew_system *s, uint32_t id);                                           /* the blob's bytes now belong to the caller (it got the pointer from ew_blob_check_take and frees it with ew_free): the entry goes, the bytes stay */
 void ew_blob_release(ew_system *s, uint32_t id);
+int ew_blob_arg(const uint8_t *args, size_t n, uint32_t *id);                           /* the handle in the argument `blob` of a method: 0 = read, -1 = there is none or it is not a handle */
+size_t ew_blob_discard(ew_system *s, const uint8_t *args, size_t n);                    /* the method `discard { blob }` of every kind that hands out blobs: the running app lets that blob go; the result map */
 void ew_blob_session_end(ew_system *s);                                                 /* the running app stops: its blobs are dropped (and its recording) */
 void ew_blob_free_all(ew_system *s);
 void ew_blob_stats(const ew_system *s, unsigned *count, uint32_t *bytes);

@@ -58,6 +58,18 @@ typedef struct {
     ew_slider slider;                   /* 解鎖的滑桿（待機 app 照同一組數字畫） */
 } ew_lock_geom;
 
+/* ---------------------------------------------------------------- the status bar (chrome.c) */
+
+#define EW_CHROME_DEFAULT_BAR_H 38      /* the height of the status bar when the shell gives none */
+#define EW_CHROME_DEFAULT_BAR_PX 16     /* the size of its text when the shell gives none */
+
+typedef struct {
+    int16_t bar_h;                      /* the height of the status bar with its 2 px rule; 0 = EW_CHROME_DEFAULT_BAR_H. The title row, the banner, the tap areas and the rectangle an app may draw in
+                                         * (ui.chrome `rect`) all start below it, so an app that draws from `rect` needs no change. */
+    int16_t bar_px;                     /* the size of the text in it; 0 = EW_CHROME_DEFAULT_BAR_PX. Give a size the device embeds (font_for_px takes the nearest font, the smaller one on a tie) whose
+                                         * line fits: line height + 6 <= bar_h. */
+} ew_chrome_geom;
+
 /* ---------------------------------------------------------------- overlay (sys.overlay) */
 
 #define EW_OVERLAY_DEFAULT_HEAP (512u * 1024u)    /* the Lua heap of an overlay when the shell gives none */
@@ -95,6 +107,7 @@ typedef struct {
 typedef struct {
     ew_keys keys;
     ew_lock_geom lock;
+    ew_chrome_geom chrome;              /* the status bar; all zero = the defaults */
     ew_power_profile power;
     ew_overlay_cfg overlay;             /* the overlay's limits; all zero = the defaults (only used when the board declares sys.overlay) */
     ew_blob_cfg blob;                   /* how many blobs and how many bytes of them at once; all zero = the defaults (only used when the board declares sys.capture or audio.mic) */

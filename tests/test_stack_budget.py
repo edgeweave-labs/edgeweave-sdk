@@ -2,12 +2,17 @@
 The tests feed it hand-made disassembly text (what `objdump -C -d --no-show-raw-insn` prints for an Xtensa image), so they need no toolchain."""
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.support import ROOT
+
+sys.path.insert(0, str(ROOT / "firmware" / "tools"))
+import stack_budget  # noqa: E402
 
 TOOL = ROOT / "firmware" / "tools" / "stack_budget.py"
 
@@ -201,6 +206,46 @@ void go() { ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, BLE_HS_FOREVER, &adv
 }
 
 
+class Walk(unittest.TestCase):
+    """The deepest path is found by a search that skips what cannot be deeper; the answer has to be the one a search of everything gives, path included."""
+
+    def everything(self, g, name, levels, stack=()):
+        f = g.funcs[name]
+        best = (0, [], 0)
+        if name not in g.terminal and levels > 0:
+            for c in g.callees(f):
+                if c not in stack and c != name and c not in g.terminal:
+                    d = self.everything(g, c, levels - 1, stack + (name,))
+                    best = d if d[0] > best[0] else best
+        return (f.frame or 0) + best[0], ["%s:%d" % (name, f.frame or 0)] + best[1], f.indirect + best[2]
+
+    def graph(self, n, calls, seed, levels):
+        rnd = random.Random(seed)
+        funcs = {}
+        for i in range(n):
+            f = funcs["f%d" % i] = stack_budget.Func("f%d" % i)
+            f.frame = rnd.choice((None, 0, 16, 16, 32, 32, 48, 256))
+            f.indirect = rnd.choice((0, 0, 1))
+            f.calls = {"f%d" % rnd.randrange(n) for _ in range(rnd.randrange(calls + 1))}
+        funcs["f1"].name = "f1"
+        return stack_budget.Graph(funcs, terminal=["f3"], levels=levels)
+
+    def test_it_is_the_answer_of_a_search_of_everything(self):
+        for seed in range(150):
+            g = self.graph(14, 4, seed, 6)
+            for name in ("f0", "f1", "f2"):
+                self.assertEqual(g.depth(name), self.everything(g, name, 6), (seed, name))
+
+    def test_a_dense_graph_of_an_image_is_walked_in_no_time(self):
+        """The radio library of a RISC-V image: a thousand functions that call each other in circles. A search of everything takes hours."""
+        g = self.graph(1500, 12, 7, 10)
+        t0 = time.process_time()
+        total, path, _ = g.depth("f0")
+        self.assertLess(time.process_time() - t0, 10)
+        self.assertEqual(total, sum(int(p.rsplit(":", 1)[1]) for p in path))
+        self.assertLessEqual(len(path), 11)
+
+
 class Sources(unittest.TestCase):
     def run_check(self, listed, files=SOURCES):
         tmp = tempfile.TemporaryDirectory()
@@ -231,6 +276,19 @@ class Sources(unittest.TestCase):
         r = self.run_check(["wifi_event", "late_cb"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("gap_event", r.stderr)
+
+    def test_a_part_with_a_configuration_of_its_own_is_not_the_boards(self):
+        """The kit lies among the SDK's sources a board passes, but a board that does not build it must not have to list its callbacks: they are checked with the kit's own file."""
+        own = {"kit/stack_budget.toml": "[task.t]\nstack = 1\n", "kit/deep/link.c": SOURCES[next(iter(SOURCES))].replace("wifi_event", "kit_event") + "\nstatic void kit_event(void *a) {\n}\nvoid f(void) { esp_event_handler_register(X, 1, kit_event, 0); }\n"}
+        everything = ["wifi_event", "late_cb", "gap_event"]
+        r = self.run_check(everything, dict(SOURCES, **own))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_check(everything, dict(SOURCES, **{k: v for k, v in own.items() if k.endswith(".c")}))
+        self.assertEqual(r.returncode, 1)                          # without a file of its own it is the board's
+        self.assertIn("kit_event", r.stderr)
+        r = self.run_check(everything, {"stack_budget.toml": "", **SOURCES, **{"link.c": own["kit/deep/link.c"]}})
+        self.assertEqual(r.returncode, 1)                          # a folder that is passed by name is always read
+        self.assertIn("kit_event", r.stderr)
 
 
 if __name__ == "__main__":

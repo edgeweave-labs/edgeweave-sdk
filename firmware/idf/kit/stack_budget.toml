@@ -1,0 +1,14 @@
+# The callbacks of the kit against the stack they run on (firmware/tools/stack_budget.py; build_matrix.py checks every image it builds with this file).
+# A board that registers callbacks of its own keeps a file like this one with its names added.
+# The round itself runs on the main task (CONFIG_ESP_MAIN_TASK_STACK_SIZE, 12288 from board_build.py): the tool reads callbacks, not a whole program, so that one is measured on a device.
+margin = 192
+
+[task.sys_evt]
+stack = "CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE"
+base = ["esp_event_loop_run_task", "esp_event_loop_run"]
+callbacks = []
+optional = ["on_event"]                    # ew_link_wifi.c, ew_link_eth.c; a node that has only Bluetooth has neither
+
+[[edge]]                                   # ESP_LOGx writes through this pointer: the ring of ew_compat (Molt), which passes the line on
+via = "s_log_print_func"
+to = ["vprintf"]

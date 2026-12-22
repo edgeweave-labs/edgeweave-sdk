@@ -86,7 +86,7 @@ static void unlock_(node *n)
 }
 static uint32_t since(node *n, uint32_t t) { return now(n) - t; }
 
-static const node_cap_desc *cap_of_kind(node *n, const char *kind)
+static const node_cap_desc *cap_of_kind(const node *n, const char *kind)
 {
     unsigned i;
 
@@ -207,6 +207,9 @@ static void tcal_load(node *n)
     }
 }
 
+/* A board without a screen (gen_board.py: no display.scene in the profile): no framebuffer, no display callback, no picture in the store. */
+static int has_screen(const node_board *b) { return b->screen_cap_id != NULL; }
+
 static unsigned bpp_of(const node_board *b)
 {
     return b->scene.palette_count <= 2u ? 1u : (b->scene.palette_count <= 4u ? 2u : (b->scene.palette_count <= 16u ? 4u : 8u));
@@ -260,7 +263,7 @@ static void persist_setup(node *n)
 
     n->base = NULL;
     n->stage = NULL;
-    if (n->fb_spare >= pk + sz) {
+    if (has_screen(b) && n->fb_spare >= pk + sz) {
         n->base = n->fb + n->fb_size;
         n->stage = n->base + pk;
     }
@@ -346,9 +349,13 @@ static void fb_restore(node *n)
     size_t px = (size_t)b->scene.width * (size_t)b->scene.height, i;
     unsigned bpp = bpp_of(b);
     size_t pk = packed_size(b);
-    int have = fb_load(n);
+    int have;
     uint8_t mark = 0u;
 
+    if (!has_screen(b)) {
+        return;
+    }
+    have = fb_load(n);
     if (n->stage == NULL && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
         n->fb_scratch_warned = 1;
         logf_(n, "fb: no room for the baseline (%u spare bytes; node_fb_needed() gives enough): every refresh is a full one and the picture will not survive sleep", (unsigned)n->fb_spare);
@@ -747,10 +754,33 @@ static int do_auth(node *n)
 /* ------------------------------------------------------------ 能力宣告與資料 */
 
 /* 宣告給 Hub 的方法：板子表裡的方法，扣掉要平台給了 hook 才做得到的那幾個（sys.firmware 的 last_crash／ack_crash、trial_log／ack_trial_log：沒有 crash_last／crash_ack、trial_read／trial_ack 就不宣告）。
+ * The kinds whose methods are nothing but calls of the platform follow the same rule with every method (cap_declared then leaves out the kind): the board profile says what the hardware has,
+ * and the system layer may serve a kind to its own apps with a driver of its own (audio.mic and audio.speaker as blobs), which is not the streaming the Hub would be promised.
  * 不宣告而不是宣告了再回 not_supported：Hub 的宣告檢查不認得新方法時整個能力會被拒絕（舊 Hub 對新韌體的 sys.firmware），沒有這個功能的板子不該冒這個險；Hub 也不用試。 */
+static int mic_streams(const node *n) { return n->plat.mic_start != NULL && n->plat.mic_read != NULL && n->plat.mic_stop != NULL; }
+static int speaker_streams(const node *n) { return n->plat.speaker_chunk != NULL && n->plat.speaker_stop != NULL; }
+
+static int ota_writer(const node *n) { return n->plat.ota_begin != NULL && n->plat.ota_write != NULL && n->plat.ota_finish != NULL; }
+
 static int method_declared(const node *n, const node_cap_desc *c, const char *method)
 {
+    if (strcmp(c->kind, "audio.mic") == 0) { return mic_streams(n); }
+    if (strcmp(c->kind, "audio.speaker") == 0) { return speaker_streams(n) && (strcmp(method, "set_volume") != 0 || n->plat.speaker_set_volume != NULL); }
+    if (strcmp(c->kind, "actuator.led") == 0) { return n->plat.led_set != NULL; }
+    if (strcmp(c->kind, "audio.tone") == 0) { return n->plat.tone_play != NULL; }
+    if (strcmp(c->kind, "sys.clock") == 0) { return n->plat.clock_now != NULL; }
+    if (strcmp(c->kind, "sys.log") == 0) { return n->plat.log_tail != NULL; }
+    if (strcmp(c->kind, "ui.widget") == 0 || strcmp(c->kind, "sys.install") == 0) { return n->plat.ext_call != NULL; }
+    if (strcmp(c->kind, "display.backlight") == 0) {
+        if (strcmp(method, "set") == 0) { return n->plat.backlight_set != NULL; }
+        if (strcmp(method, "get") == 0) { return n->plat.backlight_get != NULL; }
+        if (strcmp(method, "off") == 0) { return n->plat.screen_off != NULL; }
+        if (strcmp(method, "idle") == 0) { return n->plat.screen_idle != NULL; }
+        if (strcmp(method, "wake") == 0) { return n->plat.screen_wake != NULL; }
+    }
     if (strcmp(c->kind, "sys.firmware") == 0) {
+        if (strcmp(method, "begin") == 0 || strcmp(method, "chunk") == 0 || strcmp(method, "finish") == 0 || strcmp(method, "abort") == 0) { return ota_writer(n); }
+        if (strcmp(method, "rescue") == 0) { return n->plat.ota_boot_factory != NULL; }
         if (strcmp(method, "last_crash") == 0) { return n->plat.crash_last != NULL; }
         if (strcmp(method, "ack_crash") == 0) { return n->plat.crash_ack != NULL; }
         if (strcmp(method, "trial_log") == 0) { return n->plat.trial_read != NULL; }
@@ -764,6 +794,19 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
         if (strcmp(method, "ack_log") == 0) { return n->plat.debug_ack != NULL; }
     }
     return 1;
+}
+
+/* How many methods of the capability are declared; in *yes whether the capability is: one that has methods and can do none of them on this boot is not.
+ * It keeps its topics (node_init gives them by the board table), so the numbers of the others do not depend on which drivers are there. */
+static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
+{
+    unsigned j, count = 0u;
+
+    for (j = 0; j < c->nmethods; ++j) {
+        count += method_declared(n, c, c->methods[j]) ? 1u : 0u;
+    }
+    *yes = c->nmethods == 0u || count > 0u;
+    return count;
 }
 
 /* The platform's Bluetooth address for the manifest, only when it is exactly what the Hub takes ("AA:BB:CC:DD:EE:FF", upper case, colons): a malformed one would be recorded there as a problem, so it is left out. */
@@ -789,7 +832,8 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
 {
     const node_board *b = n->cfg.board;
     ncbor_w w;
-    unsigned i, j;
+    unsigned i, j, ncaps = 0u;
+    int yes;
     char ble[24];
     const int has_ble = manifest_ble(n, ble, sizeof(ble));
 
@@ -822,10 +866,18 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
     }
 #endif
     ncbor_w_text(&w, "caps");
-    ncbor_w_array(&w, b->ncaps);
+    for (i = 0; i < b->ncaps; ++i) {
+        (void)cap_declared(n, &b->caps[i], &yes);
+        ncaps += yes ? 1u : 0u;
+    }
+    ncbor_w_array(&w, ncaps);
     for (i = 0; i < b->ncaps; ++i) {
         const node_cap_desc *c = &b->caps[i];
+        const unsigned declared = cap_declared(n, c, &yes);
 
+        if (!yes) {
+            continue;
+        }
         ncbor_w_map(&w, 5);
         ncbor_w_text(&w, "id");
         ncbor_w_text(&w, c->id);
@@ -846,17 +898,10 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
             ncbor_w_uint(&w, (uint64_t)(n->topic_base[i] + j));
         }
         ncbor_w_text(&w, "methods");
-        {
-            unsigned declared = 0u;
-
-            for (j = 0; j < c->nmethods; ++j) {
-                declared += method_declared(n, c, c->methods[j]) ? 1u : 0u;
-            }
-            ncbor_w_array(&w, declared);
-            for (j = 0; j < c->nmethods; ++j) {
-                if (method_declared(n, c, c->methods[j])) {
-                    ncbor_w_text(&w, c->methods[j]);
-                }
+        ncbor_w_array(&w, declared);
+        for (j = 0; j < c->nmethods; ++j) {
+            if (method_declared(n, c, c->methods[j])) {
+                ncbor_w_text(&w, c->methods[j]);
             }
         }
     }
@@ -1333,6 +1378,43 @@ static int refresh_stronger(int cur, int now_req)
     return strength[now_req] > strength[cur] ? now_req : cur;
 }
 
+/* An integer of a capability's spec (a CBOR map of the profile); `none` when it is not there. */
+static int64_t spec_int(const node_cap_desc *cap, const char *key, int64_t none)
+{
+    ncbor_r r;
+    uint64_t pairs, i;
+
+    if (cap == NULL) { return none; }
+    ncbor_r_init(&r, cap->spec, cap->spec_len);
+    if (ncbor_r_map(&r, &pairs) != 0) { return none; }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        int64_t v;
+
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return none; }
+        if (ncbor_text_is(k, kl, key)) { return ncbor_r_int(&r, &v) == 0 ? v : none; }
+        if (ncbor_r_skip(&r) != 0) { return none; }
+    }
+    return none;
+}
+
+/* What a scene is checked against. The node renders more elements than the spec tells apps when the board keeps room for the system's overlay (board.toml system_elements). That room belongs to the system layer on
+ * this device: it composes the app's scene, its chrome and the overlay, and holds the app to the spec itself (ew_scene_fg_max). A scene that comes from the Hub is an app's scene and nothing else. */
+static weave_spec scene_limits(const node *n)
+{
+    weave_spec sp = n->cfg.board->scene;
+
+    if (n->call_origin != NODE_ORIGIN_LOCAL) {
+        const int64_t told = spec_int(cap_of_kind(n, "display.scene"), "max_elements", (int64_t)sp.max_elements);
+
+        if (told > 0 && told < (int64_t)sp.max_elements) {
+            sp.max_elements = (uint32_t)told;
+        }
+    }
+    return sp;
+}
+
 static int rpc_show(node *n, const rpc_req *q)
 {
     ncbor_r r;
@@ -1346,6 +1428,7 @@ static int rpc_show(node *n, const rpc_req *q)
     const uint8_t *scene_raw = NULL;
     size_t scene_raw_len = 0u;
     const int local = n->call_origin == NODE_ORIGIN_LOCAL;
+    const weave_spec limits = scene_limits(n);
 
     ncbor_r_init(&r, q->args, q->args_len);
     if (ncbor_r_map(&r, &pairs) != 0) {
@@ -1390,7 +1473,7 @@ static int rpc_show(node *n, const rpc_req *q)
     }
     if (n->plat.scene_gate != NULL && n->plat.scene_gate(n->plat.ctx, n->call_origin) == NODE_GATE_STASH) {
         /* 不是前景的 app：照常驗證、回覆成功，但不渲染，原始場景交給平台存起來（之後點開它才顯示） */
-        st = weave_validate(&n->cfg.board->scene, &scene);
+        st = weave_validate(&limits, &scene);
         if (st.code != WEAVE_OK) {
             snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
             return reply_ok_flag(n, q->id, 0, err);
@@ -1399,7 +1482,7 @@ static int rpc_show(node *n, const rpc_req *q)
             n->plat.scene_stash(n->plat.ctx, scene_raw, scene_raw_len);
         }
     } else {
-        st = weave_render(&n->cfg.board->scene, &scene, n->fb, n->fb_size);
+        st = weave_render(&limits, &scene, n->fb, n->fb_size);
         if (st.code != WEAVE_OK) {
             snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
             return reply_ok_flag(n, q->id, 0, err);
@@ -1710,7 +1793,7 @@ static int rpc_fw_begin(node *n, const rpc_req *q)
             return reply_error(n, q->id, "bad_args");
         }
     }
-    if (n->plat.ota_begin == NULL || n->plat.ota_write == NULL || n->plat.ota_finish == NULL) {
+    if (!ota_writer(n)) {
         return reply_ota(n, q->id, 0, "ota_unsupported: this node has no OTA writer", 0);
     }
     if (size < 1 || size > 0x7fffffffLL || sha == NULL || sha_len != 64u) {
@@ -2445,25 +2528,12 @@ static int rpc_ext(node *n, const rpc_req *q, const char *kind)
 
 /* ------------------------------------------------------------ display.backlight（調光） */
 
-/* 能力 spec（CBOR map）裡的 min_level；讀不到回 -1 */
+/* 能力 spec（CBOR map）裡的 min_level；讀不到或不合理回 -1 */
 static int backlight_min_level(const node_cap_desc *cap)
 {
-    ncbor_r r;
-    uint64_t pairs, i;
+    const int64_t v = spec_int(cap, "min_level", -1);
 
-    ncbor_r_init(&r, cap->spec, cap->spec_len);
-    if (ncbor_r_map(&r, &pairs) != 0) { return -1; }
-    for (i = 0; i < pairs; ++i) {
-        const char *k;
-        size_t kl;
-        int64_t v;
-        if (ncbor_r_text(&r, &k, &kl) != 0) { return -1; }
-        if (ncbor_text_is(k, kl, "min_level")) {
-            return ncbor_r_int(&r, &v) == 0 && v >= 1 && v <= MAX_BACKLIGHT_LEVEL ? (int)v : -1;
-        }
-        if (ncbor_r_skip(&r) != 0) { return -1; }
-    }
-    return -1;
+    return v >= 1 && v <= MAX_BACKLIGHT_LEVEL ? (int)v : -1;
 }
 
 static int rpc_backlight_set(node *n, const rpc_req *q, const node_cap_desc *cap)
@@ -2649,14 +2719,15 @@ static int rpc_calibration_reset(node *n, const rpc_req *q)
 #define AUDIO_CHUNK_SAMPLES 1600u
 #define AUDIO_CHUNK_BYTES   (AUDIO_CHUNK_SAMPLES * 2u)
 #define AUDIO_READ_TIMEOUT_DEFAULT_MS 1000u
-#define AUDIO_READ_TIMEOUT_MAX_MS     5000u
+#define AUDIO_READ_TIMEOUT_MAX_MS     30000u     /* what the contract allows in `timeout_ms` */
+#define AUDIO_READ_WAIT_MAX_MS        5000u      /* what one call really waits: a longer one is answered with `timeout: true` after this, the caller asks again. The link is not served while the driver blocks */
 #define AUDIO_REC_MAX_S_MAX 3600u
 #define AUDIO_LEVEL_MS 1000u
 #define AUDIO_SPK_IDLE_MS 500u
 #define AUDIO_CHUNK_BYTES_MAX 8192u
 
-/* 錄音的 ended 數據點（why 目前只有 max；error 由 Hub 的讀寫失敗體現，不經這裡）。 */
-static int publish_mic_ended(node *n, const char *why)
+/* audio.mic 與 audio.speaker 的 ended 數據點（MicEnded：max、error；SpeakerEnded：done、preempted、error）。 */
+static int publish_ended(node *n, const char *kind, const char *why)
 {
     ncbor_w w;
 
@@ -2664,7 +2735,50 @@ static int publish_mic_ended(node *n, const char *why)
     ncbor_w_map(&w, 1);
     ncbor_w_text(&w, "why");
     ncbor_w_text(&w, why);
-    return publish_data(n, "audio.mic", "ended", n->out, w.len);
+    return publish_data(n, kind, "ended", n->out, w.len);
+}
+
+/* The recording is over without `mic.stop`: the driver is closed, and the Hub is told why once (the next read says not_recording, a `stop` is still ok: rec_ended_sent). */
+static void rec_end(node *n, const char *why)
+{
+    n->rec_ended_sent = 1;
+    n->rec_active = 0;
+    (void)n->plat.mic_stop(n->plat.ctx);
+    (void)publish_ended(n, "audio.mic", why);
+}
+
+/* The playback is over: the driver is closed and the next one starts at chunk 0. why = NULL: the caller asked for it (`stop`), nobody has to be told. */
+static void spk_end(node *n, const char *why)
+{
+    n->spk_active = 0;
+    n->spk_expect_seq = 0u;
+    if (n->plat.speaker_stop != NULL) {
+        (void)n->plat.speaker_stop(n->plat.ctx);
+    }
+    if (why != NULL) {
+        (void)publish_ended(n, "audio.speaker", why);
+    }
+}
+
+/* The end of a streaming playback is that no chunk comes any more. Called by the round and at every speaker call, with the lock held. */
+static void spk_tick(node *n)
+{
+    if (n->spk_active && (uint32_t)(now(n) - n->spk_last_ms) >= AUDIO_SPK_IDLE_MS) {
+        spk_end(n, "done");
+    }
+}
+
+/* The link is gone, and with it the only one who reads the microphone or feeds the speaker: neither stays open. There is nobody to tell. */
+static void audio_drop(node *n)
+{
+    if (n->rec_active) {
+        n->rec_active = 0;
+        n->rec_ended_sent = 0;
+        (void)n->plat.mic_stop(n->plat.ctx);
+    }
+    if (n->spk_active) {
+        spk_end(n, NULL);
+    }
 }
 
 /* 錄音中的音量數據點（最多一秒一則，由呼叫端節流）。 */
@@ -2692,12 +2806,7 @@ static void rec_tick(node *n)
     }
     t = now(n);
     if (!n->rec_ended_sent && (uint32_t)(t - n->rec_t0) >= n->rec_max_s * 1000u) {
-        n->rec_ended_sent = 1;
-        n->rec_active = 0;
-        if (n->plat.mic_stop != NULL) {
-            n->plat.mic_stop(n->plat.ctx);
-        }
-        (void)publish_mic_ended(n, "max");
+        rec_end(n, "max");
     } else if (n->rec_active && (uint32_t)(t - n->rec_last_level_ms) >= AUDIO_LEVEL_MS) {
         int level = 0;
         if (n->plat.mic_level != NULL && n->plat.mic_level(n->plat.ctx, &level) == 0 &&
@@ -2716,7 +2825,7 @@ static int rpc_mic_start(node *n, const rpc_req *q)
     int have = 0;
     char err[96];
 
-    if (n->plat.mic_start == NULL || n->plat.mic_read == NULL || n->plat.mic_stop == NULL) {
+    if (!mic_streams(n)) {
         return reply_error(n, q->id, "no_microphone: this node cannot record");
     }
     ncbor_r_init(&r, q->args, q->args_len);
@@ -2742,6 +2851,9 @@ static int rpc_mic_start(node *n, const rpc_req *q)
     rec_tick(n);   /* 上一段到期沒清的，先結掉（ended 已發布），再開新的 */
     if (n->rec_active) {
         return reply_ok_flag(n, q->id, 0, "busy: a recording is going on");
+    }
+    if (n->spk_active) {
+        spk_end(n, "preempted");             /* the microphone and the speaker share one line on some boards: the recording takes it */
     }
     if (n->plat.mic_start(n->plat.ctx, (uint32_t)v) != 0) {
         return reply_ok_flag(n, q->id, 0, "unavailable: the microphone cannot be opened");
@@ -2797,8 +2909,9 @@ static int rpc_mic_read(node *n, const rpc_req *q)
     if (!n->rec_active) {
         return reply_ok_flag(n, q->id, 0, "not_recording: nothing was started");
     }
-    got = n->plat.mic_read(n->plat.ctx, pcm, (uint32_t)v);
+    got = n->plat.mic_read(n->plat.ctx, pcm, v < (int64_t)AUDIO_READ_WAIT_MAX_MS ? (uint32_t)v : AUDIO_READ_WAIT_MAX_MS);
     if (got < 0) {
+        rec_end(n, "error");
         return reply_ok_flag(n, q->id, 0, "mic_failed: the microphone failed");
     }
     {
@@ -2841,7 +2954,7 @@ static int rpc_speaker_play(node *n, const rpc_req *q)
     int64_t volume = -1;
     int have_blob = 0;
 
-    if (n->plat.speaker_set_volume == NULL && n->plat.speaker_chunk == NULL && n->plat.speaker_stop == NULL) {
+    if (!speaker_streams(n)) {
         return reply_error(n, q->id, "no_speaker: this node cannot play");
     }
     ncbor_r_init(&r, q->args, q->args_len);
@@ -2875,6 +2988,7 @@ static int rpc_speaker_play(node *n, const rpc_req *q)
          * 真送到的話，明確拒絕，不吞。 */
         return reply_ok_flag(n, q->id, 0, "no_such_blob: streaming nodes take chunks, not handles");
     }
+    spk_tick(n);
     n->spk_expect_seq = 0;
     return reply_ok_flag(n, q->id, 1, NULL);
 }
@@ -2887,7 +3001,7 @@ static int rpc_speaker_chunk(node *n, const rpc_req *q)
     const uint8_t *pcm = NULL;
     size_t pcm_len = 0;
 
-    if (n->plat.speaker_chunk == NULL) {
+    if (!speaker_streams(n)) {
         return reply_error(n, q->id, "no_speaker: this node cannot play");
     }
     ncbor_r_init(&r, q->args, q->args_len);
@@ -2910,15 +3024,19 @@ static int rpc_speaker_chunk(node *n, const rpc_req *q)
     if (n->rec_active) {
         return reply_ok_flag(n, q->id, 0, "busy: a recording is going on");
     }
+    spk_tick(n);
     if ((uint64_t)seq != (uint64_t)n->spk_expect_seq) {
         char err[96];
         snprintf(err, sizeof(err), "bad_seq: expected chunk %lu (got %lld)", (unsigned long)n->spk_expect_seq, (long long)seq);
         return reply_ok_flag(n, q->id, 0, err);
     }
     if (n->plat.speaker_chunk(n->plat.ctx, (const int16_t *)pcm, pcm_len / 2u) != 0) {
+        spk_end(n, "error");
         return reply_ok_flag(n, q->id, 0, "speaker_failed: the speaker failed");
     }
     n->spk_expect_seq++;
+    n->spk_active = 1;
+    n->spk_last_ms = now(n);                 /* after the driver took it: a driver that blocks while it plays does not use up the idle time */
     {
         ncbor_w w;
         reply_head(&w, n, q->id, 2);
@@ -2935,10 +3053,7 @@ static int rpc_speaker_chunk(node *n, const rpc_req *q)
 
 static int rpc_speaker_stop(node *n, const rpc_req *q)
 {
-    n->spk_expect_seq = 0;
-    if (n->plat.speaker_stop != NULL) {
-        n->plat.speaker_stop(n->plat.ctx);
-    }
+    spk_end(n, NULL);
     return reply_ok_flag(n, q->id, 1, NULL);
 }
 
@@ -3177,7 +3292,7 @@ static int dispatch_req(node *n, const rpc_req *q)
             if (strcmp(q->method, "calibration_reset") == 0) { return rpc_calibration_reset(n, q); }
         }
     }
-    if (strcmp(q->cap, b->screen_cap_id) == 0) {
+    if (has_screen(b) && strcmp(q->cap, b->screen_cap_id) == 0) {
         if (strcmp(q->method, "show") == 0) { return rpc_show(n, q); }
         if (strcmp(q->method, "snapshot") == 0) { return rpc_snapshot(n, q); }
     } else if (sleep_cap != NULL && strcmp(q->cap, sleep_cap->id) == 0) {
@@ -3623,6 +3738,9 @@ static void present_offline_marker(node *n)
     node_refresh_in in;
     node_refresh_plan p;
 
+    if (!has_screen(b)) {
+        return;
+    }
     in.req = NODE_REFRESH_AUTO;
     /* 舊畫面可信＝面板上就是 RAM 裡的 framebuffer：電子紙、這次開機還原過、上次刷新成功、這一輪沒有未上屏的新場景 */
     in.have_baseline = !b->emissive && n->fb_live && !n->panel_unsure && !n->fb_dirty;
@@ -3660,6 +3778,9 @@ static void present_cycle(node *n)
     int clean_due = 0;
     uint32_t t0, t_diff, t_ghost, t_mark, t_pack;
 
+    if (!has_screen(b)) {                                /* n->offline is still counted and stored; there is no panel to put the marker on */
+        return;
+    }
     if (clean_ok && ghost_active(n) && !b->emissive && !n->panel_unsure) {
         unsigned low, hard;
 
@@ -3976,6 +4097,7 @@ static void link_down(node *n)
      * 2026-11-19 真機：OTA 中途連線被 RESET，ota_active 在下一輪開頭被直接歸零，卻沒有呼叫 ota_abort，
      * 平台（Molt 的 PushUpdate）那邊還開著上一份，之後每次 begin 都被判「忙碌」拒絕，只有重開機才清得掉。 */
     ota_drop(n, 1);
+    audio_drop(n);
     n->plat.net_close(n->plat.ctx);
     n->opened = 0;
     remote_fail_all(n);                      /* 還在等回覆的呼叫：連線沒了，不會有回覆了 */
@@ -4044,7 +4166,7 @@ static int session_start(node *n)
     ops.on_end = hook_end;
     n->opened = 0; n->finished = 0; n->deliver_ready = 0; n->in_len = n->in_off = 0u;
     n->auth_chal_ready = 0; n->cur_len = 0u;
-    if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, 16u) != BL_OK) {
+    if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, NODE_MSG_WINDOW) != BL_OK) {
         return -1;
     }
     if (n->plat.random(n->plat.ctx, &xid, sizeof(xid)) != 0) {
@@ -4114,16 +4236,23 @@ static uint32_t clamp_sleep(node *n, uint32_t want)
     return s < floor_s ? floor_s : s;
 }
 
+/* The callbacks every round uses without asking whether they are there (node_core.h names them): a platform that lacks one is refused at the start and does not crash in its first round. */
+static int platform_complete(const node_board *b, const node_platform *p)
+{
+    return p->net_connect != NULL && p->net_send != NULL && p->net_recv != NULL && p->net_close != NULL && p->now_ms != NULL && p->random != NULL && p->store_get != NULL && p->store_put != NULL &&
+           p->wake_reason != NULL && p->deep_sleep != NULL && (!has_screen(b) || p->display_present != NULL || p->display_present_ex != NULL);
+}
+
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size)
 {
     unsigned i, topic = WEAVE_TOPIC_DATA_FIRST;
     size_t px;
 
-    if (n == NULL || cfg == NULL || plat == NULL || fb == NULL || cfg->board == NULL || cfg->name == NULL) {
+    if (n == NULL || cfg == NULL || plat == NULL || cfg->board == NULL || cfg->name == NULL || cfg->board->ncaps > NODE_MAX_CAPS || !platform_complete(cfg->board, plat)) {
         return -1;
     }
-    px = (size_t)cfg->board->scene.width * (size_t)cfg->board->scene.height;
-    if (px == 0u || px > NODE_FB_MAX || fb_size < px || cfg->board->ncaps > NODE_MAX_CAPS) {
+    px = has_screen(cfg->board) ? (size_t)cfg->board->scene.width * (size_t)cfg->board->scene.height : 0u;
+    if (has_screen(cfg->board) && (fb == NULL || px == 0u || px > NODE_FB_MAX || fb_size < px)) {
         return -1;
     }
     memset(n, 0, sizeof(*n));
@@ -4134,7 +4263,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
     n->fb_spare = fb_size - px;
     persist_setup(n);
     n->node_id = node_id_for_name(cfg->name);
-    n->ghost_ok = !cfg->board->emissive && cfg->board->ghost_hard != 0u &&
+    n->ghost_ok = has_screen(cfg->board) && !cfg->board->emissive && cfg->board->ghost_hard != 0u &&
                   node_ghost_init(&n->ghost, cfg->board->scene.width, cfg->board->scene.height) == 0;   /* 帳本放不下的螢幕當作不支援局部 */
     tcal_load(n);
     for (i = 0; i < cfg->board->ncaps; ++i) {
@@ -4356,6 +4485,11 @@ static int node_cycle_once(node *n)
             /* 串流錄音中：到期自動停＋發布 ended，每秒發布一次 level（和觸控同一條理由：OTA 收韌體時不做）。 */
             lock_(n);
             rec_tick(n);
+            unlock_(n);
+        }
+        if (!n->ota_active && n->spk_active) {       /* 串流播音中：沒有下一塊了就是播完（ended＝done） */
+            lock_(n);
+            spk_tick(n);
             unlock_(n);
         }
         if (!n->ota_active) {
@@ -4597,7 +4731,7 @@ int node_local_call(node *n, const char *cap_id, const char *method, const uint8
     if (out_len != NULL) {
         *out_len = 0u;
     }
-    if (n == NULL || n->fb == NULL || cap_id == NULL || method == NULL || out == NULL || out_len == NULL ||
+    if (n == NULL || n->cfg.board == NULL || cap_id == NULL || method == NULL || out == NULL || out_len == NULL ||
         strlen(cap_id) >= sizeof(q.cap) || strlen(method) >= sizeof(q.method)) {
         return -1;
     }

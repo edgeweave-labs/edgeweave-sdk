@@ -69,6 +69,11 @@ class DeviceTable(unittest.TestCase):
         for field in re.findall(r"(?m)^(\w+)\s*=", section[section.index("```toml"):]):
             self.assertIn(field, bp.load_schema()["$defs"]["device"]["properties"])
 
+    def test_the_docs_name_every_field_of_the_firmware_table(self):
+        text = (ROOT / "docs" / "reference" / "board-profile.md").read_text(encoding="utf-8")
+        section = text[text.index("### `[firmware]`"):text.index("## Status, todo and sources")]
+        self.assertEqual(set(re.findall(r"(?m)^\| `(\w+)` \|", section)), set(bp.load_schema()["$defs"]["firmware"]["properties"]))
+
 
 if __name__ == "__main__":
     unittest.main()

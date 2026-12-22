@@ -216,6 +216,8 @@
 #   - New local kind audio.mic (permission class mic, which was reserved): start, stop (returns the recording as a blob), data points level and ended. A board declares it only when it has the driver (capability gating).
 #   - sys.overlay.close takes an optional `notice` (one line the system draws at the top of the foreground app once, until the next refresh).
 #   All of it is new names, optional fields and a Hub kind that only the system layer calls; an older Hub answers a hub.blob call with no_such_capability, which fails the one call and nothing else: contract_version does not change.
+# Letting a blob go (2026-12-22): audio.mic, camera.still and sys.capture get `discard { blob }` (the app gives back a blob it holds and does not want), and audio.mic gets `cancel` (a recording that was not taken yet; camera.still has had one).
+#   Before, a recording that nobody wanted kept its room until the app stopped, and the next `start` failed with busy. New methods of local kinds: contract_version does not change.
 # The speaker (2026-11-29, Metalio AUD-2): new local kind audio.speaker (permission class speaker, a class of its own like mic): play (a blob of audio/pcm16 that the app holds), stop, set_volume, data point ended.
 #   Playing takes the blob over: the handle is single use, like a handle that was sent. A board declares the kind only when it has the driver, and leaves the driver out on a boot when its hardware is not there.
 # The camera (2026-11-29, Metalio CAM-1): new local kind camera.still (permission class camera, a class of its own like mic): take (starts one shot), get (the picture as a blob of image/jpeg), cancel, data point done.
@@ -1573,9 +1575,14 @@ summary = """The picture of the foreground scene (the one under the overlay when
 permission = "overlay"
 local = true
   [capability."sys.capture".methods.screen]
-  summary = "The foreground scene as a blob (type `image/1bpp`): w, h, and `blob`, whose bytes are 1 bpp, each row padded to a whole byte, the top row first, the high bit on the left; a set bit is ink, a pixel whose colour differs from the scene's background colour: black on the white page of an e-paper screen. `rect` crops it (clamped to the screen); without it the whole screen. The handle is passed on as an argument (the bytes go to the Hub in chunks and arrive at the provider as bytes) and is released when it has been sent, when the app stops or when the overlay closes; at most as many blobs and bytes at a time as the device's shell allows (`busy: too many blobs` otherwise)."
+  summary = "The foreground scene as a blob (type `image/1bpp`): w, h, and `blob`, whose bytes are 1 bpp, each row padded to a whole byte, the top row first, the high bit on the left; a set bit is ink, a pixel whose colour differs from the scene's background colour: black on the white page of an e-paper screen. `rect` crops it (clamped to the screen); without it the whole screen. The handle is passed on as an argument (the bytes go to the Hub in chunks and arrive at the provider as bytes) and is released when it has been sent or discarded, when the app stops or when the overlay closes; at most as many blobs and bytes at a time as the device's shell allows (`busy: too many blobs` otherwise)."
   args   = { rect = "Rect?" }
   result = { ok = "bool", error = "text?", w = "int", h = "int", blob = "Blob" }
+
+  [capability."sys.capture".methods.discard]
+  summary = "Let a blob go that the app holds and does not want to pass on; its room in the blob store is free at once. Any blob of the app is taken, whichever capability made it. Fails with no_such_blob when the app does not hold that blob (it was sent, played or discarded, or it is another app's), and with busy while a call that names it is being sent."
+  args   = { blob = "Blob" }
+  result = { ok = "bool", error = "text?" }
 
 # A handle of a blob (a block of data in the PSRAM of the device that only the system layer reads). `$blob` is the reserved key that tells the system layer and the Hub that this map stands for the bytes:
 # anywhere inside the arguments of a call, a map that has the key `$blob` is replaced by the blob's bytes before the provider sees it. Whoever holds the handle can only pass it on; size and type are for display and checks.
@@ -1599,6 +1606,16 @@ local = true
   summary = "Stop and return the recording: `blob` (audio/pcm16), `seconds` (its length), `samples`. After an automatic stop this takes the blob that was kept for the app. Fails with not_recording when nothing was started."
   args   = {}
   result = { ok = "bool", error = "text?", blob = "Blob?", seconds = "float?", samples = "int?", rate = "int?" }
+
+  [capability."audio.mic".methods.cancel]
+  summary = "Drop the recording that is going on, or the one that stopped by itself and was not taken with `stop`: it ends and its room in the blob store is free. Always ok: cancelling nothing is not an error. A recording that `stop` has returned is the app's: `discard` lets it go. (Not on streaming nodes, which keep no blob.)"
+  args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."audio.mic".methods.discard]
+  summary = "Let a blob go that the app holds and does not want to pass on; its room in the blob store is free at once. Any blob of the app is taken, whichever capability made it. Fails with no_such_blob when the app does not hold that blob (it was sent, played or discarded, or it is another app's), and with busy while a call that names it is being sent."
+  args   = { blob = "Blob" }
+  result = { ok = "bool", error = "text?" }
 
   [capability."audio.mic".methods.read]
   summary = "Streaming read (lite nodes without on-device blob storage): take the next recorded chunk, at most one chunk (3,200 bytes = 100 ms of 16 kHz 16 bit mono). The call blocks up to `timeout_ms` (default 1000, at most 30000) for a full chunk; `timeout: true` means nothing arrived in time. The bytes the node returns are the same ones the Hub stages for the recording's blob. Fails with not_recording when nothing was started."
@@ -1669,6 +1686,11 @@ local = true
   [capability."camera.still".methods.cancel]
   summary = "Drop the shot and its picture. Always ok: cancelling nothing is not an error. A new `take` says busy until the camera line has been given back."
   args   = {}
+  result = { ok = "bool", error = "text?" }
+
+  [capability."camera.still".methods.discard]
+  summary = "Let a blob go that the app holds and does not want to pass on; its room in the blob store is free at once. Any blob of the app is taken, whichever capability made it. Fails with no_such_blob when the app does not hold that blob (it was sent, played or discarded, or it is another app's), and with busy while a call that names it is being sent."
+  args   = { blob = "Blob" }
   result = { ok = "bool", error = "text?" }
 
   [capability."camera.still".data.done]
@@ -1809,6 +1831,11 @@ permission = "control"
   summary = "給某個 App 的草稿一把窄權限的 token（vibe 的 agent 用，只存在 Hub 的記憶體裡，Hub 重啟就失效）：只能讀這個 App 的事件和畫面、在它自己的複製品上按鍵和改感測值、重跑自己的草稿；部署、停止、別的 App、裝置群、實體裝置、建立或移除模擬裝置都不行。revoke＝收回這個 App 發出去的所有 token。只有完整權限的連線能呼叫。"
   args   = { app = "text", revoke = "bool?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", token = "text?" }
+
+  [capability."hub.deploy".methods.remove]
+  summary = "Take an app off devices: `nodes` is which ones (omitted = all of them). When none is left the install record, the versions kept on the Hub and the read-back pictures go too, and the app has to be installed again (its git repository is not touched). The app's own stored data stays unless `delete_data` is true. A device keeps its last picture. Refused with `scheduled` while the app is a page of a screen schedule of one of those devices."
+  args   = { app = "text", nodes = "list<text>?", delete_data = "bool?", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.retry]
   summary = "重新啟動目前的版本（被標為故障、或被停止之後）。不會自己無限重啟，要人按。"

@@ -4,39 +4,63 @@
 #include <string.h>
 
 #define HDR_SIZE 16u
-#define ENT_SIZE 13u
+#define ENT_SIZE 13u          /* EWF1：cp u32、偏移 u32、adv w h x_off y_off */
+#define ENT_SIZE_PACKED 10u   /* EWF2：cp u16、偏移 u24、adv w h x_off y_off */
 
 static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
 static uint32_t rd32(const uint8_t *p) { return rd16(p) | (rd16(p + 2) << 16); }
 
+static size_t ent_size(const ew_font *f) { return f->packed ? ENT_SIZE_PACKED : ENT_SIZE; }
+
+/* 字表一筆：回傳點陣偏移，*cp 填碼點，*m 指到 adv w h x_off y_off（兩種格式最後五個位元組相同）。 */
+static uint32_t entry(const ew_font *f, uint32_t i, uint32_t *cp, const uint8_t **m)
+{
+    const uint8_t *e = f->table + (size_t)i * ent_size(f);
+    *m = e + ent_size(f) - 5u;
+    if (f->packed) {
+        *cp = rd16(e);
+        return rd16(e + 2) | ((uint32_t)e[4] << 16);
+    }
+    *cp = rd32(e);
+    return rd32(e + 4);
+}
+
+/* 點陣一列佔幾個位元：EWF1 補齊到整個位元組，EWF2 就是字寬。 */
+static uint32_t row_bits(const ew_font *f, unsigned w) { return f->packed ? w : (w + 7u) / 8u * 8u; }
+
 int ew_font_open(ew_font *f, const uint8_t *data, size_t len)
 {
-    if (f == NULL || data == NULL || len < HDR_SIZE || memcmp(data, "EWF1", 4) != 0 || rd16(data + 4) != 1u) {
+    if (f == NULL || data == NULL || len < HDR_SIZE || rd16(data + 4) != 1u) {
         return EW_FONT_E_BAD;
     }
-    const uint32_t n = rd32(data + 12);
-    if (n > (len - HDR_SIZE) / ENT_SIZE) {
+    ew_font t = {0};
+    if (memcmp(data, "EWF2", 4) == 0) {
+        t.packed = 1;
+    } else if (memcmp(data, "EWF1", 4) != 0) {
         return EW_FONT_E_BAD;
     }
-    const uint8_t *table = data + HDR_SIZE;
-    const uint8_t *bitmaps = table + (size_t)n * ENT_SIZE;
-    const size_t bitmap_len = len - HDR_SIZE - (size_t)n * ENT_SIZE;
-    uint64_t prev = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        const uint8_t *e = table + (size_t)i * ENT_SIZE;
-        const uint32_t cp = rd32(e);
-        if (i > 0 && (uint64_t)cp <= prev) {
+    t.n = rd32(data + 12);
+    if (t.n > (len - HDR_SIZE) / ent_size(&t)) {
+        return EW_FONT_E_BAD;
+    }
+    t.table = data + HDR_SIZE;
+    t.bitmaps = t.table + (size_t)t.n * ent_size(&t);
+    const size_t bitmap_len = len - HDR_SIZE - (size_t)t.n * ent_size(&t);
+    uint32_t prev = 0;
+    for (uint32_t i = 0; i < t.n; i++) {
+        uint32_t cp;
+        const uint8_t *m;
+        const uint32_t off = entry(&t, i, &cp, &m);
+        if (i > 0 && cp <= prev) {
             return EW_FONT_E_BAD;
         }
         prev = cp;
-        const uint64_t need = (uint64_t)((e[9] + 7u) / 8u) * e[10];
-        if ((uint64_t)rd32(e + 4) + need > bitmap_len) {
+        const uint64_t need = ((uint64_t)row_bits(&t, m[1]) * m[2] + 7u) / 8u;
+        if ((uint64_t)off + need > bitmap_len) {
             return EW_FONT_E_BAD;
         }
     }
-    f->table = table;
-    f->bitmaps = bitmaps;
-    f->n = n;
+    *f = t;
     f->px = (uint16_t)rd16(data + 6);
     f->ascent = (uint16_t)rd16(data + 8);
     f->descent = (uint16_t)rd16(data + 10);
@@ -48,16 +72,17 @@ int ew_font_find(const ew_font *f, uint32_t cp, ew_glyph *g)
     uint32_t lo = 0, hi = f->n;
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2u;
-        const uint8_t *e = f->table + (size_t)mid * ENT_SIZE;
-        const uint32_t c = rd32(e);
+        const uint8_t *m;
+        uint32_t c;
+        const uint32_t off = entry(f, mid, &c, &m);
         if (c == cp) {
             g->cp = cp;
-            g->adv = e[8];
-            g->w = e[9];
-            g->h = e[10];
-            g->x_off = (int8_t)e[11];
-            g->y_off = (int8_t)e[12];
-            g->bits = (e[9] != 0u && e[10] != 0u) ? f->bitmaps + rd32(e + 4) : NULL;
+            g->adv = m[0];
+            g->w = m[1];
+            g->h = m[2];
+            g->x_off = (int8_t)m[3];
+            g->y_off = (int8_t)m[4];
+            g->bits = (m[1] != 0u && m[2] != 0u) ? f->bitmaps + off : NULL;
             return 1;
         }
         if (c < cp) {
@@ -274,12 +299,13 @@ static void put_px(canvas *c, int x, int y)
     }
 }
 
-static void blit(canvas *c, const ew_glyph *g, int x0, int y0)
+static void blit(canvas *c, const ew_font *f, const ew_glyph *g, int x0, int y0)
 {
-    const int stride = (g->w + 7) / 8;
+    const uint32_t stride = row_bits(f, g->w);
     for (int y = 0; y < g->h; y++) {
         for (int x = 0; x < g->w; x++) {
-            if (g->bits[y * stride + (x >> 3)] & (0x80u >> (x & 7))) {
+            const uint32_t b = (uint32_t)y * stride + (uint32_t)x;
+            if (g->bits[b >> 3] & (0x80u >> (b & 7u))) {
                 put_px(c, x0 + x, y0 + y);
             }
         }
@@ -345,7 +371,7 @@ int ew_text_render(const ew_font *f, const char *utf8, size_t len, int max_width
             p += utf8_next(s + p, n - p, &cp);
             if (ew_font_find(f, cp, &g)) {
                 if (g.bits != NULL) {
-                    blit(&c, &g, pen + g.x_off, line_y + g.y_off);
+                    blit(&c, f, &g, pen + g.x_off, line_y + g.y_off);
                 }
                 pen += g.adv;
             } else {

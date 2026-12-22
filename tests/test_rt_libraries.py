@@ -1,0 +1,54 @@
+"""The built-in libraries are loaded on first use: every app has its own Lua state with a memory limit, so an app pays only for the parts it uses. Measured on weave-rt (the highest memory use of the state)."""
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from contract import cbor
+from tests.support import build
+from tests.support_rt import run_lua
+
+ROOT = Path(__file__).resolve().parent.parent
+UI = 'local ui = weave.ui.new({ spec = { width = 480, height = 800 } }, {})\n'
+
+
+def mem_peak(body):
+    with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-rt-") as d:
+        main = Path(d) / "main.lua"
+        main.write_text('local weave = require "weave"\n' + body, encoding="utf-8")
+        msgs = [{"op": "init", "app": "t", "needs": {}, "settings": {}, "store": {}}, {"op": "quit"}]
+        p = subprocess.run([str(build("build/weave-rt")), str(main), "--virtual-clock", "--print-stats"], input="".join(cbor.dumps(m).hex() + "\n" for m in msgs),
+                           capture_output=True, text=True, timeout=20)
+    if "error" in "".join(repr(cbor.loads(bytes.fromhex(line)).get("op")) for line in p.stdout.splitlines()):
+        raise AssertionError(p.stdout)
+    return int(re.search(r"mem_peak=(\d+)", p.stderr).group(1))
+
+
+class KeyboardIsLoadedOnFirstUse(unittest.TestCase):
+    def test_an_app_that_draws_without_a_keyboard_does_not_pay_for_it(self):
+        plain, keys = mem_peak(UI), mem_peak(UI + "local load = weave.ui.keyboard\n")
+        size = int(re.search(r"rt_ui_keyboard_len = (\d+)", (ROOT / "build/rt_embed.c").read_text(encoding="utf-8")).group(1))
+        self.assertGreater(size, 5_000)
+        self.assertGreater(keys - plain, size)          # loaded, a function costs more memory than its bytecode takes in the image
+
+    def test_a_field_that_does_not_exist_loads_nothing(self):
+        plain, missing = mem_peak(UI), mem_peak(UI + "local a, b = ui.nothing, weave.ui.nothing\nassert(a == nil and b == nil)\n")
+        self.assertLess(missing, plain + 1_000)
+
+    def test_every_name_of_the_keyboard_part_works_as_the_first_one_used(self):
+        for expr in ("weave.ui.keyboard", "ui.draw_keyboard", "ui.text_field", "weave.ui.KB_H", "weave.ui.KB_DOUBLE_S"):
+            with self.subTest(expr):
+                self.assertEqual(run_lua('local weave = require "weave"\n' + UI + "weave.log(type(%s))\nweave.log(tostring(weave.ui.KB_H))" % expr, wait=0.1),
+                                 ["number" if "KB_" in expr else "function", "224"])
+
+    def test_the_lazy_names_are_exactly_what_the_file_defines(self):
+        lua = (ROOT / "runtime/lua/ui_keyboard.lua").read_text(encoding="utf-8")
+        defined = set(re.findall(r"^(?:function )?U[.:](\w+)(?: =|\()", lua, re.M))
+        core = (ROOT / "runtime/rt_core.c").read_text(encoding="utf-8")
+        listed = set(re.findall(r'\{"(\w+)", CH_UI_KEYBOARD', core))
+        self.assertEqual(listed, defined)
+
+
+if __name__ == "__main__":
+    unittest.main()

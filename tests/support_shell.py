@@ -26,6 +26,10 @@ class LockGeom(ctypes.Structure):
     _fields_ = [("date", TextPos), ("time", TextPos), ("sync", TextPos), ("slider", Slider)]
 
 
+class ChromeGeom(ctypes.Structure):
+    _fields_ = [("bar_h", ctypes.c_int16), ("bar_px", ctypes.c_int16)]
+
+
 class PowerProfile(ctypes.Structure):
     _fields_ = [("standby_min_default", ctypes.c_uint32), ("standby_min_max", ctypes.c_uint32), ("sync_period_ms", ctypes.c_uint32 * 3),
                 ("sync_slack_ms", ctypes.c_uint32), ("tick_margin_ms", ctypes.c_uint32), ("sync_cap_ms", ctypes.c_uint32),
@@ -57,7 +61,7 @@ class WifiProfile(ctypes.Structure):
 
 
 class Shell(ctypes.Structure):
-    _fields_ = [("keys", Keys), ("lock", LockGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("speaker", SpeakerCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
+    _fields_ = [("keys", Keys), ("lock", LockGeom), ("chrome", ChromeGeom), ("power", PowerProfile), ("overlay", OverlayCfg), ("blob", BlobCfg), ("mic", MicCfg), ("speaker", SpeakerCfg), ("wifi", WifiProfile), ("title_default", ctypes.c_char_p)]
 
 
 class PowerInput(ctypes.Structure):
@@ -66,7 +70,8 @@ class PowerInput(ctypes.Structure):
                 ("on_usb", ctypes.c_int), ("ota_active", ctypes.c_int), ("keep_awake", ctypes.c_int), ("debug_active", ctypes.c_int),
                 ("in_standby", ctypes.c_int), ("wake", ctypes.c_int), ("lock_ready", ctypes.c_int), ("hub_settled", ctypes.c_int),
                 ("screen_busy", ctypes.c_int), ("sync_window", ctypes.c_int), ("lock_redrawn", ctypes.c_int), ("sync_mode", ctypes.c_int),
-                ("battery_pct", ctypes.c_int), ("clock_paused", ctypes.c_int), ("ms_to_minute", ctypes.c_uint32), ("standby_ms", ctypes.c_uint32)]
+                ("battery_pct", ctypes.c_int), ("clock_paused", ctypes.c_int), ("ms_to_minute", ctypes.c_uint32), ("standby_ms", ctypes.c_uint32),
+                ("lock_static", ctypes.c_int), ("since_sync_ms", ctypes.c_uint32)]
 
 
 class PowerDecision(ctypes.Structure):

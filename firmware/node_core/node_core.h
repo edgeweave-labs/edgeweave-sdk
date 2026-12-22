@@ -67,7 +67,7 @@ typedef struct {
     const node_cap_desc *caps;
     unsigned ncaps;
     weave_spec scene;                 /* display.scene 的規格（渲染用） */
-    const char *screen_cap_id;
+    const char *screen_cap_id;        /* NULL＝這塊板子沒有螢幕（scene 全 0） */
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
     unsigned ghost_low;               /* 殘影債的低門檻：大更新時全螢幕最大的格子債到這裡就搭便車整頁（boards toml 的 spec.ghost_low，契約 display.scene.spec.ghost_low；node_refresh.h） */
     unsigned ghost_hard;              /* 殘影債的高門檻：小更新碰到的格子債到這裡就整頁；0＝這塊板子不支援局部刷新（spec.ghost_hard） */
@@ -294,9 +294,9 @@ typedef struct {
     /* 按鍵喚醒（wake_reason＝NODE_WAKE_BUTTON）時是哪一顆叫醒的（可為 NULL）：0 起算；-1＝不知道（當作第 0 顆）。
      * 核心在醒來之後補發那一顆的 down、up、click（板子醒來時按鍵多半已經放開，平台看不到它）。 */
     int (*wake_key)(void *ctx);
-    /* actuator.led（可為 NULL；宣告了 actuator.led 卻沒給，set 回 no_led）：color 已由核心對能力 spec 的 colors 檢查過，on 是 1／0。0 成功。 */
+    /* actuator.led（可為 NULL；板子寫了 actuator.led 卻沒給：不宣告給 Hub，本機叫到回 no_led）：color 已由核心對能力 spec 的 colors 檢查過，on 是 1／0。0 成功。 */
     int (*led_set)(void *ctx, const char *color, int on);
-    /* audio.tone（可為 NULL；宣告了 audio.tone 卻沒給，play 回 no_tone）：hz（NODE_TONE_HZ_MIN 到 NODE_TONE_HZ_MAX）、
+    /* audio.tone（可為 NULL；板子寫了 audio.tone 卻沒給：不宣告給 Hub，本機叫到回 no_tone）：hz（NODE_TONE_HZ_MIN 到 NODE_TONE_HZ_MAX）、
      * ms（1 到 NODE_TONE_MS_MAX）已由核心檢查。阻塞到響完。0 成功。 */
     int (*tone_play)(void *ctx, int hz, int ms);
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
@@ -335,12 +335,12 @@ typedef struct {
      * 非 0＝平台要先問使用者（系統設定「更新方式」是「先問我」）：node_core 回 `ota_deferred: ask`（結果的 defer＝ask）並什麼都不開始。
      * 平台可以趁這一次記下「有新版」（發通知）；node_core 不知道什麼是設定、什麼是通知。 */
     int (*ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed);
-    /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 會回 no_backlight）：
+    /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 不宣告給 Hub，本機叫到回 no_backlight）：
      * level 已由 node_core 檢查過（spec.min_level 到 100）；backlight_set 回 0 成功並且之後 backlight_get 要回同一個值
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */
     int (*backlight_set)(void *ctx, int level);
     int (*backlight_get)(void *ctx);
-    /* display.backlight 的螢幕亮滅（可為 NULL＝這台不管亮滅；宣告了 display.backlight 卻沒給，off／idle 回 no_backlight）：
+    /* display.backlight 的螢幕亮滅（可為 NULL＝這台不管亮滅；宣告了 display.backlight 卻沒給，off／idle 不宣告給 Hub，本機叫到回 no_backlight）：
      * screen_off：馬上關螢幕，回 0 成功（已經關著也回 0）。關著之後「下一次接觸只叫醒」（吃掉那次接觸、開螢幕）是平台的事。
      * screen_idle：閒置 seconds 秒沒有接觸就自己關（0＝不自動關；範圍 node_core 已檢查 0 到 86400），回 0 成功；沒設過是 60 秒。
      * screen_poll：有一則亮滅的變化還沒報過就回 1、填 on（0／1）與 why（WEAVE_SCREENWHY_*）並清掉它，否則回 0。
@@ -354,7 +354,7 @@ typedef struct {
     /* screen_is_on（可為 NULL）：螢幕現在亮不亮（1／0）。電池模式（cfg.battery_mode）用它決定這一輪要不要繼續開著：
      *   螢幕亮著＝不收尾、不深睡；螢幕一滅就照常收尾。沒給就不會有電池模式的「亮著不睡」。 */
     int (*screen_is_on)(void *ctx);
-    /* audio.mic／audio.speaker 串流版（lite 節點；可為 NULL＝這台不提供，方法回 no_microphone／no_speaker）：
+    /* audio.mic／audio.speaker 串流版（lite 節點；可為 NULL＝這台不提供：不宣告給 Hub，本機叫到回 no_microphone／no_speaker。錄音要 mic_start、mic_read、mic_stop 三個，播音要 speaker_chunk、speaker_stop）：
      * 精簡版沒有 ew_system，app 跑在 Hub：錄音由 Hub 每 ~100ms 取一塊（read），播音由 Hub 一塊一塊送下來（chunk）。
      * mic_start：開始錄音（max_seconds 上限秒數，0＝用平台預設）；回 0 成功、-1 忙或打不開（busy 由 node_core 先判，不必平台分）。
      * mic_read：取一塊（1600 樣本 s16le＝3200 bytes；和契約 CHUNK 同）；回 1600（滿一塊）／0（timeout_ms 內沒滿）／<0（錯）。
@@ -367,7 +367,7 @@ typedef struct {
     int (*speaker_chunk)(void *ctx, const int16_t *pcm, size_t samples);
     int (*speaker_stop)(void *ctx);
     int (*speaker_set_volume)(void *ctx, int vol_0_100);
-    /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
+    /* sys.log（可為 NULL＝這台不提供 tail；板子寫了 sys.log 卻沒給：不宣告給 Hub，本機叫到回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。
      * 參數與結果的語意見契約 sys.log.tail；成功回 0。text 區放各行文字（以 NUL 結尾），lines[i] 指出序號與位置。 */
@@ -408,10 +408,10 @@ typedef struct {
     int (*scene_gate)(void *ctx, int origin);
     /* scene_stash：gate 回 STASH 時，把原始場景的 CBOR（show 的 args 裡 scene 的那一段，已通過驗證）交出；位元組只在呼叫期間有效，要自己複製。 */
     void (*scene_stash)(void *ctx, const uint8_t *cbor, size_t len);
-    /* sys.clock（可為 NULL＝這台沒有時鐘；宣告了 sys.clock 卻沒給，now 回 no_clock）：填 *out 並回 0。
+    /* sys.clock（可為 NULL＝這台沒有時鐘；板子寫了 sys.clock 卻沒給：不宣告給 Hub，本機叫到回 no_clock）：填 *out 並回 0。
      * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
     int (*clock_now)(void *ctx, node_clock *out);
-    /* ext_call（可為 NULL＝這種能力一律 no_such_method）：板子宣告了、但 node_core 自己不處理的能力種類（ui.widget：首頁的小工具；sys.install：Hub 推送安裝 app）
+    /* ext_call（可為 NULL＝這種能力不宣告給 Hub、一律 no_such_method）：板子宣告了、但 node_core 自己不處理的能力種類（ui.widget：首頁的小工具；sys.install：Hub 推送安裝 app）
      * 的呼叫交給平台的系統層。kind 是能力種類，args 是 CBOR map；平台把「回覆的 result map」寫進 out 並設 *out_len，回 0；
      * 回非 0＝這個方法不支援（node_core 回 no_such_method）。在持有 plat.lock 的狀態下被呼叫（網路 task）：不要在裡面呼叫 node_local_*。 */
     int (*ext_call)(void *ctx, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
@@ -504,8 +504,10 @@ typedef struct {
 #ifndef NODE_FB_MAX
 #define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
 #endif
+#define NODE_MSG_WINDOW 16u             /* 還沒收到 ACK 的訊息最多幾則（連線的窗口，和能力數無關） */
 #ifndef NODE_MAX_CAPS
-#define NODE_MAX_CAPS 32u               /* 一塊板子最多宣告幾條能力（node_init 的上限，topic_base／pending 陣列依此大小）。Metalio 已到 22 條（mic／speaker／debug 等），16 不夠。 */
+#define NODE_MAX_CAPS 32u               /* 一塊板子最多宣告幾條能力（node_init 的上限，topic_base 依此大小）。算的是 gen_board.py 寫進板子標頭的條數，不是 board.toml 的條數：只給系統層的能力（sys.overlay 等）不在裡面。
+                                         * 全能力的板子 toml 22 條、標頭 17 條（tests/test_node_caps.py）。 */
 #endif
 
 typedef struct node node;
@@ -540,7 +542,7 @@ struct node {
     uint8_t tx[NODE_MY_MAX_RX + 3u];
     uint8_t wire[NODE_MY_MAX_RX + 6u];
     uint8_t rx[NODE_MY_MAX_RX + 3u];
-    uint16_t pending[NODE_MAX_CAPS];
+    uint16_t pending[NODE_MSG_WINDOW];
     bl_msg_client client;
     uint8_t in[512];
     size_t in_len, in_off;
@@ -591,10 +593,12 @@ struct node {
     int ota_active, ota_restart, ota_rescue, wired_again;
     /* 串流錄音進行中（不持久；斷線就停，Hub 下次 start 重來）：
      * rec_active＝錄音中；rec_t0＝開始的毫秒；rec_max_s＝上限秒；rec_ended_sent＝max 到時已發布 ended；
-     * rec_last_level_ms＝上次發布 level 的毫秒。播音不記狀態（chunk 隨到隨吃），只記下一個 seq。 */
+     * rec_last_level_ms＝上次發布 level 的毫秒。播音 chunk 隨到隨吃：spk_active＝有一段在播；
+     * spk_expect_seq＝下一塊的 seq；spk_last_ms＝最近一塊交給驅動的毫秒（一陣子沒有下一塊＝播完，發布 ended）。 */
     int rec_active, rec_ended_sent;
     uint32_t rec_t0, rec_max_s, rec_last_level_ms;
-    uint32_t spk_expect_seq;
+    int spk_active;
+    uint32_t spk_expect_seq, spk_last_ms;
     int hub_settled;                  /* node.sleep.settled 收到了（node_hub_settled）；每輪開頭歸零 */
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
@@ -643,7 +647,9 @@ struct node {
  * is a full refresh) and the picture does not survive a sleep. A platform normally puts this block in PSRAM. */
 size_t node_fb_needed(const node_board *board);
 
-/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。 */
+/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。沒有螢幕的板子（screen_cap_id 是 NULL）給 NULL、0。
+ * 回 -1：參數不對，或平台少了每一輪都要用的 callback：net_connect、net_send、net_recv、net_close、now_ms、random、store_get、store_put、wake_reason、deep_sleep，有螢幕的板子還要 display_present 或 display_present_ex。
+ * 其他的 callback 都可以是 NULL；沒有的就不宣告給 Hub。 */
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
 
 /* Persistence of the panel picture. A present only updates the picture in RAM (the baseline); the store "fb" is written by a flush, never on the path that waits for the panel.

@@ -15,9 +15,9 @@ export PYTHONDONTWRITEBYTECODE := 1
 SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_debugmode:ew_debugmode ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
-.PHONY: all gen test clean check-clean check-docs
+.PHONY: all gen test clean check-clean check-docs matrix
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -31,6 +31,10 @@ test: check-clean all
 # Cleanliness check (tools/check_clean.py): generic rules; a maintainer adds `CHECK_CLEAN_ARGS=--require-private` and a deny list (EDGEWEAVE_CLEAN_DENY)
 check-clean:
 	@$(PY) tools/check_clean.py $(CHECK_CLEAN_ARGS)
+
+# Build the kit's example node for every ESP32 family (needs ESP-IDF in the environment: `. $$IDF_PATH/export.sh`); not part of `make test`
+matrix:
+	$(PY) firmware/tools/build_matrix.py
 
 # Documentation check: every relative link in the Markdown documents resolves
 check-docs:
@@ -76,6 +80,29 @@ $(BUILD)/fw/node-audio-test: tests/c/node_audio_test.c $(FW_CORE_SRC) scene/weav
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testaudio.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_audio_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# ---- node_core on a board without a screen (tests/test_node_sensor.py)
+$(BUILD)/gen/board_testsensor.h: tests/fixtures/boards/test-sensor.toml firmware/tools/gen_board.py $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/gen_board.py $< $@
+$(BUILD)/fw/node-sensor-test: tests/c/node_sensor_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testsensor.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testsensor.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_sensor_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# ---- The tables that hold a board's capabilities (tests/test_node_caps.py) and the owners of a blob's bytes (tests/test_blob_store.py), on a board that declares every kind.
+# node-caps-test includes node_core.c and links apphost.c for its table alone: the sections of the rest of that file are dropped by the linker.
+$(BUILD)/gen/board_testfull.h: tests/fixtures/boards/test-full.toml firmware/tools/gen_board.py firmware/ew_system/CAPGATE.toml $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/gen_board.py $< $@
+SYS_TEST_HDR = $(BUILD)/gen/board_testfull.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h $(wildcard firmware/ew_system/*.h)
+SYS_TEST_FLAGS = -std=gnu11 -O2 -Wall -Wextra -Werror -DBOARD_HEADER='"board_testfull.h"' -DEW_CAPS_HEADER='"board_testfull_caps.h"' -Ifirmware/node_core -Ifirmware/ew_system -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen \
+  -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include -Ideps/lua/src
+$(BUILD)/fw/node-caps-test: tests/c/node_caps_test.c $(FW_CORE_SRC) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections tests/c/node_caps_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c capture.c ew_cbor.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c node_scene.c) scene/weave_scene.c scene/font_data.c
+$(BUILD)/fw/blob-test: $(BLOB_TEST_SRC) $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) $(BLOB_TEST_SRC) -o $@
 
 # sys.firmware.last_crash / ack_crash and the way the manifest declares them (tests/test_node_crash.py); the driver includes node_core.c itself, like the one above
 $(BUILD)/fw/node-crash-test: tests/c/node_crash_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testmono.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
@@ -156,6 +183,13 @@ $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtim
 $(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# ---- The system chrome (status bar, title row, banner) as the items it adds to a scene, for a given shell (tests/test_ew_chrome.py): the real chrome.c and scene_compose.c on stubs
+CHROME_SRC = firmware/ew_system/chrome.c firmware/ew_system/scene_compose.c firmware/ew_system/ew_cbor.c firmware/node_core/node_cbor.c firmware/ew_font/ew_font.c
+$(BUILD)/fw/chrome-test: tests/c/chrome_test.c $(CHROME_SRC) $(wildcard firmware/ew_system/*.h) firmware/node_core/node_core.h firmware/ew_font/ew_font.h $(BUILD)/rt_embed.c $(LUA_OBJS) $(BUILD)/gen/weave_contract.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ifirmware/ew_system -Ifirmware/node_core -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include -Ideps/lua/src \
+	  tests/c/chrome_test.c $(CHROME_SRC) $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic

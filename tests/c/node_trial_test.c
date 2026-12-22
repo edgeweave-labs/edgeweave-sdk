@@ -71,6 +71,9 @@ static char woke_hex[2048];
 static int gate_on = 1;
 static unsigned connects;
 static int connect_ok;
+static int p_ota_begin(void *c, uint32_t n) { (void)c; (void)n; return -1; }
+static int p_ota_write(void *c, uint32_t off, const uint8_t *b, size_t n) { (void)c; (void)off; (void)b; (void)n; return -1; }
+static int p_ota_one(void *c) { (void)c; return -1; }
 static int p_connect(void *c) { (void)c; ++connects; return connect_ok ? 0 : -1; }
 static int p_net_gate(void *c, int timeout_ms) { (void)c; (void)timeout_ms; return gate_on; }
 static int p_net_fail(void *c) { (void)c; return conn_reason; }
@@ -243,6 +246,7 @@ static void boot(int mode, const char *reset)
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake;
     plat.deep_sleep = p_sleep;
+    plat.ota_begin = p_ota_begin; plat.ota_write = p_ota_write; plat.ota_finish = p_ota_one; plat.ota_boot_factory = p_ota_one;      /* a board with two slots and a rescue image: it declares every method of sys.firmware */
     plat.log_tail = p_log_tail;
     if (capture_log) {
         plat.log = p_log;

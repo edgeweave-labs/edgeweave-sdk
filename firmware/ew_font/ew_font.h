@@ -1,6 +1,7 @@
-/* ew_font：EWF1 點陣字型檔的讀取、斷行與點陣化（可攜 C，沒有 heap 配置，沒有平台標頭）。
+/* ew_font：EWF1／EWF2 點陣字型檔的讀取、斷行與點陣化（可攜 C，沒有 heap 配置，沒有平台標頭）。
  *
- * 檔案格式與產生工具見 tools/ewfont.py。字型資料可以放在 flash（mmap 唯讀），這裡一個位元組都不複製；
+ * EWF1 的格式與產生工具見平台的 tools/ewfont.py；EWF2 是同一份內容緊排（無損，標準字集約小兩成），由 firmware/tools/ewf_pack.py 從 EWF1 轉出，格式寫在那裡。
+ * 字型資料可以放在 flash（mmap 唯讀），這裡一個位元組都不複製；
  * 所有輸出緩衝都由呼叫者提供，放不下就回 EW_FONT_E_TOO_LARGE、不寫越界。
  * 斷行規則和 sim/raster.py 的 wrap_lines 完全一樣（tests/data/raster_wrap_vectors.json 兩邊共用），不含避頭點（Hub 也沒有）。
  */
@@ -15,7 +16,7 @@ extern "C" {
 #endif
 
 #define EW_FONT_OK 0
-#define EW_FONT_E_BAD (-1)        /* 檔案不是 EWF1、截斷、字表或點陣指出檔外、碼點沒有遞增 */
+#define EW_FONT_E_BAD (-1)        /* 檔案不是 EWF1／EWF2、截斷、字表或點陣指出檔外、碼點沒有遞增 */
 #define EW_FONT_E_TOO_LARGE (-2)  /* 輸出緩衝放不下 */
 #define EW_FONT_E_ARG (-3)
 
@@ -24,13 +25,14 @@ typedef struct {
     const uint8_t *bitmaps;  /* 點陣區起點 */
     uint32_t n;              /* 字數 */
     uint16_t px, ascent, descent;
+    uint16_t packed;         /* 1＝EWF2：字表一筆 10 bytes，點陣各列緊接、不補齊到位元組 */
 } ew_font;
 
 typedef struct {
     uint32_t cp;
     uint8_t adv, w, h;
     int8_t x_off, y_off;     /* 點陣左上角相對「筆位置、行盒頂端」的位移 */
-    const uint8_t *bits;     /* 1 bpp、MSB 在左、每列補齊到整個位元組；w＝h＝0 時為 NULL */
+    const uint8_t *bits;     /* 1 bpp、MSB 在左；每列佔 EWF1 補齊到整個位元組、EWF2 剛好 w 個位元；w＝h＝0 時為 NULL */
 } ew_glyph;
 
 /* 驗檔頭、字表與每個字的點陣範圍；通過後 ew_font_find 與 ew_text_* 不會讀到 [data, data+len) 之外。 */

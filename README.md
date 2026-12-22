@@ -10,6 +10,7 @@ The shared foundation of the EdgeWeave platform and of every device that talks t
 | `scene/` | The scene validator and renderer (C), the fonts, the Python binding |
 | `firmware/node_core/` | The portable node core every device firmware is built on |
 | `firmware/idf/common/` | ESP-IDF components shared by all boards (Molt glue, framebuffer store, runtime port) |
+| `firmware/idf/kit/` | The ESP-IDF project of a board, generated from its profile, and an example node that builds for every ESP32 family ([which boards, and how to add one](docs/design/board-support.md)) |
 | `firmware/host/` | The Linux platform layer of the node core (used by tests and the simulator) |
 | `firmware/ew_font/`, `firmware/fonts/` | Offline bitmap-font reader and its licence |
 | `firmware/ew_system/` | The generic device system layer: app host, permissions, store, chrome, soft keys, power policy |
@@ -27,6 +28,7 @@ cd edgeweave-sdk
 make          # contract files, scene/runtime shared libraries and host builds
 make test     # the SDK's own tests; no Hub, no board, no platform needed
 make check-clean
+make matrix   # with ESP-IDF 5.5 in the environment: the example node for every chip
 ```
 
 Needs `git`, `gcc`, `make`, Python 3.11+ (`/usr/bin/python3`; `make PY=python3` otherwise). Build output goes to `build/` (`make BUILD=/path` or `EDGEWEAVE_BUILD=/path` to move it).

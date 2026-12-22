@@ -14,6 +14,8 @@ import re
 import tomllib
 from pathlib import Path
 
+from contract import chips
+
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = ROOT / "contract" / "board-profile.schema.json"
 STATUSES = ("draft", "verified")
@@ -197,6 +199,31 @@ def validate(data, contract_=None):
     if data.get("status") == "verified" and data.get("todo"):
         out.append(problem("status", "verified_with_todo", count=len(data["todo"])))
     out += _consistency(data)
+    out += _chip_rules(data)
+    return out
+
+
+def _chip_rules(data):
+    """What the profile says about memory, links and console against what the chip has (contract/chips.toml). A chip this SDK does not know is a problem only for a board that is flashed: a model for the
+    simulator may be ahead of the firmware."""
+    chip = data.get("chip")
+    if not isinstance(chip, str) or not chips.is_firmware(chip):
+        return []
+    if not chips.known(chip):
+        return [problem("chip", "unknown_chip", chip=_short(chip), known=", ".join(sorted(chips.load())))] if isinstance(data.get("device"), dict) else []
+    c = chips.load()[chip]
+    fw = data.get("firmware") if isinstance(data.get("firmware"), dict) else {}
+    no = lambda path, what: problem(path, "not_on_chip", chip=c["name"], what=what)
+    out = []
+    if isinstance(data.get("psram_mb"), int) and data["psram_mb"] > 0 and not c["psram"]:
+        out.append(no("psram_mb", "PSRAM"))
+    elif fw.get("psram") in ("quad", "octal", "hex") and fw["psram"] not in c["psram"]:
+        out.append(no("firmware.psram", "%s PSRAM" % fw["psram"]))
+    for i, link in enumerate(fw["links"] if isinstance(fw.get("links"), list) else []):
+        if link in ("wifi", "ethernet", "ble") and link not in c["links"]:
+            out.append(no("firmware.links[%d]" % i, link))
+    if fw.get("console") in ("usb_serial_jtag", "usb_otg") and fw["console"].replace("usb_", "", 1) not in c["usb"]:
+        out.append(no("firmware.console", fw["console"]))
     return out
 
 

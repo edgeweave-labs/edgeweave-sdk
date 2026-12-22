@@ -41,6 +41,7 @@ static const sys_item k_sys[EW_SYSSET_COUNT] = {
     {"sync", "同步", EW_SYNC_MODES, EW_SYNC_DEFAULT, {"即時", "每 15 分鐘", "每小時"}},   /* 選項編號＝EW_SYNC_*（power_policy.h）；週期的數字只在 ew_power_sync_period_ms */
     {"notify", "要我決定的", 2, 0, {"震動", "不震"}},
     {"update", "更新方式", 2, EW_UPDATE_AUTO, {"自動", "先問我"}},   /* 選項編號＝EW_UPDATE_*；行為在 ew_update.c（ew_system_ota_ask） */
+    {"lockshow", "鎖定畫面", EW_LOCKSHOW_MODES, EW_LOCKSHOW_CLOCK, {"時鐘", "省電"}},   /* 選項編號＝EW_LOCKSHOW_*；行為在 lockscreen.c（時鐘區塊）與 power_policy.c（待機睡眠計時） */
 };
 static const unsigned k_ghost_scale_pct[3] = {200u, 100u, 50u};   /* 殘影清除 少／平衡／多：殘影債門檻（板子宣告的 ghost_low、ghost_hard）的比例；少＝門檻放寬一倍、少洗，多＝減半、多洗 */
 static const unsigned k_standby_min[3] = {1u, 3u, 10u};
@@ -359,6 +360,11 @@ unsigned ew_system_standby_min(const ew_system *s)
 int ew_system_sync_mode(const ew_system *s)
 {
     return (int)(s->sysset[EW_SYSSET_SYNC] % EW_SYNC_MODES);
+}
+
+int ew_system_lockshow(const ew_system *s)
+{
+    return (int)(s->sysset[EW_SYSSET_LOCKSHOW] % EW_LOCKSHOW_MODES);
 }
 
 unsigned ew_system_ghost_scale_pct(const ew_system *s)

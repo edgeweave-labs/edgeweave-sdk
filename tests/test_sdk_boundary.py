@@ -68,7 +68,8 @@ class SdkBoundary(unittest.TestCase):
         """Board profiles and board layers belong to board packs: this repository has no boards/ and no per-board ESP-IDF project."""
         self.assertFalse((ROOT / "boards").exists())
         idf = ROOT / "firmware" / "idf"
-        self.assertEqual(sorted(p.name for p in idf.iterdir() if p.is_dir()), ["common"])
+        self.assertEqual(sorted(p.name for p in idf.iterdir() if p.is_dir()), ["common", "kit"])       # kit: what every board's project shares, and an example without a board
+        self.assertEqual([str(p.relative_to(ROOT)) for p in idf.rglob("*") if p.name in ("board.toml", "partitions.csv", "sdkconfig.defaults", "sdkconfig")], [])
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ platform ignores them).
 | `id` | text, `^[a-z0-9][a-z0-9._-]*$`, up to 64 | yes | The model id. It is also the file name (`<id>.toml`) and what `weave sim`, `weave device build` and the workbench call the model. | everything |
 | `name` | text, 1–80 | yes | Name shown to people. | workbench, `weave board list` |
 | `chip` | text, `^[a-z0-9_-]+$` | yes | Chip family: `esp32s3`, `esp32c6`, ... `host` marks a service node that runs on the computer (it is started with the simulated devices and used as a stand-in for capabilities), `none` a made-up simulated board. | pre-install simulation check, workbench field, firmware builds |
-| `flash_mb`, `psram_mb` | integer 0–4096 | no | Memory sizes in MB (0 when not applicable). | documentation, firmware notes |
+| `flash_mb`, `psram_mb` | integer 0–4096 | no | Memory sizes in MB (0 when not applicable). A generated build takes the flash size, the partition table and the support level of the board from them ([board-support.md](../design/board-support.md)). | `firmware/tools/board_build.py`, the system layer |
 | `source` | text | no | Free text: where the data comes from (document, revision). The structured form is `[sources]` below; both may exist. | people |
 | `revision` | text | no | The hardware revision the data is about, for example `V1.2`. Data of different revisions is never mixed: look the revision up first, then use that revision's documents only. | people, the AI import (later) |
 | `homepage` | text, starts with `http://` or `https://` | no | Product or documentation page. | workbench |
@@ -36,6 +36,7 @@ platform ignores them).
 | `conflicts` | array of tables | no | `[[conflicts]]`: fields the documents disagree on, with what every document says. The field is also in `todo`. | model library |
 | `pins` | table of tables | no | Pins and on-board parts grouped by what they belong to (`[pins.epd]`, `[pins.i2c]`, ...). Values are GPIO numbers (integers; `-1` = not connected), or text for things that are not a plain GPIO (`"TCA9555 P0.3"`); one more level of table is allowed (`[pins.i2c.addr]`). | firmware generation and the tests that compare the firmware headers with this file |
 | `i2c_scan` | array of tables | no | `[[i2c_scan]]` with `name`, `sda`, `scl`: I2C pin pairs the firmware scans at boot. | `firmware/tools/gen_board.py` |
+| `firmware` | table | no | What the firmware build cannot work out from the chip and the memory sizes: see [`[firmware]`](#firmware). | `firmware/tools/board_build.py` |
 | `device` | table | no | What `weave device` needs to build, flash and back up a real board: see [`[device]`](#device). A board without a firmware (a simulated or a host board) has none. | `weave device ...` |
 | `capability` | array of tables | yes, at least one | What the board can do. | simulated devices, deploy checks, workbench |
 
@@ -71,6 +72,8 @@ usb_by_id  = "usb-1a86_USB_Serial"
 | `spec` | table | depends on the kind | The kind's own fields, written as `[capability.spec]` under the capability. Checked against the contract: an unknown field or a value of the wrong type is an error. For `display.scene` and `input.touch` every non-optional field of the contract is required, because the board file is the only place that says how big the screen is. Other kinds may leave fields out (the simulated device fills in its own defaults). |
 | `system_elements` | integer 0–1024 | no | Only for `display.scene`. How many scene elements the node renders **on top of** `spec.max_elements`, for what the device's own system layer adds to the app's scene (the room of an overlay, [capability-gating.md](../design/capability-gating.md)). Apps and the Hub read only `spec.max_elements`; the node's own capacity (`NODE_MAX_ELEMENTS`, the board layer's `node_limits.h`) has to hold both. Default 0. |
 
+A board without a screen has no `display.scene`; its node needs no framebuffer.
+
 Example of a screen:
 
 ```toml
@@ -87,6 +90,27 @@ kind = "display.scene"
   refresh = "slow"            # slow = full-page refresh (e-paper), fast = LCD
   sleepy = false
 ```
+
+### `[firmware]`
+
+What the SDK's firmware build has to be told, because neither the chip nor the memory sizes say it. Every key has a default, and most boards need no such table. What a chip has is in
+[`contract/chips.toml`](../../contract/chips.toml); a value the chip of this board does not have is an error of the profile (`not_on_chip`), as is `psram_mb` on a chip that cannot have PSRAM. A board with a `[device]` table whose
+`chip` is not in that file is an error too (`unknown_chip`); a board for the simulator may name any chip.
+
+| field | type | default | meaning |
+| --- | --- | --- | --- |
+| `links` | list of `"wifi"`, `"ethernet"`, `"ble"` | Wi-Fi when the chip has it, else the chip's first link | How this board reaches the Hub, best first. Only these are compiled. Ethernet needs a PHY on the board, so it is only used when it is listed. |
+| `psram` | `"quad"`, `"octal"`, `"hex"` or `"off"` | the one mode of the chip | Which kind of PSRAM `psram_mb` is. Needed on an ESP32-S3, which can have two kinds. `"off"`: it is on the board and the firmware does not use it. |
+| `console` | `"usb_serial_jtag"`, `"usb_otg"` or `"uart"` | the built-in USB serial of the chip, else UART 0 | Where the log goes. |
+
+```toml
+[firmware]
+links = ["wifi", "ble"]
+psram = "octal"
+```
+
+`firmware/tools/gen_board.py board.toml <out>/board_<key>.h --build` writes the build files that follow from the profile next to the header (sdkconfig, partition table, capacities, pin macros, CMake facts), and
+`firmware/tools/board_build.py check board.toml sdkconfig.defaults` says where a hand-written sdkconfig disagrees with the profile.
 
 ## Status, todo and sources
 

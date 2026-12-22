@@ -64,6 +64,13 @@ class Node:
         self.proc.stdin.write("mic_drip %d\n" % (1 if on else 0))
         self.proc.stdin.flush()
 
+    def send(self, line):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def drivers(self):
+        return self.ask("drivers", until="drivers")[-1]
+
     def close(self):
         try:
             self.proc.stdin.write("quit\n")
@@ -192,6 +199,72 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(out.get("ok"), True)
         rc, out, _ = self.n.call("speaker", "set_volume", percent=101)
         self.assertEqual(out.get("ok"), False)
+
+    # ---- a playback has an end, and a driver that fails ends what it did (contract: SpeakerEnded, MicEnded)
+
+    def ended(self, pubs, cap):
+        return [cbor.loads(bytes.fromhex(p["cbor"]))["why"] for p in pubs if p["cap"] == cap and p["data"] == "ended"]
+
+    def test_a_playback_without_more_chunks_ends_with_done_and_the_next_one_starts_at_zero(self):
+        for seq in range(2):
+            self.n.call("speaker", "chunk", seq=seq, pcm=samples(0, 10))
+        self.n.tick(400)
+        _, out, pubs = self.n.call("speaker", "chunk", seq=2, pcm=samples(0, 10))          # a gap that is shorter than the idle time: still the same playback
+        self.assertEqual((out.get("received"), self.ended(pubs, "speaker")), (3, []))
+        self.n.tick(600)
+        _, out, pubs = self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))
+        self.assertEqual(self.ended(pubs, "speaker"), ["done"])
+        self.assertEqual(out, {"ok": True, "received": 1})
+        self.assertEqual(self.n.drivers()["spk_stops"], 1)
+
+    def test_a_playback_that_was_stopped_reports_no_end(self):
+        self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))
+        _, _, pubs = self.n.call("speaker", "stop")
+        self.n.tick(5000)
+        _, _, later = self.n.call("speaker", "play")
+        self.assertEqual(self.ended(pubs + later, "speaker"), [])
+
+    def test_a_speaker_that_fails_ends_the_playback_with_error(self):
+        self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))
+        self.n.send("broken 1")
+        _, out, pubs = self.n.call("speaker", "chunk", seq=1, pcm=samples(0, 10))
+        self.assertIn("speaker_failed", out["error"])
+        self.assertEqual(self.ended(pubs, "speaker"), ["error"])
+        self.n.send("broken 0")
+        self.assertEqual(self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))[1], {"ok": True, "received": 1})
+
+    def test_a_recording_takes_the_line_from_a_playback(self):
+        self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))
+        _, out, pubs = self.n.call("mic", "start", max_seconds=5)
+        self.assertEqual((out.get("ok"), self.ended(pubs, "speaker")), (True, ["preempted"]))
+        self.assertEqual(self.n.drivers()["spk_stops"], 1)
+
+    def test_a_microphone_that_fails_ends_the_recording_with_error(self):
+        self.n.call("mic", "start", max_seconds=5)
+        self.n.send("broken 1")
+        _, out, pubs = self.n.call("mic", "read")
+        self.assertIn("mic_failed", out["error"])
+        self.assertEqual(self.ended(pubs, "mic"), ["error"])
+        self.assertEqual(self.n.drivers()["mic_on"], 0)
+        self.assertIn("not_recording", self.n.call("mic", "read")[1]["error"])
+        self.n.send("broken 0")
+        self.assertEqual(self.n.call("mic", "start", max_seconds=5)[1].get("ok"), True)
+
+    def test_every_wait_of_the_contract_is_taken_and_the_node_never_blocks_its_link_that_long(self):
+        self.n.call("mic", "start", max_seconds=5)
+        self.n.drip(False)
+        self.assertEqual(self.n.call("mic", "read", timeout_ms=30000)[1], {"ok": True, "timeout": True})
+        self.assertEqual(self.n.drivers()["mic_waited"], 5000)
+        self.assertFalse(self.n.call("mic", "read", timeout_ms=30001)[1]["ok"])
+
+    def test_a_lost_link_closes_the_microphone_and_the_speaker(self):
+        self.n.call("speaker", "chunk", seq=0, pcm=samples(0, 10))
+        self.n.send("round")
+        self.assertEqual(self.n.drivers()["spk_stops"], 1)
+        self.n.call("mic", "start", max_seconds=3600)
+        self.n.send("round")
+        self.assertEqual(self.n.drivers()["mic_on"], 0)
+        self.assertIn("not_recording", self.n.call("mic", "read")[1]["error"])
 
 
 if __name__ == "__main__":

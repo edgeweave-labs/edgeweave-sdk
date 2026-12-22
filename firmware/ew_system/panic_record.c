@@ -3,10 +3,12 @@
 #include <stdio.h>
 #include <string.h>
 
-static const struct {
+typedef struct {
     uint32_t cause;
     const char *name;
-} k_causes[] = {
+} cause_name;
+
+static const cause_name k_causes[] = {
     {0, "IllegalInstruction"}, {1, "Syscall"}, {2, "InstructionFetchError"}, {3, "LoadStoreError"}, {4, "Level1Interrupt"},
     {5, "Alloca"}, {6, "IntegerDivideByZero"}, {8, "Privileged"}, {9, "LoadStoreAlignment"}, {12, "InstrPIFDataError"},
     {13, "LoadStorePIFDataError"}, {14, "InstrPIFAddrError"}, {15, "LoadStorePIFAddrError"}, {16, "InstTLBMiss"},
@@ -14,16 +16,48 @@ static const struct {
     {25, "LoadStoreTLBMultiHit"}, {26, "LoadStorePrivilege"}, {28, "LoadProhibited"}, {29, "StoreProhibited"},
 };
 
+/* mcause of a synchronous exception (RISC-V privileged architecture, table of machine cause values) */
+static const cause_name k_mcauses[] = {
+    {0, "InstrAddrMisaligned"}, {1, "InstrAccessFault"}, {2, "IllegalInstruction"}, {3, "Breakpoint"}, {4, "LoadAddrMisaligned"}, {5, "LoadAccessFault"},
+    {6, "StoreAddrMisaligned"}, {7, "StoreAccessFault"}, {8, "EcallU"}, {9, "EcallS"}, {11, "EcallM"},
+};
+
 const char *ew_panic_cause_name(uint32_t cause)
 {
+    const int riscv = (cause & EW_PANIC_RISCV_FLAG) != 0u;
+    const cause_name *t = riscv ? k_mcauses : k_causes;
+    const unsigned n = riscv ? (unsigned)(sizeof(k_mcauses) / sizeof(k_mcauses[0])) : (unsigned)(sizeof(k_causes) / sizeof(k_causes[0]));
     unsigned i;
 
-    for (i = 0; i < sizeof(k_causes) / sizeof(k_causes[0]); ++i) {
-        if (k_causes[i].cause == cause) {
-            return k_causes[i].name;
+    for (i = 0; i < n; ++i) {
+        if (t[i].cause == (cause & ~EW_PANIC_RISCV_FLAG)) {
+            return t[i].name;
         }
     }
     return "cause";
+}
+
+uint32_t ew_panic_scan_stack(const uint8_t *stack, uint32_t size, const uint32_t *ranges, uint32_t nranges, uint32_t *bt, uint32_t have, uint32_t cap)
+{
+    uint32_t i, r;
+
+    if (stack == NULL || ranges == NULL || bt == NULL) {
+        return have;
+    }
+    for (i = 0; i + 4u <= size && have < cap; i += 4u) {
+        const uint32_t w = (uint32_t)stack[i] | ((uint32_t)stack[i + 1u] << 8) | ((uint32_t)stack[i + 2u] << 16) | ((uint32_t)stack[i + 3u] << 24);
+
+        if ((w & 1u) != 0u || (have != 0u && bt[have - 1u] == w)) {
+            continue;
+        }
+        for (r = 0; r < nranges; ++r) {
+            if (w >= ranges[2u * r] && w < ranges[2u * r + 1u]) {
+                bt[have++] = w;
+                break;
+            }
+        }
+    }
+    return have;
 }
 
 /* 任務名稱、sha 之類來自外部的字串只留安全字元（英數、底線、橫線、點），其他換成 ?：一行 log 不能被它們弄亂 */
@@ -56,7 +90,7 @@ int ew_panic_format(const ew_panic_in *in, char lines[][EW_PANIC_LINE], int max)
     safe(task, sizeof(task), in->task);
     safe(reset, sizeof(reset), in->reset);
     safe(sha, sizeof(sha), in->app_sha);
-    snprintf(lines[n++], EW_PANIC_LINE, "task=%s cause=%u %s pc=0x%08x vaddr=0x%08x reset=%s app=%s", task, (unsigned)in->cause,
+    snprintf(lines[n++], EW_PANIC_LINE, "task=%s cause=%u %s pc=0x%08x vaddr=0x%08x reset=%s app=%s", task, (unsigned)(in->cause & ~EW_PANIC_RISCV_FLAG),
              ew_panic_cause_name(in->cause), (unsigned)in->pc, (unsigned)in->vaddr, reset, sha);
     depth = in->depth > EW_PANIC_BT_MAX ? EW_PANIC_BT_MAX : in->depth;
     if (depth == 0u) {
@@ -72,6 +106,9 @@ int ew_panic_format(const ew_panic_in *in, char lines[][EW_PANIC_LINE], int max)
 
         for (j = i; j < depth && j < i + EW_PANIC_BT_PER_LINE; ++j) {
             used += (size_t)snprintf(p + used, EW_PANIC_LINE - used, " 0x%08x", (unsigned)in->bt[j]);
+        }
+        if (i == 0u && (in->cause & EW_PANIC_RISCV_FLAG) != 0u && used + 8u < EW_PANIC_LINE) {
+            used += (size_t)snprintf(p + used, EW_PANIC_LINE - used, " (scan)");
         }
         if (i == 0u && in->corrupted && used + 14u < EW_PANIC_LINE) {
             snprintf(p + used, EW_PANIC_LINE - used, " (corrupted)");
