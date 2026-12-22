@@ -815,12 +815,12 @@ int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_
 
 /* ---- ui task：真正動 app 目錄的三件事 */
 
-static void note(ew_system *s, const char *what, const char *name, const char *version)
+static void note(ew_system *s, const char *what, const char *name, const char *text)
 {
     char title[80], detail[120];
 
     snprintf(title, sizeof(title), "%s %s", what, name);
-    snprintf(detail, sizeof(detail), "%s", version != NULL && version[0] != '\0' ? version : "");
+    snprintf(detail, sizeof(detail), "%s", text != NULL ? text : "");
     ew_system_notify_post(s, "info", title, detail);
 }
 
@@ -880,24 +880,31 @@ static int do_rollback(ew_system *s, char *why, size_t wc, int store)
     return 0;
 }
 
-static void do_remove(ew_system *s)
+/* 0＝移除了（*left：有檔案沒刪掉，下次開機再刪），-1＝至少一個儲存上的它還在 */
+static int do_remove(ew_system *s, char *why, size_t wc, int *left)
 {
     unsigned st;
 
     for (st = 0; st < EW_STORE_COUNT; ++st) {
         const ew_fs *fs = store_fs(s, (int)st);
         if (fs != NULL) {
-            (void)discard(s, fs, s->inst.id, ".prev");        /* 先丟上一版：中途斷電留下的是還在的 app，不是被放回來的上一版 */
-            (void)discard(s, fs, s->inst.id, "");
+            const int prev = discard(s, fs, s->inst.id, ".prev");      /* 先丟上一版：中途斷電留下的是還在的 app，不是被放回來的上一版 */
+            const int base = prev >= 0 ? discard(s, fs, s->inst.id, "") : -1;
+            if (base < 0) {
+                snprintf(why, wc, "write_failed: cannot remove the app from the %s storage", k_store_name[st]);
+                return -1;
+            }
+            *left |= prev > 0 || base > 0;
         }
     }
+    return 0;
 }
 
 void ew_install_step(ew_system *s)
 {
     ew_inst *in = &s->inst;
     char why[96] = "", name[40] = "", version[24] = "";
-    int rc = 0, was_update = 0, src = 0, has_prev = 0, was_front = 0;
+    int rc = 0, was_update = 0, src = 0, has_prev = 0, was_front = 0, left = 0;
     int op;
     const ew_app_def *d;
 
@@ -923,10 +930,14 @@ void ew_install_step(ew_system *s)
             snprintf(why, sizeof(why), "not_installed: no such app");
         }
     } else {
-        do_remove(s);
+        rc = do_remove(s, why, sizeof(why), &left);
     }
     if (rc != 0) {
         ew_logf(s, "install: %s %s failed: %s", k_op_name[op], in->id, why);
+        ew_appcat_rescan(s);                               /* 做到一半失敗的也動過資料夾（上一版可能已經丟了）：目錄照現在的樣子 */
+        if (op == OP_REMOVE) {
+            note(s, "沒有移除", name[0] != '\0' ? name : in->id, "儲存寫不進去，它還在");
+        }
         ew_lock(s);
         in->state = INST_FAILED;
         snprintf(in->res_op, sizeof(in->res_op), "%s", k_op_name[op]);
@@ -950,7 +961,7 @@ void ew_install_step(ew_system *s)
     }
     d = ew_app_find(s, in->id);
     if (op == OP_REMOVE) {
-        note(s, "已移除", name[0] != '\0' ? name : in->id, NULL);
+        note(s, "已移除", name[0] != '\0' ? name : in->id, left ? "有檔案沒刪掉，下次開機再刪" : NULL);
     } else if (d != NULL) {
         snprintf(version, sizeof(version), "%s", d->version);
         snprintf(name, sizeof(name), "%s", d->name);

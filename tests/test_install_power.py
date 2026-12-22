@@ -193,6 +193,82 @@ class ThePowerGoes(Case):
         self.every_cut([(SD, "notes", V2), (SD, "notes.prev", V1)], lambda d: ask(d, "remove", "notes"), check)
 
 
+class AStorageThatDoesNotWrite(Case):
+    """One change of the storage fails, or every change from one on (a card that has become read only)."""
+
+    def every_failure(self, before, action, check):
+        d = self.d
+        for n in (1, 1000):
+            k = 0
+            while True:
+                self.lay(*before)
+                d("boot")
+                d("fail %d %d" % (k, n))
+                told = action(d)
+                hit = d("changes")["changes"] > k
+                now = self.whole()
+                d("fail -1 0")
+                d("boot")
+                with self.subTest(fails_from=k, how_many=n):
+                    check(told, now, self.seen(), n)
+                if not hit:
+                    break
+                k += 1
+            self.assertGreater(k, 2)
+
+    def whole(self):
+        """The version of the app the catalogue has at this moment; its files are all there."""
+        a = self.d("apps").get("notes")
+        if a is None or "notes" not in self.d.folders(a[0]):
+            self.assertIsNone(a, "the catalogue has an app that is not there")
+            return None
+        files = self.d.folders(a[0])["notes"]
+        self.assertIn(files, (V1, V2))
+        return "1.0" if files == V1 else "2.0"
+
+    def test_an_app_is_removed_or_it_says_that_it_is_not(self):
+        def check(told, now, after, n):
+            if told["state"] == "done":
+                self.assertEqual((now, after), (None, {}))
+            else:
+                self.assertEqual((told["state"], told["error"].split(":")[0], now, after[SD, ""]), ("failed", "write_failed", "2.0", "2.0"))
+        self.every_failure([(SD, "notes", V2), (SD, "notes.prev", V1)], lambda d: ask(d, "remove", "notes"), check)
+
+    def test_its_data_goes_with_it_and_not_before(self):
+        for k in range(12):
+            self.lay((SD, "notes", V2), (SD, "notes.prev", V1))
+            self.d("boot")
+            self.d("fail %d 1000" % k)
+            self.d("ask remove notes")
+            r = self.d("step")
+            self.assertEqual(r["dropped"], 1 if self.d.call("status")["state"] == "done" else 0)
+            self.assertNotIn("notes" if r["dropped"] else "", self.d("apps"))
+            self.assertIn("沒有移除" if not r["dropped"] else "已移除", r["notice"])
+
+    def test_an_update_says_what_happened(self):
+        def check(told, now, after, n):
+            if told["state"] == "done":
+                self.assertEqual((now, after[SD, ""]), ("2.0", "2.0"))
+            elif n == 1:
+                self.assertEqual((told["state"], now, after[SD, ""]), ("failed", "1.0", "1.0"))
+            else:                                            # nothing can be written any more, not even to put the old one back: the start does it
+                self.assertEqual(told["state"], "failed")
+                self.assertIn(now, ("1.0", None))
+                self.assertIn(after[SD, ""], ("1.0", "2.0"))
+        self.every_failure([(SD, "notes", V1)], lambda d: install(d, "notes", V2), check)
+
+    def test_a_rollback_says_what_happened(self):
+        def check(told, now, after, n):
+            if told["state"] == "done":
+                self.assertEqual((now, after[SD, ""]), ("1.0", "1.0"))
+            elif n == 1:
+                self.assertEqual((told["state"], now, after[SD, ""]), ("failed", "2.0", "2.0"))
+            else:
+                self.assertIn(now, ("2.0", None))
+                self.assertEqual(after[SD, ""], "2.0")
+        self.every_failure([(SD, "notes", V2), (SD, "notes.prev", V1)], lambda d: ask(d, "rollback", "notes"), check)
+
+
 class TheStartAfterACut(Case):
     def test_everything_arrived_but_nobody_confirmed_it(self):
         """The manifest is the first file that is sent: that it is there says nothing."""
