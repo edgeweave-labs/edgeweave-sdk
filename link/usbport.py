@@ -15,6 +15,8 @@ class PortBusy(OSError):
 
 
 class Port:
+    STALL_S = 5.0                   # nothing was taken for this long: nobody reads the line on the device
+
     def __init__(self, path):
         self.path = path
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -44,10 +46,13 @@ class Port:
         return data
 
     def write(self, data):
+        """TimeoutError when the device is there and takes nothing: the chip's USB port holds the line while no program on the device reads it. What is still queued is dropped, or closing the port would wait for
+        it (30 s on Linux). Any other OSError: the device went away."""
         view = memoryview(data)
         while view:
-            if not select.select([], [self.fd], [], 5.0)[1]:
-                raise OSError(errno.ETIMEDOUT, "the device does not take anything", self.path)
+            if not select.select([], [self.fd], [], self.STALL_S)[1]:
+                termios.tcflush(self.fd, termios.TCOFLUSH)
+                raise TimeoutError(errno.ETIMEDOUT, "the device does not take anything", self.path)
             view = view[os.write(self.fd, view):]
 
     def close(self):

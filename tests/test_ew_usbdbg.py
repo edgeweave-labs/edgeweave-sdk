@@ -1,10 +1,14 @@
 """The USB debug line protocol: the device's engine (firmware/ew_system/ew_usbdbg.c, pure C, driven through ctypes) against the host's (link/usbdebug.py). Both sides are the ones that ship.
 The line shares the serial console with the log: a frame is found between log lines, a damaged frame is refused and asked for again, and nothing is taken from a log line."""
 import ctypes
+import os
 import random
+import termios
+import tty
 import unittest
 
 from link import usbdebug as U
+from link.usbport import Port
 from tests.support import build
 
 LINE = 1200
@@ -183,6 +187,34 @@ class Acks(unittest.TestCase):
             r = U.Receiver(0x77)
             r.feed(buf.raw[:n])
             self.assertEqual(r.acks, [(3, bool(ok))])
+
+
+class NobodyReads(unittest.TestCase):
+    """The chip's own USB port while no program on the device reads it (Debug Mode not opened there): the port is there and takes nothing. A pty nobody reads does the same once it is full."""
+
+    def setUp(self):
+        self.master, slave = os.openpty()
+        tty.setraw(slave)
+        self.port = Port(os.ttyname(slave))
+        self.port.STALL_S = 0.05
+        self.addCleanup(os.close, slave)
+        self.addCleanup(os.close, self.master)
+        self.addCleanup(self.port.close)
+
+    def test_the_device_did_not_answer_and_the_cable_is_not_blamed(self):
+        with self.assertRaises(TimeoutError):
+            self.port.write(bytes(1 << 20))
+        with self.assertRaises(U.UsbDebugError) as cm:
+            while True:                                                           # the first small frames may still fit into the kernel's buffer
+                U.Client(self.port).call("usb.debug", "hello")
+        self.assertEqual(cm.exception.code, "no_answer")
+        self.assertIn("on this port", str(cm.exception))
+
+    def test_what_was_not_taken_is_dropped_so_that_closing_does_not_wait_for_it(self):
+        from unittest import mock
+        with mock.patch("link.usbport.termios.tcflush") as flush, self.assertRaises(TimeoutError):
+            self.port.write(bytes(1 << 20))
+        flush.assert_called_once_with(self.port.fd, termios.TCOFLUSH)
 
 
 if __name__ == "__main__":
