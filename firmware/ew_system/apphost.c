@@ -14,6 +14,9 @@
 
 static const char *const M_SHOW[] = {"show"};
 static const char *const M_STATUS[] = {"status"};
+#if EW_CAP_SYS_DEBUG
+static const char *const M_DEBUG[] = {"status", "enable", "disable"};
+#endif
 static const char *const M_RENDER[] = {"render"};
 static const char *const M_APPS[] = {"list", "launch", "stop"};
 static const char *const M_GET[] = {"get"};
@@ -167,6 +170,10 @@ void ew_apphost_build_caps(ew_system *s)
             add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_NOW, 1);   /* 唯讀的時鐘（T4）：系統 app 的狀態列用 */
         } else if (strcmp(d->kind, "sys.firmware") == 0) {
             add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_STATUS, 1);   /* 只讀 status：寫入與重開機不給 app */
+#if EW_CAP_SYS_DEBUG
+        } else if (strcmp(d->kind, "sys.debug") == 0 && s->node->plat.debug_status != NULL) {
+            add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_DEBUG, 3);     /* the switch on the settings page: this device's own, with or without a Hub */
+#endif
         }
     }
     add_cap(s, "text", "raster.text", k_empty_spec, sizeof(k_empty_spec), EW_PROV_RASTER, EW_ROLE_NONE, M_RENDER, 1);
@@ -804,11 +811,13 @@ static int do_call(ew_system *s, ew_pending *c)
             rlen = ew_result_not_supported(s, cap->kind, c->method);
             break;
         }
-        if (strcmp(cap->kind, "sys.debug") == 0 && strcmp(c->method, "enable") == 0 && !ew_caller_is_system(s)) {
-            /* 打開除錯模式是人在裝置上做的事（設定頁）：一個 app 不能替他開，開了 USB 線上的電腦就能控制這台 */
-            reply_error(s, c->id, "denied: sys.debug.enable: 只有設定頁可以打開除錯模式");
+#if EW_CAP_SYS_DEBUG
+        if (strcmp(cap->kind, "sys.debug") == 0 && strcmp(c->method, "status") != 0 && !ew_caller_is_system(s)) {
+            /* 開關除錯模式是人在裝置上做的事（設定頁）：一個 app 不能替他開，開了 USB 線上的電腦就能控制這台 */
+            reply_error(s, c->id, "denied: sys.debug: 只有設定頁可以開關除錯模式");
             return 0;
         }
+#endif
         if (c->args_len == 0) {
             memcpy(s->argbuf, empty_map, 1);
             alen = 1;
