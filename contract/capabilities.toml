@@ -1923,8 +1923,8 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
   [capability."hub.devices".methods.sim_add]
-  summary = "在 Hub 裡建一台模擬裝置（和實體裝置同一群，Hub 重啟後自己回來）。只給 board＝型號庫的型號 id（主機服務型號不行）：首頁的模擬裝置，owner 是空的，只裝正式版。帶 owner＝某個 App：這個 App 的試跑複製品，只跑它的草稿，不在首頁、不能安裝；來源是 clone_of（一台裝置：裝置群的實體或模擬裝置、或這個 App 自己的複製品，複製它的型號和感測值，不連到那台裝置）或 board（型號庫，只複製型號）。複製品放不下這個 App、App 沒有工作資料夾、或這個 App 已有 4 台時拒絕。name 不帶＝Hub 取名。"
-  args   = { board = "text?", name = "text?", owner = "text?", clone_of = "text?" }
+  summary = "在 Hub 裡建一台模擬裝置（和實體裝置同一群，Hub 重啟後自己回來）。只給 board＝型號庫的型號 id（主機服務型號不行）：首頁的模擬裝置，owner 是空的，只裝正式版。帶 owner＝某個 App：這個 App 的試跑複製品，只跑它的草稿，不在首頁、不能安裝；來源是 clone_of（一台裝置：裝置群的實體或模擬裝置、或這個 App 自己的複製品，複製它的型號和感測值，不連到那台裝置）或 board（型號庫，只複製型號）。複製品放不下這個 App、App 沒有工作資料夾、或這個 App 已有 4 台時拒絕。name 不帶＝Hub 取名。engine＝誰畫這台的畫面（SimEngine；不帶＝scene）；firmware 要先有這個型號的測試韌體，沒有就回 code no_firmware。"
+  args   = { board = "text?", name = "text?", owner = "text?", clone_of = "text?", engine = "SimEngine?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
 
   [capability."hub.devices".methods.sim_remove]
