@@ -475,23 +475,26 @@ LUA_API void (lua_setcstackend) (lua_State *L, const void *end);  /* edgeweave: 
 
 /*
 ** edgeweave: the meter. One count of the work of the program for the
-** whole state, whichever coroutine does it: 'f' is called after each
-** 'step' instructions, and by the functions of the libraries for the
-** work of their own loops (moving elements, matching a pattern), which
-** no instruction stands for, in units of about one instruction each. It
-** is not a hook: there is one for all coroutines, and it goes on where
-** hooks are off (message handlers and __close functions after an error
-** of a hook, finalizers).
+** whole state, whichever coroutine does it, in units of about one
+** instruction: each instruction, each call of a C function and each step
+** along a chain of __call is one, and lua_meter adds the steps of a loop
+** in C that no instruction stands for. After each 'step' units 'f' is
+** called with the units since the last time. It is not a hook: there is
+** one for all coroutines, and it goes on where hooks are off (message
+** handlers and __close functions after an error of a hook, finalizers).
 ** 'f' returns zero, or pushes one value and returns nonzero: the value is
 ** then raised as an error past the message handlers. Set it on the main
-** thread before there are coroutines; NULL = no meter. lua_meterstep
-** changes the step for all coroutines at once: with 1 every instruction
-** asks.
+** thread before there are coroutines; NULL = no meter.
+** lua_meter counts and may raise. lua_meterspend counts and never raises
+** (an allocator can call it): the next instruction or call asks.
+** lua_meterstep changes the step for all coroutines at once: with 1 every
+** unit asks.
 */
 typedef int (*lua_Meter) (lua_State *L, size_t units);
 LUA_API void (lua_setmeter) (lua_State *L, lua_Meter f, int step);
 LUA_API void (lua_meterstep) (lua_State *L, int step);
 LUA_API void (lua_meter) (lua_State *L, size_t units);
+LUA_API void (lua_meterspend) (lua_State *L, size_t units);
 
 struct lua_Debug {
   int event;

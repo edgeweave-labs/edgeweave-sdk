@@ -15,7 +15,7 @@ counts at the few points that all work passes through.
 | May miss something | Yes. A hole costs one app its process, or its user a restart | No |
 
 **On the Hub** the outer layer is a timer of the kernel in `weave-rt`, on the CPU time of the process, set in C around each turn: twice the limit of a turn plus 5 s. When it fires, the signal handler writes the reason to
-stderr and ends the process. The Hub is the parent: it sees the process end, writes `app_exit` with the status and the last lines of stderr, and takes the app off the list. Nothing in the Hub changes for this.
+stderr and ends the process (status 70). The Hub is the parent: it sees the process end, writes `app_exit` with the status and the last lines of stderr, and takes the app off the list. Nothing in the Hub changes for this.
 The other way, the Hub asking `weave-rt` for a sign of life, was not taken: it measures the clock on the wall, so a busy computer or a Hub that is slow to read would end apps that did nothing wrong (the very mistake
 described under "Time" below), and it needs a second protocol.
 
@@ -65,3 +65,6 @@ The limit of the Hub was called CPU time and measured the clock on the wall. An 
 `tests/test_rt_limits.py` asks the running sandbox which functions an app can reach, and puts them together: every function, with every kind of large or awkward value, and with objects whose metamethods are functions of the
 libraries, in an endless loop. For each case it checks that the turn ends within a fixed amount of CPU time, that it is reported once, and that a timer due in the same turn, a sleeping main program and a second subscriber
 are still there in the next one. A function that is added later is in the test without anybody adding it.
+
+A second part has no limit of time, as on a device: one loop for each kind of work, over something large, has to end by its units alone in a few seconds. It notices when allocations, refusals, compiling, encoding or
+calls of C functions stop counting, which a limit of time hides.

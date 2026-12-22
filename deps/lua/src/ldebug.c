@@ -168,13 +168,33 @@ LUA_API void lua_meterstep (lua_State *L, int step) {
 
 
 /*
-** Not luaG_errormsg: the message handler is code of the program, and this
-** is what ends the program.
+** The units since the last time, to the host. Not luaG_errormsg: the
+** message handler is code of the program, and this is what ends the
+** program.
 */
-LUA_API void lua_meter (lua_State *L, size_t units) {
-  lua_Meter f = G(L)->meter;
-  if (f != NULL && f(L, units))
+static void askmeter (lua_State *L) {
+  global_State *g = G(L);
+  size_t units = (size_t)(g->meterstep - g->meterleft);
+  g->meterleft = g->meterstep;
+  if (g->meter(L, units))
     luaD_throw(L, LUA_ERRRUN);
+}
+
+
+/* below zero is a debt that the next question pays; it has a bottom */
+#define MAXDEBT		(1 << 29)
+
+LUA_API void lua_meterspend (lua_State *L, size_t units) {
+  global_State *g = G(L);
+  if (g->meter != NULL && g->meterleft > -MAXDEBT)
+    g->meterleft -= (units < (size_t)MAXDEBT) ? (int)units : MAXDEBT;
+}
+
+
+LUA_API void lua_meter (lua_State *L, size_t units) {
+  lua_meterspend(L, units);
+  if (G(L)->meter != NULL && G(L)->meterleft <= 0)
+    askmeter(L);
 }
 
 
@@ -966,11 +986,10 @@ int luaG_traceexec (lua_State *L, const Instruction *pc) {
   if (mask & MASKMETER) {  /* edgeweave */
     global_State *g = G(L);
     if (--g->meterleft <= 0) {
-      g->meterleft = g->meterstep;
       ci->u.l.savedpc = pc + 1;
       if (!isIT(*pc))  /* top not being used? */
         L->top.p = ci->top.p;  /* correct top */
-      lua_meter(L, (size_t)g->meterstep);
+      askmeter(L);
     }
     if (!(mask & (LUA_MASKLINE | LUA_MASKCOUNT)))
       return 1;  /* no hooks; keep 'trap' on */

@@ -342,10 +342,11 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
     pl.send = ew_apphost_send;
     pl.load = rt_load;
     pl.unload = rt_unload;
+    pl.cpu = NULL;
     pl.raw_alloc = rt_alloc;
     lim.mem_limit = heap;
     lim.instr_limit = s->p.instr_limit != 0 ? s->p.instr_limit : EW_SYS_DEFAULT_INSTR_LIMIT;
-    lim.time_limit_s = 0.0;                 /* 裝置沒有可靠的每 task CPU 時間，用指令數 */
+    lim.time_limit_s = 0.0;                 /* 裝置沒有可靠的每 task CPU 時間，用單位數 */
     s->fg_def = def;                        /* rt_new 載入內建 Lua 檔不會用到它，但 app 的 main.lua 載入時（init 之後）會 */
     r = rt_new(&pl, &lim, 0);
     if (r == NULL || rt_init_error(r) != NULL) {

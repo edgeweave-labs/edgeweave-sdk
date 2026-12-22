@@ -117,7 +117,6 @@ class EveryPlaceTheAppsCodeRuns(unittest.TestCase):
         "__close by coroutine.close": "local co = coroutine.create(function() " + CLOSER + "while true do end end) coroutine.resume(co) coroutine.close(co)",
         "__close by coroutine.close, suspended": "local co = coroutine.create(function() " + CLOSER + "coroutine.yield() end) coroutine.resume(co) coroutine.close(co)",
         "a metamethod": "local t = setmetatable({}, {__index = function() while true do end end}) local _ = t.x",
-        "a metamethod the runtime meets": "coroutine.yield(setmetatable({}, {__index = function() while true do end end}))",
         "the text of an error": "error(setmetatable({}, {__tostring = function() while true do end end}))",
         "the function of gsub": "local _ = (('x'):rep(9)):gsub('x', function() while true do end end)",
         "the order of sort": "table.sort({3, 2, 1}, function() while true do end end)",
@@ -297,8 +296,9 @@ class AReplyTheAppCannotTake(unittest.TestCase):
         logs, errors = self.ask(b"x" * 500_000, "--mem-limit", "1000000", before=full)
         self.assertEqual(logs[:2], ["false", "answer false result_too_large"], errors)
 
-    def test_a_report_for_which_there_is_no_room_ends_nothing(self):
-        """The report itself allocates. An app that keeps everything, its own coroutine included, leaves no room for one, and an error outside of a protected call is the end of the process."""
+    def test_a_report_is_sent_when_the_app_left_no_room_for_it(self):
+        """The report itself allocates. An app that keeps everything, its own coroutine included, leaves no room for one: it was not sent, and before that the error of it, outside of a protected call, was the end of the
+        process."""
         rc, logs, errors = run("""
             local d = weave.need("d")
             local kept = {false, false}
@@ -312,7 +312,7 @@ class AReplyTheAppCannotTake(unittest.TestCase):
             weave.log("runs")
         """, ({**INIT, "needs": SCREEN}, self.TICK, "zz", "0"), ("--mem-limit", "1000000", "--instr-limit", "1000000000"))
         self.assertEqual((rc, logs), (0, ["runs"]), errors)
-        self.assertLess(len(errors), 2)                                   # one of the two lines of rubbish was not reported: so this is the case
+        self.assertEqual(len(errors), 2)                                  # the two lines of rubbish: a report has room of its own (rt_emit_error)
 
     def test_what_is_no_reply_or_names_no_call_is_reported_as_before(self):
         for bad in ({"op": "data", "handle": 1, "name": "tick", "value": b"x" * 2_000_000}, {"op": "reply", "ok": True, "result": b"x" * 2_000_000}, {"op": "reply", "id": "1", "result": b"x" * 2_000_000}):

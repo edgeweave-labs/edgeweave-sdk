@@ -9,8 +9,9 @@ Include what you found, how to reproduce it, which version or commit you used an
 
 - The capability contract and its checker decide what a Hub accepts from a node. The checker is strict about known fields; unknown fields are tolerated only from a peer that declares a newer `contract_version`, and are dropped, never interpreted.
 - The scene validator rejects a malformed scene as a whole; the renderer and validator are pure functions.
-- The app runtime (`runtime/`) runs Lua in a sandbox that opens only the base, table, string, math and coroutine libraries. One meter ends a turn that takes too long, wherever the code of
-  the app runs: coroutines, error handlers, `__close`, the loops inside library functions. An app gets no finalizer (`__gc`). The table of these places is in `runtime/rt_core.c`.
+- The app runtime (`runtime/`) runs Lua in a sandbox that opens only the base, table, string, math and coroutine libraries. A turn that takes too long is ended in
+  two layers ([how](docs/design/app-turn-limits.md)): a meter that counts the work of the whole Lua state ends the callback and keeps the rest of the app, and what the meter should miss is ended from outside, with the process on
+  a Hub and with the power key on a device. An app gets no finalizer (`__gc`).
 - A node with a key serves a peer only after that peer has proved the key. A node without a key (`node_config.key == NULL`, for a Hub on the same machine) has a peer that proved nothing: it is
   not told about, and not given, the methods that write or switch firmware or belong to Debug Mode. A simulation or a test that needs them says so (`node_config.trust_unproven_hub`,
   `--trust-unproven-hub` of the Linux node); a device does not.

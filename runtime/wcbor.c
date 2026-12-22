@@ -16,6 +16,10 @@ void wbuf_free(wbuf *b)
 
 static int wbuf_put(wbuf *b, const void *d, size_t n)
 {
+    if (b->max != 0 && (n > b->max || b->n > b->max - n)) {
+        b->full = 1;
+        return 0;
+    }
     if (b->n + n > b->cap) {
         size_t nc = b->cap ? b->cap : 256;
         uint8_t *np;
@@ -74,10 +78,10 @@ static const char *enc(lua_State *L, int idx, wbuf *b, int depth)
     if (depth > MAX_DEPTH) {
         return "巢狀太深（可能有循環引用）";
     }
-    if (!lua_checkstack(L, 4)) {             /* a table keeps a key and a value on the stack while its inside is encoded: two slots a level, and a C function is promised twenty in all.
-                                              * The form that returns: luaL_checkstack would leave by longjmp with the caller's buffer still allocated. */
+    if (!lua_checkstack(L, 4)) {             /* a table keeps a key and a value on the stack while its inside is encoded: two slots a level, and a C function is promised twenty in all */
         return "巢狀太深（Lua 的堆疊不夠）";
     }
+    lua_meter(L, 1);
     switch (lua_type(L, idx)) {
     case LUA_TNIL:
         return wbuf_put(b, "\xf6", 1) ? "" : NULL;
@@ -102,6 +106,7 @@ static const char *enc(lua_State *L, int idx, wbuf *b, int depth)
     case LUA_TSTRING: {
         size_t n;
         const char *s = lua_tolstring(L, idx, &n);
+        lua_meter(L, n / 64u);
         return (put_head(b, 2, n) && wbuf_put(b, s, n)) ? "" : NULL;
     }
     case LUA_TTABLE: {

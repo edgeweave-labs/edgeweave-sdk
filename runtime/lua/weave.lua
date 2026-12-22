@@ -7,47 +7,123 @@ local weave = {}
 local co_create, co_resume, co_yield = coroutine.create, coroutine.resume, coroutine.yield
 local co_status, co_isyieldable = coroutine.status, coroutine.isyieldable
 
+local type, rawset, pairs, ipairs, next, select, tostring, tonumber, pcall, error, setmetatable = type, rawset, pairs, ipairs, next, select, tostring, tonumber, pcall, error, setmetatable
+local concat, format, sub, find, mathtype, HUGE = table.concat, string.format, string.sub, string.find, math.type, math.huge
+local may_run, ended, report, SLEEP, CALL = P.may_run, P.ended, P.report, P.SLEEP, P.CALL
+
 local handles = {}       -- handle -> cap 物件
+local links = {}         -- cap 物件 -> { fn... }（on_link）；不放在物件上：物件是 app 的，app 改得到
 local subs = {}          -- "handle:name" -> { fn... }
-local calls = {}         -- call id -> 等回覆的協程
-local sleepers = {}      -- { at=, co=, n= }，依 at、n 排序
 local needs = {}         -- need 名稱 -> 已建好的值（物件、陣列或 nil）
-local next_id, next_n = 0, 0
+local next_id = 0
 
-local function report(where, err)
-  P.send({ op = "error", where = where, msg = tostring(err) })
+-- ---------------------------------------------------------------- 排程器
+--
+-- 和 app 的界線（docs/design/app-turn-limits.md）：app 的程式只在協程裡跑，排程器（step、run、weave._* 這幾個）只在主執行緒跑。上限的錯誤只在協程裡丟，所以排程器不會做到一半被打斷；
+-- 反過來，排程器碰不到 app 的東西：不讀 app 拿得到的表、不叫 app 換得掉的全域函式（所以這個檔案用到的都在最上面先收成 local），app 的錯誤值轉成文字也在協程裡做。
+--
+-- 每一件要做的事是一個 task：{ fn=, arg=, label=, co=, at=, id=, period=, next= }，從頭到尾是同一張表，排在三個串列之一：ready（現在就能跑）、sleepers（依 at 排）、waiting（等回覆）。
+-- 放進和拿出串列都只有一次指定（next 欄位建表時就有，不配置記憶體），所以不是整筆完成就是沒發生：記憶體剛好滿了、或 weave.every 在 app 的協程裡放到一半被上限中止，都不會掉東西。
+local ready = { next = false }
+local ready_last = ready                 -- 尾端：排進去不用走完整條（這段在主執行緒跑，沒有人會中止它）
+local sleepers = { next = false }
+local waiting = { next = false }
+
+local function new_task(label, fn, arg, period)
+  return { fn = fn, arg = arg, label = label, co = false, at = 0, id = 0, period = period or false, next = false }
 end
 
--- 推進一個協程到下一次讓出
-local labels = setmetatable({}, { __mode = "k" })
-local function step(co, ...)
-  local ok, req = co_resume(co, ...)
+local function put_ready(task)           -- 只在主執行緒叫
+  ready_last.next = task
+  ready_last = task
+end
+
+-- 時間一樣的，先排的先跑
+local function put_sleeping(task, at)
+  local before = sleepers
+  while before.next and before.next.at <= at do before = before.next end
+  task.at = at
+  task.next = before.next
+  before.next = task
+end
+
+-- 說一件事失敗了。錯誤可以是任何值，它的 __tostring 是 app 的程式，所以也在協程裡跑，也可能被中止
+local function failed(task, err)
+  if type(err) ~= "string" then
+    local ok, co = pcall(co_create, tostring)
+    local text
+    if ok then ok, text = co_resume(co, err) end
+    err = ok and co_status(co) == "dead" and text or "?"
+    if ended() then err = nil end        -- nil：說中止的原因
+  end
+  report(task.label, err)
+end
+
+-- 讓一個 task 跑到它下一次讓出；arg 是它等到的東西
+local function step(task, arg)
+  local ok, co, what, value = true, task.co, nil, nil
+  if not co then
+    ok, co = pcall(co_create, task.fn)   -- 記憶體滿了：這一次失敗，不是整個排程器失敗
+  end
   if not ok then
-    report(labels[co] or "?", req)
-    return
+    what = co
+  else
+    task.co = co
+    if arg == nil then ok, what, value = co_resume(co) else ok, what, value = co_resume(co, arg) end
   end
-  if co_status(co) == "dead" then return end
-  if type(req) ~= "table" then
-    report(labels[co] or "?", "回呼不可以自己呼叫 coroutine.yield")
-    return
-  end
-  if req.kind == "call" then
-    calls[req.id] = co
-  elseif req.kind == "sleep" then
-    next_n = next_n + 1
-    local entry = { at = req.at, co = co, n = next_n }
-    local pos = #sleepers + 1
-    for i, e in ipairs(sleepers) do
-      if entry.at < e.at then pos = i break end
+  if ended() then
+    report(task.label)                   -- 不管 app 的程式把錯誤吃掉、還是讓出來躲：這一輪是被中止的，由這裡說，說一次
+  elseif not ok then
+    failed(task, what)
+  elseif co_status(co) ~= "dead" then
+    if what == SLEEP and type(value) == "number" and value == value then
+      return put_sleeping(task, value)
+    elseif what == CALL and type(value) == "number" then
+      task.id = value
+      task.next = waiting.next
+      waiting.next = task
+      return
     end
-    table.insert(sleepers, pos, entry)
+    report(task.label, "回呼不可以自己呼叫 coroutine.yield")
+  end
+  if task.period then                    -- weave.every：這一次怎麼結束的都一樣，下一次照常
+    task.co = false
+    put_sleeping(task, P.now() + task.period)
   end
 end
 
-local function spawn(fn, label, ...)
-  local co = co_create(fn)
-  labels[co] = label
-  step(co, ...)
+-- ready 的跑完，再依時間跑到期的（到 now 為止）。每一個開始之前先問這一輪還行不行；不行就留在串列裡，下一輪從這裡接著做。
+local function run(now, on_wake)
+  while true do
+    local list = ready.next and ready or sleepers
+    local task = list.next
+    if not task or (list == sleepers and task.at > now) or not may_run() then return end
+    if on_wake and list == sleepers then on_wake(task.at) end
+    list.next = task.next
+    if ready_last == task then ready_last = ready end
+    task.next = false
+    local arg = task.arg
+    task.arg = nil
+    step(task, arg)
+  end
+end
+
+local NEVER = -HUGE                      -- run(NEVER)：只跑 ready 的
+
+-- 只有 weave-rt --virtual-clock 才有：時鐘正在往前撥到這裡（nil＝沒有）
+local advancing = nil
+
+local function on_wake(at)
+  if at > P.now() then P.set_now(at) end
+end
+
+-- 途中到期的睡眠依時間順序、各自在它到期的那一刻醒來（一次撥很久也不會漏掉中間的週期）；一輪做不完就下一輪接著撥
+local function advance()
+  run(advancing, on_wake)
+  if not ready.next and not (sleepers.next and sleepers.next.at <= advancing) then
+    P.set_now(advancing)
+    advancing = nil
+  end
 end
 
 -- ---------------------------------------------------------------- 對外 API
@@ -55,8 +131,8 @@ end
 function weave.log(...)
   local t = {}
   for i = 1, select("#", ...) do t[i] = tostring((select(i, ...))) end
-  local msg = table.concat(t, " ")
-  if #msg > 2000 then msg = msg:sub(1, 2000) .. "…" end
+  local msg = concat(t, " ")
+  if #msg > 2000 then msg = sub(msg, 1, 2000) .. "…" end
   P.send({ op = "log", msg = msg })
 end
 
@@ -68,32 +144,22 @@ function weave.now()
 end
 
 function weave.sleep(seconds)
-  if type(seconds) ~= "number" or seconds < 0 then error("weave.sleep 要一個非負的秒數", 2) end
+  if type(seconds) ~= "number" or not (seconds >= 0) then error("weave.sleep 要一個非負的秒數", 2) end
   if not co_isyieldable() then error("weave.sleep 只能在主程式或回呼裡呼叫", 2) end
-  co_yield({ kind = "sleep", at = P.now() + seconds })
+  co_yield(SLEEP, P.now() + seconds)
 end
 
 -- 先把已經排隊的輸入都處理完，再做 fn。電子紙上每一次畫面更新都要等面板刷新，輸入在這段時間排在佇列裡：一串輸入各自只改自己的狀態、把重畫交給 defer，
 -- 系統處理完這一串（同一輪）才呼叫 fn 一次，所以一串按鍵只畫一次、一個字都不掉。fn 是一般的回呼（可以呼叫能力、可以睡）；Hub 上的 app 也能用（沒有排隊的輸入時，等於馬上做）。
 function weave.defer(fn)
   if type(fn) ~= "function" then error("weave.defer 的參數要是函式", 2) end
-  spawn(function()
-    weave.sleep(0)
-    local ok, err = pcall(fn)
-    if not ok then report("defer", err) end
-  end, "defer")
+  put_sleeping(new_task("defer", fn), P.now())
 end
 
 function weave.every(period, fn)
-  if type(period) ~= "number" or period <= 0 then error("weave.every 要一個正的秒數", 2) end
+  if type(period) ~= "number" or not (period > 0) then error("weave.every 要一個正的秒數", 2) end
   if type(fn) ~= "function" then error("weave.every 的第二個參數要是函式", 2) end
-  spawn(function()
-    while true do
-      weave.sleep(period)
-      local ok, err = pcall(fn)
-      if not ok then report("every", err) end
-    end
-  end, "every")
+  put_sleeping(new_task("every", fn, nil, period), P.now() + period)
 end
 
 -- ---------------------------------------------------------------- 設定變了（weave.on_settings）
@@ -102,6 +168,7 @@ end
 -- weave.settings 原地換成新的整份值（手上拿著它的 app 不用重新取），再依註冊的順序呼叫 fn(新值)。Hub 目前改設定是重啟 app，不送這則；
 -- 裝置上的 app 兩個入口都用同一個函式，所以寫法一樣。fn 是一般的回呼（可以呼叫能力、可以睡）。
 local settings_handlers = {}
+local settings = {}
 
 function weave.on_settings(fn)
   if type(fn) ~= "function" then error("weave.on_settings(fn)：fn 要是函式", 2) end
@@ -121,11 +188,11 @@ local store_limit = nil      -- 位元組；nil＝Lua 這一端不擋（由存�
 local function store_check(v, depth)
   local t = type(v)
   if t == "boolean" or t == "string" then return true end
-  if t == "number" then return v == v and v ~= math.huge and v ~= -math.huge end
+  if t == "number" then return v == v and v ~= HUGE and v ~= -HUGE end
   if t ~= "table" then return false end
   if depth > STORE_MAX_DEPTH then return false end
   for k, x in pairs(v) do
-    if type(k) ~= "string" and math.type(k) ~= "integer" then return false end
+    if type(k) ~= "string" and mathtype(k) ~= "integer" then return false end
     if not store_check(x, depth + 1) then return false end
   end
   return true
@@ -149,12 +216,12 @@ local function cbor_size(v)
   if t == "boolean" then return 1 end
   if t == "string" then return cbor_head(#v) + #v end
   if t == "number" then
-    if math.type(v) == "integer" then return cbor_head(v < 0 and -1 - v or v) end
+    if mathtype(v) == "integer" then return cbor_head(v < 0 and -1 - v or v) end
     return 9
   end
   local n, size = 0, 0
   local arr = true
-  for k in pairs(v) do n = n + 1; if math.type(k) ~= "integer" then arr = false end end
+  for k in pairs(v) do n = n + 1; if mathtype(k) ~= "integer" then arr = false end end
   size = cbor_head(n)
   for k, x in pairs(v) do size = size + cbor_size(k) + cbor_size(x) end
   return size
@@ -178,7 +245,7 @@ function weave.store.get(key)
 end
 
 function weave.store.set(key, value)
-  if type(key) ~= "string" or #key == 0 or #key > 64 or key:find("[^%w_.:-]") then
+  if type(key) ~= "string" or #key == 0 or #key > 64 or find(key, "[^%w_.:-]") then
     error("weave.store.set 的 key 要是 1 到 64 個英數字或 _ . : -", 2)
   end
   if value ~= nil and not store_check(value, 1) then
@@ -205,7 +272,7 @@ local function call(cap, method, argnames, ...)
   end
   local n = select("#", ...)
   if n > #argnames then
-    error(string.format("%s 最多接受 %d 個參數（%s）", method, #argnames, table.concat(argnames, ", ")), 3)
+    error(format("%s 最多接受 %d 個參數（%s）", method, #argnames, concat(argnames, ", ")), 3)
   end
   local vals = { ... }
   local args = {}
@@ -213,7 +280,7 @@ local function call(cap, method, argnames, ...)
   next_id = next_id + 1
   local id = next_id
   P.send({ op = "call", id = id, handle = cap._handle, method = method, args = args })
-  local reply = co_yield({ kind = "call", id = id })
+  local reply = co_yield(CALL, id)
   if reply.ok then
     local r = reply.result
     if type(r) ~= "table" then r = {} end
@@ -227,28 +294,33 @@ local CapMethods = {}
 function CapMethods.on(self, name, fn)
   if type(fn) ~= "function" then error("on(name, fn)：fn 要是函式", 2) end
   if not self._data[name] then
-    error(string.format("%s 沒有數據點 %s（有：%s）", self.kind, tostring(name),
-      next(self._data) and table.concat(self._datalist, ", ") or "無"), 2)
+    error(format("%s 沒有數據點 %s（有：%s）", self.kind, tostring(name),
+      next(self._data) and concat(self._datalist, ", ") or "無"), 2)
   end
   local key = self._handle .. ":" .. name
-  if not subs[key] then
-    subs[key] = {}
+  local list = subs[key]
+  if not list then
     P.send({ op = "subscribe", handle = self._handle, name = name })
+    list = {}
+    subs[key] = list
   end
-  table.insert(subs[key], fn)
+  list[#list + 1] = fn
 end
 -- 這個能力離線了或回來了（Hub 斷線、會睡的節點醒來）：fn(online)；不用輪詢 cap.online
 function CapMethods.on_link(self, fn)
   if type(fn) ~= "function" then error("on_link(fn)：fn 要是函式", 2) end
-  self._link[#self._link + 1] = fn
+  local list = links[self]
+  if not list then error("on_link(fn)：要用能力物件呼叫（cap:on_link(fn)）", 2) end
+  list[#list + 1] = fn
 end
 local CapMeta = { __index = CapMethods }
 
 local function build_cap(c)
   local cap = setmetatable({
     _handle = c.handle, node = c.node, id = c.id, kind = c.kind, spec = c.spec,
-    online = c.online ~= false, _data = {}, _datalist = {}, _link = {},
+    online = c.online ~= false, _data = {}, _datalist = {},
   }, CapMeta)
+  links[cap] = {}
   for _, d in ipairs(c.data or {}) do
     cap._data[d] = true
     cap._datalist[#cap._datalist + 1] = d
@@ -276,7 +348,8 @@ function weave._on_message(msg)
   local op = msg.op
   if op == "init" then
     weave.metrics = msg.metrics or {}
-    weave.settings = msg.settings or {}
+    settings = msg.settings or {}
+    weave.settings = settings
     weave.app_id = msg.app
     for k, v in pairs(msg.store or {}) do store_data[k] = v end
     store_limit = msg.store_limit
@@ -297,72 +370,66 @@ function weave._on_message(msg)
       report("load", err)
       return
     end
-    spawn(main, "main")
+    put_ready(new_task("main", main))
   elseif op == "settings" then
-    local cur = weave.settings
-    for k in pairs(cur) do cur[k] = nil end
-    for k, v in pairs(msg.settings or {}) do cur[k] = v end
-    for _, fn in ipairs(settings_handlers) do spawn(fn, "on_settings", cur) end
+    -- 這張表是 app 的（它可以有 metatable），所以連換值都是一件 app 的事
+    put_ready(new_task("on_settings", function(new)
+      for k in pairs(settings) do settings[k] = nil end
+      for k, v in pairs(new) do settings[k] = v end
+    end, msg.settings or {}))
+    for _, fn in ipairs(settings_handlers) do put_ready(new_task("on_settings", fn, settings)) end
   elseif op == "data" then
     local list = subs[tostring(msg.handle) .. ":" .. tostring(msg.name)]
     if list then
-      for _, fn in ipairs(list) do spawn(fn, "on:" .. tostring(msg.name), msg.value) end
+      for _, fn in ipairs(list) do put_ready(new_task("on:" .. tostring(msg.name), fn, msg.value)) end
     end
   elseif op == "reply" then
-    local co = calls[msg.id]
-    if co then
-      calls[msg.id] = nil
-      step(co, msg)
+    local before = waiting
+    while before.next and before.next.id ~= msg.id do before = before.next end
+    local task = before.next
+    if task then
+      task.arg = msg
+      before.next = task.next
+      task.next = false
+      put_ready(task)
     end
-  elseif op == "lost" then
-    local cap = handles[msg.handle]
-    if cap then
-      cap.online = false
-      for _, fn in ipairs(cap._link) do spawn(fn, "on_link", false) end
-    end
-  elseif op == "found" then
-    -- 先前消失的能力回到能力池（例如會睡覺的節點醒來重新連上、Hub 重新連上）；同一個 handle 繼續可用。
+  elseif op == "lost" or op == "found" then
+    -- found：先前消失的能力回到能力池（例如會睡覺的節點醒來重新連上、Hub 重新連上）；同一個 handle 繼續可用。
     -- 重新綁定可能換了提供者：回來的訊息帶了新的 node、id、spec 就更新（Hub 上的 app 沒有，維持原樣）
     local cap = handles[msg.handle]
     if cap then
-      if msg.node ~= nil then cap.node = msg.node end
-      if msg.id ~= nil then cap.id = msg.id end
-      if msg.spec ~= nil then cap.spec = msg.spec end
-      cap.online = true
-      for _, fn in ipairs(cap._link) do spawn(fn, "on_link", true) end
+      if op == "found" then
+        if msg.node ~= nil then rawset(cap, "node", msg.node) end
+        if msg.id ~= nil then rawset(cap, "id", msg.id) end
+        if msg.spec ~= nil then rawset(cap, "spec", msg.spec) end
+      end
+      rawset(cap, "online", op == "found")
+      for _, fn in ipairs(links[cap]) do put_ready(new_task("on_link", fn, op == "found")) end
     end
   elseif op == "advance" then
-    -- 只有 weave-rt --virtual-clock 才有：時鐘往前撥 seconds 秒，途中到期的睡眠依時間順序、
-    -- 各自在它到期的那一刻醒來（一次撥很久也不會漏掉中間的週期）。
     if not P.is_virtual() then
       report("advance", "不是 --virtual-clock 模式，忽略 advance")
       return
     end
-    local target = P.now() + (tonumber(msg.seconds) or 0)
-    while sleepers[1] and sleepers[1].at <= target do
-      local e = table.remove(sleepers, 1)
-      P.set_now(e.at)
-      step(e.co)
-    end
-    P.set_now(target)
+    advancing = (advancing or P.now()) + (tonumber(msg.seconds) or 0)
+    return advance()
   elseif op == "quit" then
     P.quit()
   end
+  run(NEVER)
 end
 
+-- 多久之後要叫 _tick（秒）；nil＝沒有事在等時間
 function weave._timeout()
-  local e = sleepers[1]
-  if not e then return nil end
-  local d = e.at - P.now()
+  if ready.next or advancing then return 0 end
+  if P.is_virtual() or not sleepers.next then return nil end
+  local d = sleepers.next.at - P.now()
   return d > 0 and d or 0
 end
 
 function weave._tick()
-  local now = P.now()
-  while sleepers[1] and sleepers[1].at <= now do
-    local e = table.remove(sleepers, 1)
-    step(e.co)
-  end
+  if advancing then return advance() end
+  run(P.now())
 end
 
 return weave

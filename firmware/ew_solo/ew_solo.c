@@ -633,6 +633,7 @@ static void start_app(ew_solo *s)
     pl.send = rt_send;
     pl.load = rt_file;
     pl.unload = rt_unload;
+    pl.cpu = NULL;
     pl.raw_alloc = rt_raw;
     lim.mem_limit = limit;
     lim.instr_limit = s->c.instr_limit != 0 ? s->c.instr_limit : RT_DEFAULT_INSTR_LIMIT;
