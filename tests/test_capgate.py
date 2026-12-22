@@ -85,8 +85,8 @@ class ContractShape(unittest.TestCase):
 
     def test_the_assistant_names_do_not_move_the_contract_version(self):
         # all new names and optional fields of the assistant; nothing a device sends to the Hub. The rises since are the optional woke.fail_log (version 3) and the optional step and raw of its entries with the
-        # window counts of the power record (version 4), which a device does send.
-        self.assertEqual(self.c["version"], 4)
+        # window counts of the power record (version 4), which a device does send; and Manifest.sdk_version (version 5, 2026-12-20), which a device also sends.
+        self.assertEqual(self.c["version"], 5)
         self.assertIn("fail_log", self.c["types"]["Wake"])
         self.assertIn("step", self.c["types"]["FailEntry"])
 
