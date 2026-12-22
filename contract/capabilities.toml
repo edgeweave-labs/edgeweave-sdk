@@ -1809,8 +1809,8 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.remove]
-  summary = "Take an app off devices: `nodes` is which ones (omitted = all of them). When none is left the install record, the versions kept on the Hub and the read-back pictures go too, and the app has to be installed again (its git repository is not touched). The app's own stored data stays unless `data` is true. A device keeps its last picture. Refused with `scheduled` while the app is a page of a screen schedule of one of those devices."
-  args   = { app = "text", nodes = "list<text>?", data = "bool?", lang = "text?" }
+  summary = "Take an app off devices: `nodes` is which ones (omitted = all of them). When none is left the install record, the versions kept on the Hub and the read-back pictures go too, and the app has to be installed again (its git repository is not touched). The app's own stored data stays unless `delete_data` is true. A device keeps its last picture. Refused with `scheduled` while the app is a page of a screen schedule of one of those devices."
+  args   = { app = "text", nodes = "list<text>?", delete_data = "bool?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.retry]
