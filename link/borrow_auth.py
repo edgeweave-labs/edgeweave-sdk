@@ -27,8 +27,8 @@ CHALLENGE = "Proxy-Authenticate"
 INFO = "Proxy-Authentication-Info"
 TRUNCATED = "EdgeWeave-Truncated"              # Hub 回覆裡的標頭：內容超過 max，已截斷到 max（裝置端的 truncated）
 
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")        # 和 hub/devices.py 的裝置名稱同一個規則
-APP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")      # 和 hub/devices.py 的裝置名稱同一個規則。\Z, not $: $ also matches before a line feed that ends the text
+APP_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 NET_MODES = ("auto", "ask", "deny")
 _ORDER = ("node", "app", "net", "max", "timeout", "nonce")
 

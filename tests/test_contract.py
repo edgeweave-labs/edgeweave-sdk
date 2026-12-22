@@ -139,6 +139,14 @@ class CheckerTests(unittest.TestCase):
     def setUp(self):
         self.ck = checker()
 
+    def test_a_value_of_the_wrong_kind_where_a_name_belongs_is_a_value_error(self):
+        """What is checked comes from a device. A list or a map where a colour or the name of an enum belongs is not a key of a table: the lookup itself raised TypeError,
+        which the one who catches ValueError (what the checker says it raises) does not catch."""
+        enum = next(iter(self.ck.c["enums"]))
+        for typ, bad in (("list<Color>", [["black"]]), ("list<Color>", [{"a": 1}]), ("Color", 5), (enum, ["x"]), (enum, {"a": 1})):
+            with self.assertRaises(ValueError, msg=(typ, bad)):
+                self.ck.check(typ, bad)
+
     def test_scene_ok_and_strictness(self):
         scene = {"background": "white", "elements": [
             {"kind": "rect", "x": 1, "y": 2, "w": 3, "h": 4, "color": "black", "filled": True}]}

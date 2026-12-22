@@ -55,6 +55,8 @@ class Parse(unittest.TestCase):
             GET_LINE.replace("a0a1", "A0A1"),                                                      # not lower case hex
             GET_LINE.replace('net="auto"', 'net="always"'),
             GET_LINE.replace('node="metalio-1"', 'node="bad name"'),
+            GET_LINE.replace('node="metalio-1"', 'node="metalio-1\n"'),                              # a name ends where the rule says, not one line feed later
+            GET_LINE.replace('app="brief"', 'app="brief\n"'),
             GET_LINE.replace('app="brief"', 'app="x" y="z", app="brief"'),
             GET_LINE[:-3] + '0"',                                                                   # a short proof
             GET_LINE + ', extra="1"',
