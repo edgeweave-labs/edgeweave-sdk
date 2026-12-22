@@ -167,7 +167,8 @@ def generate(board_ref, extra_dirs=()):
     out.append("    %d," % (1 if sp.get("partial_clean") else 0))
     out.append("    %d," % int(sp.get("partial_area_pct") or 0))
     out.append("    %d," % (1 if sp.get("clean_fast") else 0))
-    out.append("    %s" % cstr(sdk_version()))   # Manifest.sdk_version：編譯時 SDK 版別，Hub 只記錄（契約演進：選用欄位）
+    out.append("    %s," % cstr(sdk_version()))   # Manifest.sdk_version：編譯時 SDK 版別，Hub 只記錄（契約演進：選用欄位）
+    out.append("    %d" % (1 if board_build.picture_bytes(b) else 0))          # keeps_picture: the same answer as the fbstore partition and EW_HAS_FBSTORE
     out.append("};")
     out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
     scan = b.get("i2c_scan", [])

@@ -242,7 +242,7 @@ static size_t store_bytes(const node_board *b)
 
 size_t node_fb_needed(const node_board *b)
 {
-    return (size_t)b->scene.width * (size_t)b->scene.height + packed_size(b) + store_bytes(b);
+    return (size_t)b->scene.width * (size_t)b->scene.height + (b->keeps_picture ? packed_size(b) + store_bytes(b) : 0u);
 }
 
 /* ------------------------------------------------------------ The picture of the panel in RAM, and its persistence
@@ -258,7 +258,7 @@ size_t node_fb_needed(const node_board *b)
  * The flush copies base and the ledger into n->stage while it holds the lock and writes from stage without it: the slow flash erase and write never run under the node lock and never delay a present. */
 
 /* The persistence area is carved from the spare bytes behind the framebuffer (node_fb_needed): base (the packed frame) and stage (frame + ledger as stored). Without room there is no baseline and no
- * saving: every present is a full refresh and the picture does not survive a sleep (the same as a board that never had a scratch area). */
+ * saving: every present is a full refresh and the picture does not survive a sleep (the same as a board that never had a scratch area). A board that keeps no picture (keeps_picture) has neither. */
 static void persist_setup(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -266,7 +266,7 @@ static void persist_setup(node *n)
 
     n->base = NULL;
     n->stage = NULL;
-    if (has_picture(n) && n->fb_spare >= pk + sz) {
+    if (has_picture(n) && b->keeps_picture && n->fb_spare >= pk + sz) {
         n->base = n->fb + n->fb_size;
         n->stage = n->base + pk;
     }
@@ -359,7 +359,7 @@ static void fb_restore(node *n)
         return;
     }
     have = fb_load(n);
-    if (n->stage == NULL && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
+    if (n->stage == NULL && b->keeps_picture && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
         n->fb_scratch_warned = 1;
         logf_(n, "fb: no room for the baseline (%u spare bytes; node_fb_needed() gives enough): every refresh is a full one and the picture will not survive sleep", (unsigned)n->fb_spare);
     }

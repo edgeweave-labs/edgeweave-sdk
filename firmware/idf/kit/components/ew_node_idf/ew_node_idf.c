@@ -111,11 +111,13 @@ static int p_put(void *ctx, const char *key, const void *buf, size_t len)
     esp_err_t e;
 
     (void)ctx;
+    if (strcmp(key, "fb") == 0) {                /* the picture has a partition of its own or no place at all: never the settings, which it would fill */
 #if EW_HAS_FBSTORE
-    if (strcmp(key, "fb") == 0) {
         return fbstore_put(buf, len);
-    }
+#else
+        return -1;
 #endif
+    }
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         return -1;
     }
@@ -214,6 +216,24 @@ static void p_wait(void *ctx, uint32_t ms)
 
 /* ---- the node */
 
+#if !EW_HAS_FBSTORE
+/* Earlier firmware wrote the picture of a screen that lights itself into the settings partition (128x128 in four colours is a sixth of it). Give the room back, once. */
+static void drop_old_picture(void)
+{
+    nvs_handle_t h;
+
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_erase_key(h, "fb") == ESP_OK) {
+        (void)nvs_erase_key(h, "fbmark");
+        (void)nvs_commit(h);
+        ESP_LOGI(TAG, "the picture an earlier firmware kept in the settings partition is gone");
+    }
+    nvs_close(h);
+}
+#endif
+
 void ew_node_idf_start(void)
 {
     esp_err_t e;
@@ -229,6 +249,9 @@ void ew_node_idf_start(void)
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "no store: %s", esp_err_to_name(e));
     }
+#if !EW_HAS_FBSTORE
+    drop_old_picture();
+#endif
 }
 
 void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat)

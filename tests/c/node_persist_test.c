@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 /*
  * node-persist-test: how node_core keeps the picture of the panel (RAM baseline, deferred store, marker) on a fake platform.
- * The board is the SDK's own fixture (tests/fixtures/boards/test-epaper-mono.toml), nothing is connected. The flash store (key -> bytes) lives
+ * The board is the SDK's own fixture (tests/fixtures/boards/test-epaper-mono.toml; node-persist-lit-test: test-solo.toml, a screen that lights itself), nothing is connected. The flash store (key -> bytes) lives
  * outside the node, so a "boot" command makes a new node on top of the same store, the way a reboot does.
  * Reads commands from stdin, prints one JSON line per command (and one per store write, panel refresh and log line) for tests/test_node_persist.py:
  *   boot                    a new node on the current store (a reboot)
@@ -211,7 +211,7 @@ static size_t packed_bytes(void)
 {
     size_t px = (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height;
 
-    return (px + 7u) / 8u;             /* the fixture is 1 bit per pixel */
+    return (px * bpp_of(&EDGEWEAVE_BOARD) + 7u) / 8u;
 }
 
 int main(void)
@@ -286,7 +286,7 @@ int main(void)
             jbegin("store");
             printf(",\"fb_len\":%d,\"mark\":%d,\"gets_fb\":%d,\"puts_fb\":%d,\"puts_state\":%d,\"puts_mark\":%d,\"presents\":%d,\"pending\":%d,\"stale\":%d,\"panel_unsure\":%d",
                    fb != NULL ? fb->len : -1, mk != NULL ? mk->data[0] : -1, gets_fb, puts_fb, puts_state, puts_mark, presents, N.persist_dirty, N.store_stale, N.panel_unsure);
-            printf(",\"packed\":%u", (unsigned)packed_bytes());
+            printf(",\"packed\":%u,\"needed\":%u", (unsigned)packed_bytes(), (unsigned)node_fb_needed(&EDGEWEAVE_BOARD));
             jend();
         } else if (strncmp(line, "fail_fb ", 8) == 0) {
             fail_fb = atoi(line + 8);
