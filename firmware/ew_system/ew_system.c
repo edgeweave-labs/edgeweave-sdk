@@ -954,6 +954,7 @@ void ew_system_step(ew_system *s)
     ew_wifi_run(s);                         /* net.wifi：排著的掃描或加入在這裡做（阻塞到平台回來） */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
+    ew_store_flush(s, 0);                   /* weave.store 上次沒存成的：到了再試的時間就在這裡試（沒有事件也會試） */
     ew_update_step(s);                      /* 更新的進度記下來、結果還沒給人看就帶出來 */
     ew_res_step(s, now);                    /* 電源取樣（至多每 5 分鐘）與背景量測（有人要資料、而且沒鎖定時，一輪一項） */
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
@@ -997,6 +998,7 @@ int ew_system_wait_ms(ew_system *s)
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
+    w = min_wait(w, ew_store_wait_ms(s, now));
     w = min_wait(w, ew_res_wait_ms(s));
     w = min_wait(w, ew_res_power_wait_ms(s));
     w = min_wait(w, ew_app_minute_wait_ms(s));

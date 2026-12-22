@@ -14,6 +14,7 @@
 #define K_STORE "app.store"
 #define POLL_MS 20
 #define IDLE_MS 200
+#define STORE_RETRY_MS 10000u               /* a store that could not be saved: how long until the next try */
 
 static const uint8_t k_empty[] = {0xa0};
 
@@ -297,22 +298,28 @@ static void store_load(ew_solo *s, const char *id)
     solo_free(s, raw);
 }
 
-static void store_save(ew_solo *s)
+/* last: the app is about to go, there is no later try. A store that could not be saved stays marked as changed and is tried again after a while (not every turn: a store that is full or broken would
+ * be written to all the time). */
+static void store_save(ew_solo *s, int last)
 {
     const size_t idn = s->def != NULL ? strlen(s->def->id) + 1u : 0u;
     uint8_t *raw;
 
-    if (!s->store_dirty || s->def == NULL) {
+    if (!s->store_dirty || s->def == NULL || (!last && s->store_failed && (uint32_t)(solo_now(s) - s->store_failed_at) < STORE_RETRY_MS)) {
         return;
     }
-    s->store_dirty = 0;
     raw = (uint8_t *)solo_alloc(s, idn + s->store_len);
     if (raw != NULL) {
         memcpy(raw, s->def->id, idn);
         memcpy(raw + idn, s->store, s->store_len);
     }
     if (raw == NULL || s->plat.store_put(s->plat.ctx, K_STORE, raw, idn + s->store_len) != 0) {
-        solo_logf(s, "app %s: could not save its store", s->def->id);
+        s->store_failed = 1;
+        s->store_failed_at = solo_now(s);
+        solo_logf(s, last ? "app %s: could not save its store; what it changed is lost" : "app %s: could not save its store, trying again later", s->def->id);
+    } else {
+        s->store_dirty = 0;                  /* saved only once it is written */
+        s->store_failed = 0;
     }
     solo_free(s, raw);
 }
@@ -492,7 +499,7 @@ static void stop_app(ew_solo *s)
 {
     rt *old;
 
-    store_save(s);
+    store_save(s, 1);
     solo_lock(s);
     old = s->rt;
     s->rt = NULL;
@@ -510,6 +517,7 @@ static void stop_app(ew_solo *s)
     s->store = NULL;
     s->store_len = 0;
     s->store_dirty = 0;
+    s->store_failed = 0;
     s->nsub = 0;
     s->nh = 0;
     s->sample_due = 0;
@@ -686,7 +694,7 @@ static void turn_end(ew_solo *s)
     if (s->rt == NULL) {
         return;
     }
-    store_save(s);
+    store_save(s, 0);
     rt_stats_get(s->rt, &st);
     solo_lock(s);
     s->info.used = st.mem_used;

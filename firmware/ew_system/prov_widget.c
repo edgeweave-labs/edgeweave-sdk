@@ -239,17 +239,54 @@ static int scene_check(const uint8_t *scene, size_t n, int cw, int ch, unsigned 
 
 /* ---- 存取（kv） */
 
-static void layout_save(ew_system *s)
+/* 首頁安排的一次改動（使用者改的）：shown（has_shown）、和另一格交換位置（swap 不是空字串）、或整個回到預設（reset） */
+typedef struct {
+    char app[EW_APP_ID_MAX], swap[EW_APP_ID_MAX];
+    int has_shown, shown, reset;
+} layout_change;
+
+/* 套用到記憶體裡的版面；持有鎖時呼叫。用 app 的名字找，不用位置：存檔的時候沒有鎖，格子可能多了或少了 */
+static void layout_apply_locked(ew_system *s, const layout_change *c)
 {
-    uint8_t buf[EW_MAX_WIDGETS * (EW_APP_ID_MAX + 4) * 2 + 64];
+    ew_widget tmp, *e, *o;
+    unsigned i, j, at = 0;
+
+    if (!c->reset) {
+        e = w_find(s, c->app);
+        o = c->swap[0] != '\0' ? w_find(s, c->swap) : NULL;
+        if (e != NULL && c->has_shown) {
+            e->shown = c->shown != 0;
+        }
+        if (e != NULL && o != NULL) {
+            tmp = *e;
+            *e = *o;
+            *o = tmp;
+        }
+        return;
+    }
+    /* 預設順序：宣告了 [widget] 的系統 app 依 app 表的順序在前，Hub 上的 app 依原本的相對順序接在後面 */
+    for (i = 0; i < ew_app_count(s); ++i) {
+        e = w_find(s, ew_app_at(s, i)->id);
+        if (e != NULL && (j = (unsigned)(e - s->widgets)) >= at) {
+            tmp = *e;
+            memmove(&s->widgets[at + 1u], &s->widgets[at], (j - at) * sizeof(tmp));
+            s->widgets[at++] = tmp;
+        }
+    }
+    for (i = 0; i < s->nwidgets; ++i) {
+        s->widgets[i].shown = 1;
+    }
+}
+
+#define LAYOUT_MAX (EW_MAX_WIDGETS * (EW_APP_ID_MAX + 4) * 2 + 64)
+
+/* 版面寫成 CBOR（名單、順序、拿掉的）；持有鎖時呼叫。0＝放不下 */
+static size_t layout_encode_locked(const ew_system *s, uint8_t *buf, size_t cap)
+{
     ncbor_w w;
     unsigned i, nh = 0;
 
-    if (s->p.kv_put == NULL) {
-        return;
-    }
-    ew_lock(s);
-    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_init(&w, buf, cap);
     ncbor_w_map(&w, 2);
     ncbor_w_text(&w, "order");
     ncbor_w_array(&w, s->nwidgets);
@@ -264,10 +301,56 @@ static void layout_save(ew_system *s)
             ncbor_w_text(&w, s->widgets[i].app);
         }
     }
-    ew_unlock(s);
-    if (!w.overflow) {
-        (void)s->p.kv_put(s->p.ctx, KEY_LAYOUT, buf, w.len);
+    return w.overflow ? 0 : w.len;
+}
+
+/* 0＝存好了 */
+static int layout_write(ew_system *s, const uint8_t *buf, size_t n)
+{
+    if (n == 0 || s->p.kv_put(s->p.ctx, KEY_LAYOUT, buf, n) != 0) {
+        ew_logf(s, "widgets: could not save the layout");
+        return -1;
     }
+    return 0;
+}
+
+/* 格子多了或少了（發布、清掉）：版面跟著存。存不下只記一行，下一次改動再存一次整份 */
+static void layout_save(ew_system *s)
+{
+    uint8_t buf[LAYOUT_MAX];
+    size_t n;
+
+    if (s->p.kv_put == NULL) {
+        return;
+    }
+    ew_lock(s);
+    n = layout_encode_locked(s, buf, sizeof(buf));
+    ew_unlock(s);
+    (void)layout_write(s, buf, n);
+}
+
+/* 使用者改首頁的安排：先存改了之後的樣子，存好才套用；存不下就什麼都沒變（畫面和重開機之後是同一個樣子）。沒有持久儲存的裝置直接套用（只活到重開機）。0＝改好了 */
+static int layout_change_do(ew_system *s, const layout_change *c)
+{
+    if (s->p.kv_put != NULL) {
+        uint8_t buf[LAYOUT_MAX];
+        ew_widget before[EW_MAX_WIDGETS];
+        size_t n;
+
+        ew_lock(s);
+        memcpy(before, s->widgets, sizeof(before));
+        layout_apply_locked(s, c);
+        n = layout_encode_locked(s, buf, sizeof(buf));
+        memcpy(s->widgets, before, sizeof(before));
+        ew_unlock(s);
+        if (layout_write(s, buf, n) != 0) {
+            return -1;
+        }
+    }
+    ew_lock(s);
+    layout_apply_locked(s, c);
+    ew_unlock(s);
+    return 0;
 }
 
 /* 一張快照存成 w/<app>：{name, size, h, at, remote, scene}。scene 在 raw 裡（已經是合法的 CBOR）。 */
@@ -309,7 +392,9 @@ static void snap_save(ew_system *s, const char *app)
     ew_unlock(s);
     snprintf(key, sizeof(key), "w/%s", app);
     if (!w.overflow) {
-        (void)s->p.kv_put(s->p.ctx, key, buf, w.len);
+        if (s->p.kv_put(s->p.ctx, key, buf, w.len) != 0) {
+            ew_logf(s, "widgets: could not save the snapshot of %s (it lasts until the next start)", app);
+        }
     }
     ew_free(s, buf);
 }
@@ -866,7 +951,7 @@ static size_t do_place(ew_system *s, const uint8_t *args, size_t n)
     char app[EW_APP_ID_MAX];
     int64_t delta = 0;
     int shown = 0, has_shown;
-    unsigned idx;
+    layout_change c;
     ew_widget *e;
 
     if (arg_str(args, n, "app", app, sizeof(app)) != 0) {
@@ -874,38 +959,31 @@ static size_t do_place(ew_system *s, const uint8_t *args, size_t n)
     }
     (void)arg_int(args, n, "delta", &delta);
     has_shown = arg_bool(args, n, "shown", &shown) == 0;
+    memset(&c, 0, sizeof(c));
+    memcpy(c.app, app, sizeof(c.app));
+    c.has_shown = has_shown;
+    c.shown = shown;
     ew_lock(s);
     e = w_find(s, app);
     if (e == NULL) {
         ew_unlock(s);
         return ew_result_error(s, "no_widget");
     }
-    idx = (unsigned)(e - s->widgets);
-    if (has_shown) {
-        e->shown = shown != 0;
-    }
     if (delta != 0) {                        /* 和上一個（或下一個）「放在首頁上的」交換位置 */
         const int dir = delta < 0 ? -1 : 1;
-        int j = (int)idx + dir;
+        int j = (int)(e - s->widgets) + dir;
         while (j >= 0 && j < (int)s->nwidgets && !(s->widgets[j].shown && (s->widgets[j].has || s->widgets[j].declared))) {
             j += dir;
         }
         if (j >= 0 && j < (int)s->nwidgets) {
-            ew_widget tmp = s->widgets[idx];
-            s->widgets[idx] = s->widgets[j];
-            s->widgets[j] = tmp;
+            memcpy(c.swap, s->widgets[j].app, sizeof(c.swap));
         }
     }
     ew_unlock(s);
-    layout_save(s);
-    {
-        ncbor_w w;
-        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-        ncbor_w_map(&w, 1);
-        ncbor_w_text(&w, "ok");
-        ncbor_w_bool(&w, 1);
-        return w.len;
+    if (layout_change_do(s, &c) != 0) {
+        return ew_result_error(s, "not_saved: 存不下首頁的安排，沒有改");
     }
+    return put_ok(s->outbuf, EW_OUT_MAX);
 }
 
 int ew_widget_shown(ew_system *s, const char *app)
@@ -922,61 +1000,32 @@ int ew_widget_shown(ew_system *s, const char *app)
 
 int ew_widget_set_shown(ew_system *s, const char *app, int shown)
 {
-    ew_widget *e;
+    layout_change c;
+    int there;
 
+    memset(&c, 0, sizeof(c));
+    snprintf(c.app, sizeof(c.app), "%s", app);
+    c.has_shown = 1;
+    c.shown = shown;
     ew_lock(s);
-    e = w_find(s, app);
-    if (e != NULL) {
-        e->shown = shown != 0;
-    }
+    there = w_find(s, app) != NULL;
     ew_unlock(s);
-    if (e == NULL) {
+    if (!there) {
         return -1;
     }
-    layout_save(s);
-    return 0;
+    return layout_change_do(s, &c) == 0 ? 0 : -2;
 }
 
 static size_t do_reset(ew_system *s)
 {
-    unsigned i, j;
-    ncbor_w w;
+    layout_change c;
 
-    ew_lock(s);
-    for (i = 0; i < s->nwidgets; ++i) {
-        s->widgets[i].shown = 1;
+    memset(&c, 0, sizeof(c));
+    c.reset = 1;
+    if (layout_change_do(s, &c) != 0) {
+        return ew_result_error(s, "not_saved: 存不下首頁的安排，沒有改");
     }
-    /* 預設順序：宣告了 [widget] 的系統 app 依 app 表的順序在前，Hub 上的 app 依原本的相對順序接在後面 */
-    {
-        ew_widget sorted[EW_MAX_WIDGETS];
-        unsigned ns = 0;
-        for (i = 0; i < ew_app_count(s); ++i) {
-            for (j = 0; j < s->nwidgets; ++j) {
-                if (strcmp(s->widgets[j].app, ew_app_at(s, i)->id) == 0) {
-                    sorted[ns++] = s->widgets[j];
-                    s->widgets[j].app[0] = '\0';
-                }
-            }
-        }
-        for (j = 0; j < s->nwidgets; ++j) {
-            if (s->widgets[j].app[0] != '\0') {
-                sorted[ns++] = s->widgets[j];
-            }
-        }
-        for (i = 0; i < ns; ++i) {
-            s->widgets[i] = sorted[i];
-        }
-    }
-    ew_unlock(s);
-    if (s->p.kv_del != NULL) {
-        (void)s->p.kv_del(s->p.ctx, KEY_LAYOUT);
-    }
-    layout_save(s);
-    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 1);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 1);
-    return w.len;
+    return put_ok(s->outbuf, EW_OUT_MAX);
 }
 
 /* app 被移除：它的小工具快照一起清掉 */

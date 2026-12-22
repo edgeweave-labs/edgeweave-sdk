@@ -301,7 +301,8 @@ static void apply_sys(ew_system *s)
     node_set_ghost_scale(s->node, k_ghost_scale_pct[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u]);
 }
 
-static int save_sys(ew_system *s)
+/* 存一組系統設定（還沒有套用的）：0＝存好了 */
+static int save_sys(ew_system *s, const uint8_t set[EW_SYSSET_COUNT])
 {
     uint8_t buf[96];
     ncbor_w w;
@@ -311,7 +312,7 @@ static int save_sys(ew_system *s)
     ncbor_w_map(&w, EW_SYSSET_COUNT);
     for (i = 0; i < EW_SYSSET_COUNT; ++i) {
         ncbor_w_text(&w, k_sys[i].key);
-        ncbor_w_uint(&w, s->sysset[i]);
+        ncbor_w_uint(&w, set[i]);
     }
     return w.overflow ? -1 : kv_write(s, NS_SYS, KEY_SET, buf, w.len);
 }
@@ -696,12 +697,19 @@ static size_t sys_set(ew_system *s, const sargs *a)
     if (j >= k_sys[i].nopts) {
         return fail(s, "不是這一項的選項");
     }
-    s->sysset[i] = (uint8_t)j;
-    apply_sys(s);
-    if (save_sys(s) != 0) {
-        return fail(s, "這台裝置存不了設定（重開機會回到原來的值）");
+    {
+        uint8_t set[EW_SYSSET_COUNT];
+        int saved;
+        memcpy(set, s->sysset, sizeof(set));
+        set[i] = (uint8_t)j;
+        saved = save_sys(s, set) == 0;
+        if (!saved && s->p.kv_put != NULL) {     /* 先存好才套用：存不下就什麼都沒變，畫面、行為和重開機之後是同一個值 */
+            return fail(s, "沒有改：存不下這個設定（儲存空間有問題或已滿）");
+        }
+        s->sysset[i] = (uint8_t)j;
+        apply_sys(s);
+        return saved ? ok_result(s) : fail(s, "這台裝置存不了設定（重開機會回到原來的值）");       /* 沒有持久的儲存：只活到重開機 */
     }
-    return ok_result(s);
 }
 
 /* App 的權限（唯讀；Hub 之後管「先問我」）：由它需要的能力種類推出來 */
@@ -914,11 +922,18 @@ static size_t commit_app(ew_system *s, const ew_app_def *def, const uint8_t *blo
     if (deleting) {
         if (s->p.kv_del != NULL) {
             char full[64];
+            uint8_t left[EW_KV_MAX];
+            size_t ln = 0;
             kv_full(full, sizeof(full), NS_APP, def->id);
-            (void)s->p.kv_del(s->p.ctx, full);
+            (void)s->p.kv_del(s->p.ctx, full);       /* 本來就沒有的鍵，平台可能回錯：刪了沒有看讀不讀得到 */
+            if (kv_read(s, NS_APP, def->id, left, sizeof(left), &ln) == 0) {
+                return fail(s, "沒有改：清不掉存著的設定（儲存空間有問題）");
+            }
         } else {
             static const uint8_t empty_map[] = {0xa0};
-            (void)kv_write(s, NS_APP, def->id, empty_map, sizeof(empty_map));
+            if (kv_write(s, NS_APP, def->id, empty_map, sizeof(empty_map)) != 0) {
+                return fail(s, "沒有改：清不掉存著的設定（儲存空間有問題）");
+            }
         }
     } else if (kv_write(s, NS_APP, def->id, blob, bn) != 0) {
         return fail(s, "存不下這個設定（儲存空間有問題或已滿）");
@@ -1015,8 +1030,10 @@ static size_t sys_app_home(ew_system *s, const sargs *a)
         return fail(s, "這個 App 沒有小工具，不能放在首頁");
     }
     snprintf(id, sizeof(id), "%s", def->id);
-    if (ew_widget_set_shown(s, id, a->shown) != 0) {
-        return fail(s, "首頁還沒有這個 App 的位置");
+    switch (ew_widget_set_shown(s, id, a->shown)) {
+    case 0: break;
+    case -1: return fail(s, "首頁還沒有這個 App 的位置");
+    default: return fail(s, "沒有改：存不下首頁的安排（儲存空間有問題或已滿）");
     }
     return ok_result(s);
 }

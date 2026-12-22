@@ -381,6 +381,7 @@ typedef struct {
     uint8_t *store; \
     size_t store_len; \
     int store_dirty; \
+    uint32_t store_retry_at;             /* 上一次沒存成：這個時間之後再試（0＝沒有失敗過） */ \
     int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */ \
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */ \
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */ \
@@ -768,7 +769,8 @@ void ew_chrome_note_status(ew_system *s, const ew_status *st);                  
 /* store.c：weave.store 的持久化（app 啟動時讀、改了在這一輪結束時存） */
 void ew_store_load(ew_system *s, const ew_app_def *def);
 void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil);   /* op=store_set 進來 */
-void ew_store_flush(ew_system *s);
+void ew_store_flush(ew_system *s, int last);              /* last = 1: the app is about to go, there is no later try */
+int ew_store_wait_ms(const ew_system *s, uint32_t now);  /* until the next try of a store that could not be saved; -1 = nothing waits */
 size_t ew_store_put_init(ew_system *s, ncbor_w *w);                               /* 把整份寫成 init 訊息的 store 欄位 */
 void ew_store_drop(ew_system *s, const char *app_id);                             /* app 被移除：刪掉它的存放 */
 /* perm.c：權限（net、notify、control）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
@@ -809,7 +811,7 @@ void ew_widgets_init(ew_system *s);       /* ew_system_start：宣告了 [widget
 void ew_widgets_free(ew_system *s);
 int ew_caller_is_system(const ew_system *s);
 int ew_widget_shown(ew_system *s, const char *app);            /* 設定頁的「放在首頁」：1＝放著、0＝拿掉、-1＝沒有這一格 */
-int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功 */
+int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功、-1＝沒有這一格、-2＝存不下（沒有改） */
 /* prov_settings.c（設定：系統設定、App 設定、開機次數記錄） */
 void ew_settings_drop_app(ew_system *s, const char *app_id);    /* app 被移除：刪掉它的 App 設定 */
 void ew_widget_drop(ew_system *s, const char *app);              /* app 被移除：清掉它的小工具快照 */

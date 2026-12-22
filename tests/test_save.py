@@ -1,0 +1,161 @@
+"""What the user changes on the device, and what an app keeps, on a persistent store that refuses to write.
+
+The driver (tests/c/save_test.c) is the real prov_settings.c, prov_widget.c and store.c. One rule for what the user changes: it is saved first and takes effect when it is saved, so that the device never shows a
+value that is gone after a restart. One rule for what an app keeps: it counts as saved when it is written, and until then it is tried again.
+"""
+import json
+import subprocess
+import unittest
+
+from contract import cbor
+from tests.support import build
+
+VOL = 0
+
+
+class Device:
+    def __init__(self):
+        self.proc = subprocess.Popen([str(build("build/fw/save-test"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def __call__(self, line):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+        return self.proc.wait(timeout=10)
+
+    def call(self, what, method, **args):
+        return cbor.loads(bytes.fromhex(self("call %s %s %s" % (what, method, cbor.dumps(args).hex()))["out"]))
+
+    def state(self):
+        return self("state")
+
+    def kept(self):
+        raw = self.state()["kept"]
+        return cbor.loads(bytes.fromhex(raw)) if raw else None
+
+
+class Saving(unittest.TestCase):
+    def setUp(self):
+        self.d = Device()
+        self.addCleanup(self.d.close)
+
+    def same_after_a_restart(self):
+        """What the device shows now is what it shows after a restart."""
+        now = self.d.state()
+        self.d("boot")
+        after = self.d.state()
+        self.assertEqual((now["set"], now["home"]), (after["set"], after["home"]))
+        return after
+
+
+class WhatTheUserChanges(Saving):
+    def test_a_system_setting_that_cannot_be_saved_does_not_change(self):
+        before = self.d.state()["set"]
+        self.d("store full")
+        r = self.d.call("settings", "set", key="vol", value="調音量")
+        self.assertFalse(r["ok"])
+        self.assertIn("沒有改", r["error"])
+        self.assertEqual(self.same_after_a_restart()["set"], before)
+
+    def test_one_that_can_is_there_after_a_restart(self):
+        self.assertTrue(self.d.call("settings", "set", key="vol", value="調音量")["ok"])
+        self.assertEqual(self.same_after_a_restart()["set"][VOL], 1)
+
+    def test_a_board_without_a_persistent_store_takes_it_until_the_restart_and_says_so(self):
+        self.d("store none")
+        self.d("boot")
+        r = self.d.call("settings", "set", key="vol", value="調音量")
+        self.assertFalse(r["ok"])
+        self.assertIn("重開機會回到原來的值", r["error"])
+        self.assertEqual(self.d.state()["set"][VOL], 1)
+        self.assertTrue(self.d.call("widget", "place", app="sun", shown=False)["ok"])
+        self.assertIn(["sun", False], self.d.state()["home"])
+
+    def test_the_home_layout_does_not_change_when_it_cannot_be_saved(self):
+        self.assertTrue(self.d.call("widget", "place", app="sun", shown=False)["ok"])
+        self.assertTrue(self.d.call("widget", "place", app="todo", delta=-1)["ok"])
+        before = self.d.state()["home"]
+        self.assertEqual(before, [["todo", True], ["page", True], ["sun", False]])
+        self.d("store full")
+        for what, method, args in (("widget", "place", dict(app="page", shown=False)), ("widget", "place", dict(app="page", delta=-1)), ("widget", "reset", {}),
+                                   ("settings", "app_home", dict(id="sun", shown=True))):
+            with self.subTest(method=method, args=args):
+                r = self.d.call(what, method, **args)
+                self.assertFalse(r["ok"], r)
+                self.assertIn("沒有改", r["error"])
+                self.assertEqual(self.d.state()["home"], before)
+        self.assertEqual(self.same_after_a_restart()["home"], before)
+
+    def test_the_home_layout_that_was_saved(self):
+        for method, args, home in (("place", dict(app="sun", delta=-1), [["page", True], ["sun", True], ["todo", True]]),
+                                   ("place", dict(app="sun", delta=-1, shown=False), [["sun", False], ["page", True], ["todo", True]]),
+                                   ("place", dict(app="page", delta=-1), [["sun", False], ["page", True], ["todo", True]]),
+                                   ("reset", {}, [["page", True], ["todo", True], ["sun", True]])):
+            with self.subTest(method=method, args=args):
+                self.assertTrue(self.d.call("widget", method, **args)["ok"])
+                self.assertEqual(self.d.state()["home"], home)
+                self.same_after_a_restart()
+
+    def test_an_app_that_is_not_on_the_home_is_still_told_apart(self):
+        self.assertIn("no_widget", self.d.call("widget", "place", app="nobody", shown=True)["error"])
+
+    def test_the_settings_of_an_app_are_not_reported_as_reset_when_they_are_still_there(self):
+        self.assertTrue(self.d.call("settings", "app_set", id="todo", key="sort", value="b")["ok"])
+        self.d("store full")
+        r = self.d.call("settings", "app_reset", id="todo")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.d.call("settings", "app", id="todo")["items"][0]["value"], "b")
+        self.d("store ok")
+        for _ in range(2):                                        # the second time there is nothing to take away, which is no failure
+            self.assertTrue(self.d.call("settings", "app_reset", id="todo")["ok"])
+        self.assertEqual(self.d.call("settings", "app", id="todo")["items"][0]["value"], "a")
+
+
+class WhatAnAppKeeps(Saving):
+    def test_a_store_that_could_not_be_saved_is_tried_again_and_not_all_the_time(self):
+        self.d("store full")
+        self.d("keep n 07")
+        self.d("turn")
+        self.assertEqual((self.d.kept(), self.d.state()["tries"]), (None, 1))
+        for _ in range(5):
+            self.d("turn")
+        st = self.d.state()
+        self.assertEqual(st["tries"], 1)
+        self.assertGreater(st["sleep"], 0)                        # the ui task wakes for the next try: the app itself may not have another event for hours
+        self.d("store ok")
+        self.d("wait %d" % st["sleep"])
+        self.assertEqual(self.d.state()["sleep"], 0)
+        self.d("turn")
+        st = self.d.state()
+        self.assertEqual((self.d.kept(), st["sleep"]), ({"n": 7}, -1))
+        self.d("turn")
+        self.assertEqual(self.d.state()["tries"], st["tries"])    # saved: nothing more to write
+
+    def test_the_last_try_does_not_wait(self):
+        self.d("store full")
+        self.d("keep n 07")
+        self.d("turn")
+        self.d("store ok")
+        self.d("stop")
+        self.assertEqual(self.d.kept(), {"n": 7})
+
+    def test_the_retry_time_goes_round_with_the_clock(self):
+        self.d("wait %d" % (2 ** 32 - 1000 - 5000))
+        self.d("store full")
+        self.d("keep n 07")
+        self.d("turn")
+        self.d("wait 6000")                                       # the 32 bit clock went round
+        self.d("turn")
+        self.assertEqual(self.d.state()["tries"], 1)
+        self.d("store ok")
+        self.d("wait 5000")
+        self.d("turn")
+        self.assertEqual(self.d.kept(), {"n": 7})
+
+
+if __name__ == "__main__":
+    unittest.main()

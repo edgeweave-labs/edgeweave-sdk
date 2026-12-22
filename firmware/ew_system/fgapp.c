@@ -108,7 +108,7 @@ void ew_fg_stop(ew_system *s)
 {
     rt *old;
 
-    ew_store_flush(s);                      /* 這個 app 的 weave.store 改過還沒存的先存好 */
+    ew_store_flush(s, 1);                   /* 這個 app 的 weave.store 改過還沒存的先存好 */
     ew_blob_session_end(s);                 /* its blobs and its recording go with it (the generation is still its own) */
     ew_lock(s);
     old = s->rt;
@@ -492,7 +492,7 @@ void ew_fg_after_turn(ew_system *s)
     } else {
         after_turn_inner(s);
     }
-    ew_store_flush(s);                      /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
+    ew_store_flush(s, 0);                   /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
 }
 
 /* 把 Hub 上的 app 借這塊螢幕送來的最後一張畫面變成前景 */
