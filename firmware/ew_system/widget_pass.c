@@ -165,6 +165,7 @@ void ew_pass_home_reads(ew_system *s)
 /* 首頁自己正在錄音、播放或拍照：更新先等它做完。跑一個 app 的 0.5 到 1 秒裡沒有人去拿錄到的聲音，驅動的緩衝區滿了就丟掉；三者都有自己的時間上限，結束的那一步會叫醒 ui task。 */
 static int home_uses_media(const ew_system *s)
 {
+    (void)s;                                     /* a board without any of the three: the hooks are empty macros */
     return ew_mic_wait_ms(s) >= 0 || ew_speaker_wait_ms(s) >= 0 || ew_camera_wait_ms(s) >= 0;
 }
 
