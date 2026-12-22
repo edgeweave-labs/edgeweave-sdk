@@ -741,6 +741,7 @@ static int do_auth(node *n)
         logf_(n, "auth: hub proof does not match");
         return -1;
     }
+    n->peer_ok = 1;                          /* the Hub knows the key: from here its requests are served */
     auth_proof(n, 0, nonce_n, nonce_h, mine);
     ncbor_w_init(&w, buf, sizeof(buf));
     ncbor_w_map(&w, 1);
@@ -3617,6 +3618,9 @@ static int handle_deliver(node *n)
             n->auth_chal_len = n->cur_len;
             n->auth_chal_ready = 1;
         }
+    } else if (!n->peer_ok) {
+        /* Nothing but the authentication is taken from a peer that has not proved the key: do_auth waits for the hello's ACK and for the challenge with the same pump that
+         * delivers requests, so without this a peer that only opened a session had every method of the node for those seconds (firmware, apps, Debug Mode, the log). */
     } else if (topic == WEAVE_TOPIC_RPC_REQUEST && n->opened && !n->finished) {
         rc = dispatch_rpc(n);
     } else if (topic == WEAVE_TOPIC_RPC_REPLY && n->opened && !n->finished) {
@@ -4186,6 +4190,7 @@ static void link_down(node *n)
     audio_drop(n);
     n->plat.net_close(n->plat.ctx);
     n->opened = 0;
+    n->peer_ok = 0;
     remote_fail_all(n);                      /* 還在等回覆的呼叫：連線沒了，不會有回覆了 */
     if (n->link_up) {
         n->link_up = 0;
@@ -4251,6 +4256,7 @@ static int session_start(node *n)
     ops.on_msg = hook_msg;
     ops.on_end = hook_end;
     n->opened = 0; n->finished = 0; n->deliver_ready = 0; n->in_len = n->in_off = 0u;
+    n->peer_ok = n->cfg.key == NULL;         /* a node with a key serves nobody until do_auth has seen the Hub's proof */
     n->auth_chal_ready = 0; n->cur_len = 0u;
     if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, NODE_MSG_WINDOW) != BL_OK) {
         return -1;

@@ -559,6 +559,8 @@ struct node {
     uint8_t in[512];
     size_t in_len, in_off;
     int opened, finished;
+    int peer_ok;                          /* this session's peer may command the node: it proved the key (do_auth), or the node has none (cfg.key == NULL, the token mode of a local Hub).
+                                           * An open session alone is not that: anybody who answers at the Hub's address can open one. Cleared with every new session and when the link goes. */
     uint8_t end_type, end_reason;
     uint64_t hub_id;
     uint64_t node_id;
