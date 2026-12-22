@@ -14,7 +14,7 @@
 
 - 字型：**Noto Sans CJK TC Bold**，SIL Open Font License 1.1。Hub 的 `raster.text` 第一順位也是 Bold，所以裝置與 Hub 的字看起來一樣。
 - **標準字集**＝Big5 第一字面（常用字區，5,401 字）＋ASCII＋全形標點與符號＋`firmware/sysapps/` 底下所有 `.lua`／`.toml` 出現的字（工具掃描；系統畫面用到的字保證都有）。字集裡有字型畫不出來的字，工具會報錯、不會默默產生空白字。
-- 點陣化方式和 `sim/raster.py` 一樣（Pillow、`fontmode = "1"`、無反鋸齒），再裁到墨的外框；字距取字型字距的整數（四捨五入）。格式 `EWF1` 寫在 `tools/ewfont.py` 檔頭，讀取在 `firmware/ew_font`；app 槽不寬裕的板子建置時再用 `firmware/tools/ewf_pack.py` 轉成緊排的 `EWF2`（無損，標準字集約小兩成）。
+- 點陣化方式和 `hostnode/raster.py` 一樣（Pillow、`fontmode = "1"`、無反鋸齒），再裁到墨的外框；字距取字型字距的整數（四捨五入）。格式 `EWF1` 寫在 `tools/ewfont.py` 檔頭，讀取在 `firmware/ew_font`；app 槽不寬裕的板子建置時再用 `firmware/tools/ewf_pack.py` 轉成緊排的 `EWF2`（無損，標準字集約小兩成）。
 - 缺字：`ew_text_render` 畫一個空心方框並回報缺字數，不當機。
 - 不做避頭點：Hub 的 `raster.text` 沒有，先求兩邊斷行一致（兩邊用 `tests/data/raster_wrap_vectors.json` 同一組向量），之後兩邊同一個任務一起加。
 - 映像太大時的退路：主映像超過 3.25 MB 時，28 px 改成只收 3,000 字（`tools/ewfont.py build --px 28 --count 3000`，依 Big5 順序截，必要字一定留）。

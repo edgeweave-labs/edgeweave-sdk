@@ -843,7 +843,7 @@ source        = "text"
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
 [capability."ha.entity"]
-summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、ha.env（見 sim/ha.py）），app 拿不到 token。\
+summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、ha.env（見 hostnode/ha.py）），app 拿不到 token。\
 權限是 read：「控制輸出」設成先問我或拒絕時，這個能力照樣讀得到（控制在另一個能力 ha.control）。\
 設定了 [read] allow 時，名單外的實體回 ok＝false、error＝not_allowed，也不會被訂閱。\
 提供者端的錯誤用 RPC 錯誤：not_configured（沒設定 HA）、ha_auth（HA 拒絕憑證）、unreachable、timeout、bad_args。"""
