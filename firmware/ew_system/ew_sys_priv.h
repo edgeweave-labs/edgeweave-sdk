@@ -388,7 +388,22 @@ typedef struct {
     char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];   /* App 設的軟鍵標籤（softkeys.c）：0＝中鍵（2）、1＝右鍵（3）；換前景時清掉 */ \
     char page[EW_PAGE_MAX];             /* the page name the app declared (sys.app.page); empty = none */ \
     uint8_t launch[EW_LAUNCH_MAX];      /* the arguments the system started the app with, a CBOR map (sys.app.get: launch) */ \
-    size_t launch_len;
+    size_t launch_len; \
+    uint8_t pic_done;                   /* this run's picture for the next launch is kept already (recent.c) */
+
+/* What is remembered of an app that ran (recent.c) */
+#define EW_PLACE_MAX 32              /* sys.app.place: a place has at most this many bytes (with the \0) */
+typedef struct {
+    char id[EW_APP_ID_MAX];              /* empty = free */
+    char rev[48];                        /* the version the picture is of */
+    char place[EW_PLACE_MAX];
+    uint8_t *scene;                      /* the args of the app's show, nothing added */
+    size_t scene_len;
+    uint8_t mode, back;                  /* the chrome around it */
+    char title[EW_CHROME_TITLE_MAX];
+    char sk_label[EW_SK_KEYS][EW_SK_LABEL_MAX];
+    uint32_t used;
+} ew_recent;
 
 /* The block above as a type of its own: where the running app is put aside (session.c) */
 typedef struct {
@@ -616,6 +631,13 @@ struct ew_system {
     uint8_t lat_pend;                    /* 有一個輸入（點擊、按鍵）還沒有畫面：app 把重畫留到這一輪最後（weave.defer）；畫面出來才算它的延遲（ew_system.c 的 lat_settle） */
     int lat_pend_kind;
     uint32_t lat_pend_t, lat_pend_pop, lat_pend_seq;
+    ew_recent *recent;                   /* recent.c: shell->recent_apps entries, NULL until the first one */
+    uint32_t recent_seq;
+    struct {                             /* a picture that was handed to the panel without waiting: its latency is counted when the panel has stopped (ew_system.c, panel_note) */
+        int on, kind;
+        uint32_t t_in, t_pop;
+        node_present_stat st;
+    } lat_open;
     struct ew_mark *mark;                /* debug_mark.c: the mark of Debug Mode (NULL = this device has none); under the node's lock */
     struct ew_usb *usb;                  /* usb_remote.c: the line to the computer on the cable (NULL = it was never open) */
     ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
@@ -781,6 +803,7 @@ void ew_perm_drop(ew_system *s, const char *app_id);
 /* prov_app.c：sys.app（生命週期、保持清醒、自己的資訊）、sys.clock 的 minute、haptic */
 size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_haptic(ew_system *s, const char *method, const uint8_t *args, size_t n);
+int ew_app_home_again(ew_system *s);                                              /* HOME with home in front: foreground{reason="home"} when that app keeps its place; 0 = it does not */
 void ew_app_widgets_changed(ew_system *s);                                        /* 首頁在前景、小工具的快照剛換新：發 foreground{reason="widgets"} */
 void ew_app_foreground(ew_system *s);                                             /* 啟動完成之後發 foreground */
 void ew_app_background(ew_system *s, const char *reason);                         /* 停掉之前發 background（給 app 存狀態的一輪） */
@@ -1044,6 +1067,15 @@ unsigned ew_scene_fg_max(const ew_system *s);                                 /*
 void ew_fg_launch_with(ew_system *s, const char *id, const uint8_t *launch, size_t launch_len);
 /* apphost.c: ew_present_last, with the reason when the node refuses the scene (err may be NULL); 1 = shown, 0 = the node refused, -1 = nothing to show */
 int ew_present_last_ex(ew_system *s, const char *refresh, char *err, size_t err_cap);
+/* ew_system.c: a picture that waits for the panel goes out if the panel has stopped (also called between the steps of a launch, which takes longer than a refresh) */
+void ew_panel_step(ew_system *s);
+/* recent.c */
+void ew_recent_input(ew_system *s);              /* an input is about to reach the foreground app: the first one of a run keeps the picture (also when the app is about to be stopped without one) */
+void ew_recent_show(ew_system *s, const ew_app_def *def);   /* a launch: the picture, before anything else is done (no app is in front) */
+const char *ew_recent_place(ew_system *s, const char *id);  /* "" = none */
+int ew_recent_set_place(ew_system *s, const char *place, size_t n);     /* of the foreground app; -1 = too long, or this device remembers nothing */
+void ew_recent_drop(ew_system *s, const char *id);
+void ew_recent_free(ew_system *s);
 
 #if EW_CAP_SYS_DEBUG
 /* debug_mark.c */

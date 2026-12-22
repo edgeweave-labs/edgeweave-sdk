@@ -765,11 +765,11 @@ static ew_rcall *queue_bind(ew_system *s, const char *method, const ew_app_def *
     return c;
 }
 
-/* 問 Hub 並站著等（最多 EW_BIND_WAIT_MS）。回 0＝有回答（放在 *res，呼叫的人 ew_free）；-1＝沒問到（沒連上、放不下、等逾時、Hub 回錯）。 */
+/* 問 Hub 並站著等（最多 EW_BIND_WAIT_MS；按了 HOME 就不等了）。回 0＝有回答（放在 *res，呼叫的人 ew_free）；-1＝沒問到（沒連上、放不下、等逾時、Hub 回錯）。 */
 static int ask_hub(ew_system *s, const ew_app_def *def, uint8_t **res, size_t *res_len)
 {
     ew_rcall *c = queue_bind(s, "bind", def, 1);
-    int waited, done = 0, ok = 0;
+    int waited, done = 0, left = 0, ok = 0;
 
     if (c == NULL) {
         return -1;
@@ -778,7 +778,8 @@ static int ask_hub(ew_system *s, const ew_app_def *def, uint8_t **res, size_t *r
         ew_lock(s);
         done = c->state == RC_DONE;
         ew_unlock(s);
-        if (done) {
+        left = s->home_posted != s->home_taken;                /* HOME was pressed: the app is about to be left, nobody needs the answer */
+        if (done || left) {
             break;
         }
         s->p.sleep_ms(s->p.ctx, 5);
@@ -808,7 +809,7 @@ static int ask_hub(ew_system *s, const ew_app_def *def, uint8_t **res, size_t *r
         c->orphan = 1;                                         /* 已經送出去了：回來就丟掉 */
     }
     ew_unlock(s);
-    ew_logf(s, "remote: the Hub did not answer bind in time");
+    ew_logf(s, left ? "remote: left before the Hub answered bind" : "remote: the Hub did not answer bind in time");
     return -1;
 }
 

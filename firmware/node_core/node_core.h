@@ -151,13 +151,14 @@ typedef struct {
     node_rect rect;                   /* 改變的外框（沒對齊；板子自己依面板的限制放大，例如 E1002 的 x 要 8 的倍數） */
     unsigned ghost;                   /* 這一次刷新之後，全螢幕最大的格子殘影債（整頁＝0；log 用） */
     int fast;                         /* 整頁時：1＝清殘影，板子可以用快速整頁（只有板子宣告 clean_fast 才會是 1）；板子沒有快速整頁就當一般整頁 */
+    int nowait;                       /* 1 = the panel may still be moving when the call returns (only for a platform with display_settle): the pixels are taken over, the caller goes on, display_settle says how it ended */
 } node_present;
 
 /* 最近一次交給面板的刷新的紀錄（node_last_present）：量測「輸入→畫完→刷新開始→刷新結束」用 */
 typedef struct {
     unsigned seq;                     /* 第幾次刷新（開機算起，每次交給面板加一） */
     uint32_t t_draw;                  /* 平台 now_ms：app 的畫面（場景）剛畫進 framebuffer 的時間（本機 show 回來；沒有就等於 t_start） */
-    uint32_t t_start, t_end;          /* 平台 now_ms：呼叫 display_present 之前、之後（刷新是同步的：t_end 就是面板刷完） */
+    uint32_t t_start, t_end;          /* 平台 now_ms：呼叫 display_present 之前、面板刷完。面板還在動的時候（node_panel_moving）t_end 先等於交給面板的時間 */
     int partial;                      /* 1＝局部 */
     int why;                          /* NODE_WHY_* */
     int fast;                         /* 快速整頁 */
@@ -275,6 +276,10 @@ typedef struct {
     /* 同上，但帶刷新指示（可為 NULL＝不支援局部刷新）：給了就一律用它（整頁也是），info 一定有；沒給就用 display_present、一律整頁。
      * 板子宣告了 spec.ghost_hard 卻沒給這個函式，核心不會要求局部刷新。局部時 fb 仍是完整的新畫面，rect 是要驅動的外框。 */
     int (*display_present_ex)(void *ctx, const uint8_t *fb, int width, int height, const node_present *info);
+    /* A panel that can move on its own while the caller goes on (may be NULL: every present blocks until the panel is done). Then display_present_ex with info->nowait returns once the pixels are handed over, and
+     * this tells about that refresh: 1 = still moving (only when wait is 0), 0 = it ended well, or there was none, -1 = it failed (told once: the next refresh is a full one). wait = 1 blocks until it ended.
+     * *ended (may be NULL) = the now_ms at which the panel stopped. Every other thing the platform does with the panel (a present, a sleep, the power-off screen) waits for a refresh in flight by itself. */
+    int (*display_settle)(void *ctx, int wait, uint32_t *ended);
     /* The picture in pieces, for a self-lit screen on a chip that has no room for a whole framebuffer (width*height bytes): rows y to y+rows-1, one byte per pixel, from the top down; blocks until the pixels are
      * no longer needed. 0 = sent. node_core uses it, and neither of the two above, when node_init got a framebuffer smaller than the screen (at least one row): a scene is drawn and sent when it is shown,
      * and no picture is kept, so display.scene.snapshot is not announced and the offline marker is not drawn. NULL = this board has a whole framebuffer. */
@@ -533,6 +538,11 @@ struct node {
     node_ghost ghost;                     /* 殘影債的帳本：刷新層唯一的一份（node_refresh.h）；ghost_ok＝這塊板子有帳本（不是發光螢幕、支援局部、放得下） */
     int ghost_ok;
     node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
+    int present_nowait;                   /* node_present_nowait: a local show does not wait for the panel */
+    int handing;                          /* the refresh that is being decided comes from a local show that must not wait */
+    volatile int panel_open;              /* a refresh was handed over without waiting and nobody has seen its end yet */
+    int present_due;                      /* a local show was drawn while the panel moved: the framebuffer is ahead of the panel, node_present_due_now sends it */
+    int due_req;                          /* the strongest refresh request (NODE_REFRESH_*) of the pictures that wait */
     uint32_t draw_ms;                     /* 本機 show 剛把場景畫進 framebuffer 的時間（0＝這一輪沒有） */
     int fb_scratch_warned;            /* the warning "no room for the baseline" was printed (once per boot) */
     size_t fb_spare;                  /* the bytes given behind the framebuffer (what node_init got beyond width*height): the room of base and stage */
@@ -728,6 +738,14 @@ int node_request_rescue(node *n);
 void node_set_ghost_scale(node *n, unsigned pct);
 /* 目前生效的兩個門檻（已套用比例）：給系統層與測試看；板子沒有帳本時都是 0。 */
 void node_ghost_limits(const node *n, unsigned *low, unsigned *hard);
+/* The panel moves for 0.5 to 1 s per refresh. With nowait on (the system layer, while somebody operates the screen) a local show hands its picture over and returns; a show that is drawn while the panel still moves
+ * is kept in the framebuffer, a later one replaces it, and the owner of the loop sends the newest one when the panel has stopped (node_present_due_now). Off (the default): every show returns when the panel is done.
+ * It needs plat.display_settle; without it nothing changes. */
+void node_present_nowait(node *n, int on);
+int node_panel_moving(node *n);              /* 1 = a refresh that was not waited for is still running; 0 = the panel stands still (and node_last_present has its real t_end) */
+int node_present_due(node *n);               /* 1 = a drawn picture waits for the panel */
+void node_present_due_now(node *n);          /* sends the waiting picture, if there is one and the panel stands still */
+void node_present_finish(node *n);           /* blocks until the panel shows what was drawn last (before a restart, before slow work that must not hold the picture back) */
 /* 最近一次交給面板的刷新（量測互動延遲用）：seq 每次加一；t_start／t_end 是平台的 now_ms（呼叫 display_present 前後）。 */
 void node_last_present(node *n, node_present_stat *out);
 

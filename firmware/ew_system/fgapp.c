@@ -186,6 +186,7 @@ static void leave_front(ew_system *s, const char *to)
     if (s->fg_kind != EW_FG_NONE) {
         snprintf(s->leaving, sizeof(s->leaving), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : ""));
     }
+    ew_recent_input(s);
     ew_app_background(s, ew_fg_is_home(s, to) ? "home" : (strcmp(to, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
     ew_fg_stop(s);
 }
@@ -193,6 +194,9 @@ static void leave_front(ew_system *s, const char *to)
 /* 回首頁：馬上開，畫的是現有的快照；該更新的小工具在它後面跑（widget_pass.c） */
 void ew_fg_go_home(ew_system *s, const char *notice)
 {
+    if (ew_fg_home_in_front(s)) {
+        ew_recent_drop(s, s->fg_def->id);       /* home again from home: its beginning, not the place it is at */
+    }
     ew_pass_ask(s);
     ew_pass_home_reads(s);
     launch_ex(s, home_id(s), notice);
@@ -247,11 +251,14 @@ void ew_fg_standby(ew_system *s, int on)
         snprintf(s->standby_from, sizeof(s->standby_from), "%s", s->fg_from);
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
+        node_present_nowait(s->node, 0);           /* the power loop may put the device to sleep as soon as it reads "locked": the lock screen has to be on the panel by then */
         launch_ex(s, EW_LOCK_APP_ID, NULL);
         lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
+        node_present_nowait(s->node, !s->standby);
         return;
     }
     lock_set(s, 0);
+    node_present_nowait(s->node, 1);
     if (strcmp(s->standby_prev, "~remote") == 0 || s->standby_prev_kind == EW_FG_REMOTE) {
         ew_fg_open_remote(s);
     } else {
@@ -310,6 +317,11 @@ static void launch_ex(ew_system *s, const char *id, const char *notice)
     snprintf(nbuf, sizeof(nbuf), "%s", notice != NULL ? notice : "");
     snprintf(s->notice, sizeof(s->notice), "%s", nbuf);
     notice = nbuf[0] != '\0' ? nbuf : NULL;
+    /* The picture first: the app starts behind it. Not when this start leads somewhere else than the app's usual first page (a deep link, a question, the panel a key asked for, launch arguments, a notice). */
+    if (notice == NULL && s->next_launch_len == 0 && !(s->open_arg[0] != '\0' && strcmp(id, "settings") == 0) && !(s->ask_app[0] != '\0' && strcmp(id, "ask") == 0) &&
+        !(s->home_panel != 0 && ew_fg_is_home(s, id))) {
+        ew_recent_show(s, def);
+    }
     if (ew_apphost_bind(s, def, ew_fg_is_home(s, id) ? EW_BIND_LATER : EW_BIND_WAIT, why, sizeof(why)) != 0) {
         fail_app(s, def, why);
         return;
@@ -326,6 +338,7 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
     rt *r;
     size_t heap, len;
 
+    ew_panel_step(s);
     if (!pass && s->next_launch_len > 0) {            /* the launch arguments the one who started this app gave (sys.app.get: launch) */
         memcpy(s->launch, s->next_launch, s->next_launch_len);
         s->launch_len = s->next_launch_len;
@@ -356,6 +369,7 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
         fail_app(s, def, why);
         return;
     }
+    ew_panel_step(s);
     ew_lock(s);
     s->rt = r;
     ew_unlock(s);
@@ -508,6 +522,7 @@ void ew_fg_open_remote(ew_system *s)
         return;
     }
     ew_unlock(s);
+    ew_recent_input(s);
     ew_app_background(s, "switch");
     ew_fg_stop(s);
     ew_lock(s);                                         /* only now: stopping an app that borrowed from the Hub writes its release into argbuf */

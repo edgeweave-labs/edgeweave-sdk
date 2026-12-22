@@ -114,6 +114,7 @@ typedef struct {
     ew_mic_cfg mic;                     /* the longest recording; zero = the default (only used when the board declares audio.mic) */
     ew_speaker_cfg speaker;             /* the volume a boot starts with; zero = the default (only used when the board declares audio.speaker) */
     ew_wifi_profile wifi;               /* 狀態列 Wi-Fi 圖示的訊號門檻（dBm）與遲滯（wifi_level.h）；全 0＝這台沒有給門檻，圖示一律是「好」 */
+    uint8_t recent_apps;                /* how many apps the system remembers in RAM: the picture a launch shows at once and the place of an app (recent.c); 0 = none. A picture is a few KB. */
     const char *title_default;          /* 節點沒有顯示名稱時，ew_system_device_title 回這個 */
 } ew_shell;
 

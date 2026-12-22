@@ -739,6 +739,7 @@ static void do_act(ew_system *s, struct ew_usb *u)
     u->act = ACT_NONE;
     if (act == ACT_RESTART) {
         ew_logf(s, "usb debug: restart asked over the cable");
+        node_present_finish(s->node);
         (void)node_persist_flush(s->node);
         s->node->plat.restart(s->node->plat.ctx);            /* does not return on a device */
     } else if (act == ACT_OFF) {

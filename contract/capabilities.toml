@@ -1515,8 +1515,13 @@ local = true            # 只有裝置上的系統層提供（不宣告給 Hub�
   args   = { name = "text" }
   result = { ok = "bool", error = "text?" }
 
+  [capability."sys.app".methods.place]
+  summary = "Say where the app is, in its own words (a short text of at most 31 bytes, for example the number of the page). An app is stopped when it leaves the foreground; at its next start it gets this text back as weave.settings.place and can go there. Call it after the page has been drawn: that picture is also what the system shows at the next start before the app runs. Kept in RAM: gone after a restart of the device. The home app that calls it is not started again when the HOME key is pressed with it already in front: it gets `foreground` with the reason `home` and goes to its first page. not_supported: this device does not remember a place."
+  args   = { at = "text" }
+  result = { ok = "bool", error = "text?" }
+
 [types.AppLife]
-reason = "text"                # foreground：launch（開啟）、unlock（待機解鎖後回來）、widgets（只有首頁收得到：它一直在前景，小工具的快照剛換新，重讀就好）；background：home（回首頁）、switch（換成別的 app）、lock（進待機）
+reason = "text"                # foreground：launch（開啟）、unlock（待機解鎖後回來）、widgets（只有首頁收得到：它一直在前景，小工具的快照剛換新，重讀就好）、home（只有用 place 記位置的首頁收得到：已經在首頁又按了 HOME 鍵，回自己的第一面）；background：home（回首頁）、switch（換成別的 app）、lock（進待機）
 
 # ---------------------------------------------------------------- Overlay, inspect, capture (the device's system layer; permission class `overlay`)
 

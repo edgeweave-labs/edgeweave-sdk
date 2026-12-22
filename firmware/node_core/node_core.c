@@ -3728,6 +3728,29 @@ static unsigned ghost_max_now(const node *n)
     return all;
 }
 
+/* The end of a refresh that was not waited for (lock held): 1 = still moving. The baseline was committed when the picture was handed over (the marker in the store says "behind" until the next flush, so a power loss
+ * in the middle is a full refresh at the next boot); a refresh that failed makes the panel unsure, exactly as a failed one that was waited for. */
+static int panel_settle(node *n, int wait)
+{
+    uint32_t ended;
+    int rc;
+
+    if (!n->panel_open) {
+        return 0;
+    }
+    ended = now(n);
+    rc = n->plat.display_settle(n->plat.ctx, wait, &ended);
+    if (rc > 0) {
+        return 1;
+    }
+    n->panel_open = 0;
+    n->lat.t_end = ended;
+    if (rc < 0) {
+        n->panel_unsure = 1;
+    }
+    return 0;
+}
+
 /* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：失敗＝面板上是什麼不確定，下一次一定整頁。殘影債的帳呼叫端在交出去之前用 ghost_account 記好了。
  * with_marker：離線標記只畫在交給面板的這一次，刷完還回去（framebuffer 還是乾淨的）。 */
 static void present_with(node *n, const node_refresh_plan *p, int with_marker)
@@ -3741,6 +3764,8 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     info.rect = p->rect;
     info.ghost = p->ghost_max;
     info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
+    info.nowait = n->handing && !with_marker && n->plat.display_present_ex != NULL;
+    (void)panel_settle(n, 1);                            /* a refresh in flight ends first: how it ended belongs to it, not to this one */
     n->lat.t_start = now(n);
     n->lat.t_draw = n->draw_ms != 0u ? n->draw_ms : n->lat.t_start;
     n->draw_ms = 0u;
@@ -3759,6 +3784,7 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
         undraw_offline_marker(n, n->fb, under);
     }
     n->panel_unsure = rc != 0;
+    n->panel_open = info.nowait && rc == 0;
     n->lat.t_end = now(n);
     n->lat.partial = info.partial;
     n->lat.why = p->why;
@@ -3817,6 +3843,28 @@ void node_last_present(node *n, node_present_stat *out)
     }
 }
 
+static void present_cycle(node *n);
+
+/* The picture that waited for the panel is a new picture again (lock held). */
+static void due_take(node *n)
+{
+    if (n->present_due) {
+        n->present_due = 0;
+        n->fb_dirty = 1;
+        n->refresh_req = refresh_stronger(n->refresh_req, n->due_req);
+        n->due_req = NODE_REFRESH_AUTO;
+    }
+}
+
+/* ... and goes out like any (lock held) */
+static void present_waiting(node *n)
+{
+    due_take(n);
+    present_cycle(n);
+    n->fb_dirty = 0;
+    n->refresh_req = NODE_REFRESH_AUTO;
+}
+
 /* 連不上 Hub 連續失敗到門檻：在右上角畫離線標記。畫面本身沒有變，所以只要驅動標記那一小塊（支援局部刷新、舊畫面可信的話）。 */
 static void present_offline_marker(node *n)
 {
@@ -3827,6 +3875,10 @@ static void present_offline_marker(node *n)
     if (!has_picture(n)) {
         return;
     }
+    if (n->present_due) {                               /* a local picture is still waiting for the panel: it goes first, then the panel is what RAM says */
+        present_waiting(n);
+    }
+    (void)panel_settle(n, 1);
     in.req = NODE_REFRESH_AUTO;
     /* 舊畫面可信＝面板上就是 RAM 裡的 framebuffer：電子紙、這次開機還原過、上次刷新成功、這一輪沒有未上屏的新場景 */
     in.have_baseline = !b->emissive && n->fb_live && !n->panel_unsure && !n->fb_dirty;
@@ -3867,6 +3919,8 @@ static void present_cycle(node *n)
     if (!has_picture(n)) {                               /* n->offline is still counted and stored; there is no panel, or no picture, to put the marker on */
         return;
     }
+    due_take(n);                                         /* a local picture still waits for the panel: it is part of what is drawn now */
+    (void)panel_settle(n, 1);                            /* what is compared below is the picture the panel really has (a failed refresh makes it unsure) */
     if (clean_ok && ghost_active(n) && !b->emissive && !n->panel_unsure) {
         unsigned low, hard;
 
@@ -4076,6 +4130,7 @@ static void trial_check(node *n)
     logf_(n, NODE_TRIAL_BACK_TAG "%s %u sync windows had the network and this image failed on it", trial_why_word(n->trial_why), (unsigned)n->trial_bad);
     state_save(n);
     unlock_(n);
+    node_present_finish(n);
     (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
     n->plat.restart(n->plat.ctx);            /* planned: the trial boot log writes what is left (plat.restart is wrapped by it); does not return on a device */
 }
@@ -4112,6 +4167,7 @@ int node_trial_revert(node *n)
     if (!on_trial) {
         return -1;
     }
+    node_present_finish(n);
     (void)node_persist_flush(n);
     n->plat.restart(n->plat.ctx);            /* does not return on a device */
     return 0;
@@ -4614,6 +4670,7 @@ static int node_cycle_once(node *n)
         lock_(n);
         state_save(n);
         unlock_(n);
+        node_present_finish(n);
         (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the new firmware restores it) */
         n->result.connected = 1;
         n->result.sleep_seconds = 1u;
@@ -4738,6 +4795,7 @@ sleep_now:
         }
         logf_(n, "screen standby: screen is off, deep sleeping");
     }
+    node_present_finish(n);
     (void)node_persist_flush(n);             /* RAM does not survive a deep sleep: the picture and its ledger go to the store first */
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
     n->fb_live = 0;                          /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原 */
@@ -4816,6 +4874,29 @@ static int local_reply_to_result(uint8_t *buf, size_t len, size_t cap, size_t *o
     return 0;
 }
 
+/* 本機畫好的畫面（draw_ms＝畫好的時間）交給面板；不等面板的時候，面板還在動就先留著。 */
+static void local_hand(node *n)
+{
+    n->handing = n->present_nowait && n->plat.display_settle != NULL;
+    if (n->handing && panel_settle(n, 0)) {  /* the panel still moves: the picture stays in the framebuffer and a newer one may replace it; nobody waits */
+        n->handing = 0;
+        n->fb_dirty = 0;
+        n->due_req = refresh_stronger(n->due_req, n->refresh_req);
+        n->refresh_req = NODE_REFRESH_AUTO;
+        n->present_due = 1;
+        return;
+    }
+    if (!n->state_valid) {
+        state_load(n);                       /* 之後要 state_save：不能把沒讀過的零值寫回去 */
+    }
+    present_cycle(n);
+    n->handing = 0;
+    n->fb_dirty = 0;
+    n->refresh_req = NODE_REFRESH_AUTO;
+    n->offline = 0;
+    state_save(n);
+}
+
 /* 畫面剛在本機改了（持鎖）：當場上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束。沒改就什麼都不做。 */
 static void local_present(node *n)
 {
@@ -4823,14 +4904,52 @@ static void local_present(node *n)
         return;
     }
     n->draw_ms = now(n);                     /* 畫面剛畫進 framebuffer：之後是比對、存檔、刷新（量測互動延遲用） */
-    if (!n->state_valid) {
-        state_load(n);                       /* 之後要 state_save：不能把沒讀過的零值寫回去 */
+    local_hand(n);
+}
+
+void node_present_nowait(node *n, int on)
+{
+    if (n->present_nowait == (on != 0)) {
+        return;                              /* only the task that shows local pictures sets it: no lock to look */
     }
-    present_cycle(n);
-    n->fb_dirty = 0;
-    n->refresh_req = NODE_REFRESH_AUTO;
-    n->offline = 0;
-    state_save(n);
+    lock_(n);
+    n->present_nowait = on != 0;
+    unlock_(n);
+}
+
+int node_panel_moving(node *n)
+{
+    int r;
+
+    if (!n->panel_open) {
+        return 0;
+    }
+    lock_(n);
+    r = panel_settle(n, 0);
+    unlock_(n);
+    return r;
+}
+
+int node_present_due(node *n) { return n->present_due; }     /* a hint read without the lock: only the task that shows local pictures sets it */
+
+void node_present_due_now(node *n)
+{
+    lock_(n);
+    if (n->present_due && !panel_settle(n, 0)) {
+        due_take(n);
+        local_hand(n);                                        /* draw_ms is still when it was drawn: the time it waited shows */
+    }
+    unlock_(n);
+}
+
+void node_present_finish(node *n)
+{
+    lock_(n);
+    if (n->present_due) {
+        present_waiting(n);
+    }
+    (void)panel_settle(n, 1);
+    unlock_(n);
 }
 
 int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
@@ -4918,6 +5037,7 @@ int node_request_rescue(node *n)
         return -1;
     }
     if (n->plat.restart != NULL) {
+        node_present_finish(n);
         n->plat.restart(n->plat.ctx);           /* 裝置上不返回 */
     }
     return 0;

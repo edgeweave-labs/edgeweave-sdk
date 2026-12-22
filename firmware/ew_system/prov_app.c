@@ -105,6 +105,28 @@ size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t
         ncbor_w_bool(&w, 1);
         return w.len;
     }
+    if (strcmp(method, "place") == 0) {                      /* where the app is, in its own words: given back at its next start (recent.c) */
+        const uint8_t *v;
+        size_t vn, tl;
+        const char *t;
+        ncbor_r r;
+
+        if (n == 0 || ew_cbor_map_find(args, n, "at", &v, &vn) != 0) {
+            return ew_result_error(s, "bad_args: need { at = <text> }");
+        }
+        ncbor_r_init(&r, v, vn);
+        if (ew_r_str(&r, &t, &tl) != 0 || tl >= EW_PLACE_MAX) {
+            return ew_result_error(s, "bad_args: at must be text of at most 31 bytes");
+        }
+        if (ew_recent_set_place(s, t, tl) != 0) {
+            return ew_result_error(s, "not_supported: this device does not remember a place");
+        }
+        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        return w.len;
+    }
     if (strcmp(method, "keep_awake") == 0) {
         ncbor_r r;
         uint64_t pairs, i;
@@ -195,6 +217,19 @@ void ew_app_foreground(ew_system *s)
     }
     deliver_life(s, "foreground", s->fg_reason != NULL ? s->fg_reason : "launch");
     ew_fg_after_turn(s);
+}
+
+/* The HOME key with the home app already in front, and it is one that keeps its place: it goes to its first page itself (no new start). 0 = it is not such an app, nobody listens, or it shows
+ * a line about an app that stopped (a new start takes that away). */
+int ew_app_home_again(ew_system *s)
+{
+    if (!ew_fg_home_in_front(s) || s->rt == NULL || s->notice[0] != '\0' || ew_recent_place(s, s->fg_def->id)[0] == '\0' || !ew_apphost_subscribed_data(s, "sys.app", "foreground")) {
+        return 0;
+    }
+    ew_recent_input(s);
+    deliver_life(s, "foreground", "home");
+    ew_fg_after_turn(s);
+    return 1;
 }
 
 void ew_app_widgets_changed(ew_system *s)

@@ -23,7 +23,7 @@ static const char *const M_GET[] = {"get"};
 static const char *const M_WIDGET[] = {"publish", "clear", "list", "get", "place", "reset"};
 static const char *const M_NOTIFY[] = {"list", "count", "mark_read", "post", "clear"};
 static const char *const M_CHROME[] = {"set", "get"};
-static const char *const M_APP[] = {"get", "keep_awake", "page"};
+static const char *const M_APP[] = {"get", "keep_awake", "page", "place"};
 static const char *const M_NETSTATUS[] = {"get"};
 static const char *const M_NETHTTP[] = {"request", "get"};
 static const char *const M_NETWIFI[] = {"scan", "saved", "join", "forget"};
@@ -455,6 +455,15 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         spare = t;
         s->home_panel = 0;
     }
+    if (!s->launch_pass && ew_recent_place(s, def->id)[0] != '\0') {      /* where the app said it was when it was put aside (sys.app.place) */
+        uint8_t *t;
+        if (ew_cbor_map_set_text(cur, slen, "place", ew_recent_place(s, def->id), spare, 4096, &slen) != 0) {
+            return 0;
+        }
+        t = cur;
+        cur = spare;
+        spare = t;
+    }
     sbytes = cur;
     if (s->launch_pass) {                    /* 小工具的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
         size_t plen = 0;
@@ -510,6 +519,7 @@ void ew_apphost_reset_app(ew_system *s)
     s->nhandles = 0;
     s->fail[0] = '\0';
     s->lastshow_len = 0;
+    s->pic_done = 0;
     s->page[0] = '\0';                       /* the page name and the launch arguments belong to this run of the app */
     s->launch_len = 0;
     ew_softkeys_clear(s);                   /* 軟鍵的標籤跟著 app：換前景就沒了（新 app 自己再設） */

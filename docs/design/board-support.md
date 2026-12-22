@@ -66,7 +66,7 @@ its name in the log.
 1. **Profile.** Write `board.toml`. For a chip with one PSRAM mode, a flash of 4 MB or more and Wi-Fi, `chip`, `flash_mb`, `psram_mb`, the pins and the capabilities are all the build needs.
    The table `[firmware]` is for what cannot be worked out: which links to build, quad or octal PSRAM on an S3, another console, an app on the device without PSRAM.
 2. **Project.** Copy `firmware/idf/kit/example/`: a `CMakeLists.txt` that names the profile and the board's own components, and an `app_main` that fills in the callbacks.
-3. **Drivers.** Put them in components of the board pack and hand them to `node_platform`: `display_present`, `read_sensor`, `play_pcm`, and so on.
+3. **Drivers.** Put them in components of the board pack and hand them to `node_platform`: `display_present`, `read_sensor`, `play_pcm`, and so on. A panel that moves for a long time after it has its picture (e-paper: 0.5 to 1 s) should give `display_present_ex` and `display_settle`: the core then sets `node_present.nowait`, the driver starts the refresh and returns, and the core asks `display_settle` how it ended; without `display_settle` every refresh is waited for and no input is handled meanwhile.
 4. **Check.** `board_build.py check` for the sdkconfig, `stack_budget.py` for the callbacks, then the device.
 
 Nothing in the SDK changes for a new board. A new **chip** is a table in `chips.toml` and a variant in `build_matrix.py`; a new **capability** is an entry in the contract, a method table in `node_core` and a callback in

@@ -66,6 +66,7 @@ void ew_system_free(ew_system *s)
     ew_free(s, s->outbuf);
     ew_free(s, s->msgbuf);
     ew_free(s, s->lastshow);
+    ew_recent_free(s);
     ew_free(s, s->res.tmp);
     ew_free(s, s->stash);
     ew_widgets_free(s);
@@ -468,6 +469,7 @@ void ew_full_refresh(ew_system *s)
 
 static void deliver_key(ew_system *s, int role, int code)
 {
+    ew_recent_input(s);
     if (s->fg_kind == EW_FG_APP) {
         const ew_cap *cap = ew_apphost_role_cap(s, role);
         if (cap != NULL && code >= EW_KEY_DOWN && code <= EW_KEY_LONG) {
@@ -508,6 +510,7 @@ static void deliver_softkey(ew_system *s, int pkey, int code)
     if (cap == NULL || s->fg_kind != EW_FG_APP) {
         return;
     }
+    ew_recent_input(s);
     ncbor_w_init(&w, buf, sizeof(buf));
     ncbor_w_map(&w, 2);
     ncbor_w_text(&w, "key");
@@ -550,8 +553,12 @@ static void apply(ew_system *s, const ew_kact *a)
                 ew_overlay_close(s, "home");
                 break;
             }
-            s->home_panel = 0;               /* 左鍵：永遠回到首頁那一片 */
-            ew_fg_go_home(s, NULL);
+            s->home_panel = 0;
+            if (ew_app_home_again(s)) {      /* already home: its first page */
+                ew_pass_ask(s);
+            } else {                         /* back to home, at the place where it was left */
+                ew_fg_go_home(s, NULL);
+            }
         }
         break;
     case EW_KACT_NOTIFY:
@@ -579,6 +586,7 @@ static void apply(ew_system *s, const ew_kact *a)
 
 static void deliver_touch(ew_system *s, const ew_ev *e)
 {
+    ew_recent_input(s);
     if (s->fg_kind == EW_FG_APP) {
         unsigned i;
         const ew_cap *cap = NULL;
@@ -851,9 +859,54 @@ static void lat_record(ew_system *s, int kind, uint32_t t_in, uint32_t t_pop, co
             (unsigned)(after->t_end - after->t_start));
 }
 
+/* ---- The panel moves while the system goes on (node_present_nowait). A picture is handed over and the ui task takes the next input at once; what it draws meanwhile waits in the framebuffer, the newest one
+ * wins, and it is sent when the panel stops (ew_panel_step). While a picture waits the loop looks every EW_PANEL_POLL_MS, and slow work (network, a widget's turn) waits too: it would hold the picture back.
+ * The lock screen and everything drawn while locked still waits for the panel: the power loop puts the device to sleep right after it. */
+#define EW_PANEL_POLL_MS 8
+
+/* The panel stopped: the picture that was handed over last gets its latency record. */
+static void panel_note(ew_system *s)
+{
+    node_present_stat now_st;
+
+    if (node_panel_moving(s->node) || !s->lat_open.on) {      /* asked also when nobody waits for a latency record: a refresh that failed is noticed */
+        return;
+    }
+    s->lat_open.on = 0;
+    node_last_present(s->node, &now_st);
+    s->lat_open.st.t_end = now_st.seq == s->lat_open.st.seq ? now_st.t_end : now_st.t_start;      /* another refresh began since: the one before had ended by then */
+    lat_record(s, s->lat_open.kind, s->lat_open.t_in, s->lat_open.t_pop, &s->lat_open.st);
+}
+
+/* An input became a picture on its way to the panel. */
+static void lat_hand(ew_system *s, int kind, uint32_t t_in, uint32_t t_pop, const node_present_stat *st)
+{
+    if (s->lat_open.on) {                /* the panel stopped and moves again: the earlier picture is over */
+        s->lat_open.on = 0;
+        s->lat_open.st.t_end = st->t_start;
+        lat_record(s, s->lat_open.kind, s->lat_open.t_in, s->lat_open.t_pop, &s->lat_open.st);
+    }
+    s->lat_open.on = 1;
+    s->lat_open.kind = kind;
+    s->lat_open.t_in = t_in;
+    s->lat_open.t_pop = t_pop;
+    s->lat_open.st = *st;
+    panel_note(s);                       /* a refresh that was waited for is over already */
+}
+
+/* The picture that waited goes out when the panel has stopped. */
+void ew_panel_step(ew_system *s)
+{
+    if (node_present_due(s->node) && !node_panel_moving(s->node)) {
+        panel_note(s);
+        node_present_due_now(s->node);
+    }
+}
+
 static void handle_event_measured(ew_system *s, const ew_ev *e)
 {
     node_present_stat before, after;
+    const int waited = s->lat_pend && node_present_due(s->node);      /* an earlier input's picture is still waiting for the panel: what goes out now is its picture too */
     const int was_locked = s->standby;
     const uint32_t t_pop = s->p.now_ms(s->p.ctx);     /* the UI task takes the event off the queue: e->t .. t_pop is the time it waited, t_pop .. after.t_draw the time to turn it into a picture */
 
@@ -879,7 +932,11 @@ static void handle_event_measured(ew_system *s, const ew_ev *e)
         return;
     }
     s->lat_pend = 0;                     /* a picture came out of this input: it carries every input that came before it, too */
-    lat_record(s, interaction_kind(e, was_locked, s->standby), e->t, t_pop, &after);
+    if (waited) {
+        lat_hand(s, s->lat_pend_kind, s->lat_pend_t, s->lat_pend_pop, &after);
+    } else {
+        lat_hand(s, interaction_kind(e, was_locked, s->standby), e->t, t_pop, &after);
+    }
 }
 
 /* The end of a step: an input whose picture was drawn after the event loop (a deferred redraw) is counted now; otherwise it is forgotten. */
@@ -890,10 +947,13 @@ static void lat_settle(ew_system *s)
     if (!s->lat_pend) {
         return;
     }
-    s->lat_pend = 0;
     node_last_present(s->node, &after);
+    if (after.seq == s->lat_pend_seq && node_present_due(s->node)) {
+        return;                          /* its picture is drawn and waits for the panel: counted when it goes out */
+    }
+    s->lat_pend = 0;
     if (after.seq != s->lat_pend_seq) {
-        lat_record(s, s->lat_pend_kind, s->lat_pend_t, s->lat_pend_pop, &after);
+        lat_hand(s, s->lat_pend_kind, s->lat_pend_t, s->lat_pend_pop, &after);
     }
 }
 
@@ -904,6 +964,7 @@ void ew_app_data_drop(ew_system *s, const char *app_id)
     ew_settings_drop_app(s, app_id);
     ew_perm_drop(s, app_id);
     ew_widget_drop(s, app_id);
+    ew_recent_drop(s, app_id);
     ew_notify_drop_app(s, app_id);
 }
 
@@ -934,6 +995,8 @@ void ew_system_step(ew_system *s)
     ew_ev e;
     int guard;
 
+    node_present_nowait(s->node, !s->standby);
+    panel_note(s);
     ew_install_step(s);                     /* Hub 排好的安裝、移除、退回在這裡動手（只有 ui task 動 app 目錄）；做完自己重掃 */
     if (s->apps_dirty) {                    /* SD 卡插拔：重掃 app（只有這裡動目錄） */
         ew_appcat_rescan(s);
@@ -949,7 +1012,13 @@ void ew_system_step(ew_system *s)
         rt_tick(s->rt);
         ew_fg_after_turn(s);
     }
+    ew_panel_step(s);                       /* everything that was queued is drawn: the newest picture goes to the panel, if it stands still */
     lat_settle(s);                          /* 這一輪的輸入若是留到最後才畫（weave.defer），這時才算互動延遲 */
+    if (node_present_due(s->node)) {        /* a picture waits for the panel: the slow work below comes after it */
+        ew_usb_step(s);
+        s->wake_done = woken;
+        return;
+    }
     ew_net_run(s);                          /* 同步窗口：排著的網路請求在這裡送 */
     ew_wifi_run(s);                         /* net.wifi：排著的掃描或加入在這裡做（阻塞到平台回來） */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
@@ -993,6 +1062,12 @@ int ew_system_wait_ms(ew_system *s)
         w = 0;
     }
     ew_unlock(s);
+    if (node_present_due(s->node)) {
+        return w == 0 ? 0 : EW_PANEL_POLL_MS;
+    }
+    if (s->node->panel_open) {
+        w = min_wait(w, EW_PANEL_POLL_MS);
+    }
     if (s->rt != NULL) {
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
