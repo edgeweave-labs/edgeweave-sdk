@@ -31,7 +31,8 @@ $(BUILD)/gen/contract_defs.py $(BUILD)/gen/weave_contract.h: $(SDK)/contract/cap
 # Their prerequisites are the same as in the SDK's Makefile, so a changed runtime/lua/*.lua (or embed.py) is embedded again here too; without them a downstream build kept the first rt_embed.c forever.
 $(BUILD)/rt_embed.c: $(SDK)/runtime/embed.py $(SDK)/runtime/luastrip.c $(sort $(wildcard $(SDK)/runtime/lua/*.lua)) $(sort $(wildcard $(SDK)/runtime/icons/*.art))
 	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@
-$(SDK_LUA_OBJS): $(BUILD)/lua/%.o: $(SDK)/deps/lua/src/%.c
+# The headers too: the state of Lua is a structure they all share, and objects made before and after a change of it crash together.
+$(SDK_LUA_OBJS): $(BUILD)/lua/%.o: $(SDK)/deps/lua/src/%.c $(wildcard $(SDK)/deps/lua/src/*.h)
 	$(MAKE) -s -C $(SDK) BUILD=$(BUILD) $@
 
 # BOARD_HEADER(key, board profile path[, kinds]): $(BUILD)/gen/board_<key>.h from the board profile, and next to it what the capabilities the board declares decide (capability gating,

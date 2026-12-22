@@ -65,5 +65,25 @@ class CodeStaysInFlash(unittest.TestCase):
         self.assertEqual(re.findall(r'luaL_loadbufferx\(L, (?:bc|c->bc), [^"]*"=\?", ("\w")\)', core), ['"B"', '"B"'])
 
 
+class DownstreamBuilds(unittest.TestCase):
+    def test_a_changed_header_of_lua_makes_all_its_objects_again(self):
+        """The state of Lua is one structure that every object shares. The rule for a downstream repository named only the .c file, so after a change of the header a build that was already there
+        linked old objects to new ones, and the simulated device crashed at its first step."""
+        with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-mk-") as d:
+            mk = Path(d) / "Makefile"
+            mk.write_text("PY = /usr/bin/python3\nBUILD = %s/build\nSDKDIR = %s\nall:\ninclude %s/mk/fw.mk\nall: $(SDK_LUA_OBJS)\n" % (d, ROOT, ROOT), encoding="utf-8")
+            out = Path(d) / "build" / "lua"
+            out.mkdir(parents=True)
+            names = [c.stem for c in (ROOT / "deps/lua/src").glob("*.c")]
+            for n in names:
+                (out / (n + ".o")).write_text("")                             # newer than every source
+            def to_make(*changed):
+                r = subprocess.run(["make", "-n", "-f", str(mk), *changed, "all"], cwd=d, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return {n for n in names if "/lua/%s.o" % n in r.stdout}
+            self.assertEqual(to_make(), set())
+            self.assertEqual(to_make("-W", str(ROOT / "deps/lua/src/lstate.h")), set(names))
+
+
 if __name__ == "__main__":
     unittest.main()
