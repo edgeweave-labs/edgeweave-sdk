@@ -161,6 +161,19 @@ void luaE_shrinkCI (lua_State *L) {
 ** that stack ends (less what a last call may take), the end itself is
 ** checked. The stacks of all our platforms grow downwards.
 */
+/* edgeweave: see lua.h */
+LUA_API void lua_setcwork (lua_State *L, lua_CWork f) {
+  G(L)->cwork = f;
+}
+
+
+LUA_API void lua_cwork (lua_State *L, size_t units) {
+  lua_CWork f = G(L)->cwork;
+  if (f != NULL)
+    f(L, units);
+}
+
+
 LUA_API void lua_setcstackend (lua_State *L, const void *end) {
   G(L)->cstackend = end;
 }
@@ -404,6 +417,7 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   setnilvalue(&g->l_registry);
   g->panic = NULL;
   g->cstackend = NULL;
+  g->cwork = NULL;
   g->gcstate = GCSpause;
   g->gckind = KGC_INC;
   g->gcstopem = 0;

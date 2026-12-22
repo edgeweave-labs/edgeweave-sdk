@@ -97,6 +97,62 @@ class TheLimitOfATurn(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)                              # the turn ended with the limit's error
 
 
+class WorkTheLimitDidNotSee(unittest.TestCase):
+    """The limit of a turn is counted by a hook that Lua calls between instructions of the app. Two kinds of work have no such instructions: a finalizer (Lua switches hooks off while one runs)
+    and a loop inside a function of the libraries. An app that did its work there had no limit, and the HOME key, which ends a turn through the same hook, could not end it."""
+
+    LIMIT = ("--instr-limit", "1000000")
+
+    def ends(self, source, timeout=8):
+        rc, logs, errors = run(source, args=self.LIMIT, timeout=timeout)
+        self.assertEqual(rc, 0, (logs, errors))
+        return logs, errors
+
+    def test_an_app_gets_no_finalizer(self):
+        logs, errors = self.ends("""
+            weave.log("set", tostring(pcall(setmetatable, {}, {__gc = function() while true do end end})))
+            local t = {}
+            for i = 1, 20000 do t[i % 50 + 1] = {i} end
+            weave.log("a metatable without one", type(setmetatable({}, {__index = {v = 7}}).v))
+        """)
+        self.assertEqual(errors, [])
+        self.assertTrue(logs[0].startswith("set false"), logs)
+        self.assertEqual(logs[-1], "a metatable without one number")
+
+    def test_moving_more_elements_than_a_turn_has_steps_is_the_limits_error(self):
+        for call in ("table.move({}, 1, math.maxinteger // 2, 1)",
+                     "table.insert(setmetatable({}, {__len = function() return 1 << 62 end}), 1, 0)",
+                     "table.remove(setmetatable({}, {__len = function() return 1 << 62 end}), 1)"):
+            logs, errors = self.ends(call + ' weave.log("went on")')
+            self.assertEqual((logs, len(errors)), ([], 1), call)
+            self.assertIn("1000000", errors[0], call)
+
+    def test_a_pattern_that_tries_every_way_is_the_limits_error(self):
+        logs, errors = self.ends("""
+            weave.log("found", tostring(("a"):rep(40):find(("a*"):rep(20) .. "b")))
+        """)
+        self.assertEqual((logs, len(errors)), ([], 1), errors)
+
+    def test_a_plain_search_that_compares_everything_with_everything_is_the_limits_error(self):
+        logs, errors = self.ends("""
+            weave.log("found", tostring(("a"):rep(60000):find(("a"):rep(30000) .. "b", 1, true)))
+        """)
+        self.assertEqual((logs, len(errors)), ([], 1), errors)
+
+    def test_what_apps_do_with_these_functions_is_not_touched(self):
+        logs, errors = self.ends("""
+            local t = table.move({1, 2, 3}, 1, 3, 2)
+            table.insert(t, 1, 0)
+            weave.log(table.concat(t, ","), table.remove(t, 1), #t)
+            weave.log(("temperature 21.5 C"):match("(%d+%.%d+)"), (("a,b,,c"):gsub(",", ";")), ("hello world"):find("wor", 1, true))
+            local n = 0
+            for w in ("one two three"):gmatch("%a+") do n = n + 1 end
+            weave.log(n, ("x"):rep(1000):find(("x"):rep(999) .. "y", 1, true) == nil)
+        """)
+        self.assertEqual(errors, [])
+        self.assertEqual(logs, ["0,1,1,2,3 0 4", "21.5 a;b;;c 7 9", "3 true"])
+
+
 class WhatTheRuntimeCallsIsNotTheApps(unittest.TestCase):
     def test_an_app_that_takes_the_entry_points_away_does_not_end_the_runtime(self):
         """The runtime looked up weave._on_message, _tick and _timeout in the table the app holds, outside any protected call: an error in that lookup had nobody to catch it, and Lua ends the process then

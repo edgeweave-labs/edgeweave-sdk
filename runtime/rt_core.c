@@ -105,15 +105,9 @@ static void trip(rt *r, lua_State *L)
 
 /* A hook belongs to one coroutine, the limit to the app. So each coroutine brings itself in line when its hook comes: every instruction once the limit was hit anywhere (a coroutine that kept its
  * interval went on behind pcall while another one had taken the hit), the normal interval again in the turn after. */
-static void limit_hook(lua_State *L, lua_Debug *ar)
+/* The three ends of a turn, asked wherever the app's work is counted: the hook, and the loops of library functions (c_work). */
+static void check_limits(rt *r, lua_State *L)
 {
-    rt *r = rt_of(L);
-    const int every = lua_gethookcount(L) == 1;
-    (void)ar;
-    r->instr += every ? 1u : HOOK_STEP;
-    if (r->tripped != every) {
-        lua_sethook(L, limit_hook, LUA_MASKCOUNT, r->tripped ? 1 : HOOK_STEP);
-    }
     if (r->abort_req) {
         r->turn_hit = 1;
         trip(r, L);
@@ -129,6 +123,28 @@ static void limit_hook(lua_State *L, lua_Debug *ar)
         trip(r, L);
         luaL_error(L, "app 執行太久沒有讓出（超過 CPU 時間上限，無窮迴圈？）");
     }
+}
+
+static void limit_hook(lua_State *L, lua_Debug *ar)
+{
+    rt *r = rt_of(L);
+    const int every = lua_gethookcount(L) == 1;
+    (void)ar;
+    r->instr += every ? 1u : HOOK_STEP;
+    if (r->tripped != every) {
+        lua_sethook(L, limit_hook, LUA_MASKCOUNT, r->tripped ? 1 : HOOK_STEP);
+    }
+    check_limits(r, L);
+}
+
+/* A function of the libraries is about to do, or has done, this much in a loop of its own (lua_setcwork, deps/lua/VERSION.md): moving elements, matching a pattern. The hook is called between
+ * instructions of the app and there are none in such a loop, so this work is added to the turn here, and the turn ends here when it is too much. */
+static void c_work(lua_State *L, size_t units)
+{
+    rt *r = rt_of(L);
+
+    r->instr = units > UINT64_MAX - r->instr ? UINT64_MAX : r->instr + units;
+    check_limits(r, L);
 }
 
 /* ---- P 原語（weave.lua 用） ------------------------------------------------------ */
@@ -317,6 +333,25 @@ static int sandbox_require(lua_State *L)
     return 1;
 }
 
+/* setmetatable for an app: the same, but no metatable with __gc. A finalizer runs with the hooks off (lgc.c), so nothing counts what it does and nothing ends it: not the limit of a turn, not the
+ * HOME key, not even the end of the app (lua_close runs the finalizers that are left). Lua looks for __gc when a metatable is set and never again, so refusing it here is the whole of it.
+ * upvalue 1: the setmetatable of the base library. */
+static int sandbox_setmetatable(lua_State *L)
+{
+    if (lua_istable(L, 2)) {
+        lua_pushstring(L, "__gc");
+        if (lua_rawget(L, 2) != LUA_TNIL) {
+            return luaL_error(L, "setmetatable：app 的 metatable 不能有 __gc（回收函式不受執行上限管）");
+        }
+        lua_pop(L, 1);
+    }
+    lua_settop(L, 2);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, 2, 1);
+    return 1;
+}
+
 static void open_sandbox_libs(lua_State *L)
 {
     static const luaL_Reg libs[] = {
@@ -336,6 +371,10 @@ static void open_sandbox_libs(lua_State *L)
     }
     lua_pushcfunction(L, sandbox_require);
     lua_setglobal(L, "require");
+    lua_getglobal(L, "setmetatable");
+    lua_pushcclosure(L, sandbox_setmetatable, 1);
+    lua_setglobal(L, "setmetatable");
+    lua_setcwork(L, c_work);
 }
 
 /* 載入內建的位元碼並呼叫（參數 nargs 個，已在堆疊上），回傳值留在堆疊上 */

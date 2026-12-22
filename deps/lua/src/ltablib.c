@@ -58,6 +58,18 @@ static void checktab (lua_State *L, int arg, int what) {
 }
 
 
+/*
+** edgeweave: a loop over 'n' elements is told to the host before it
+** starts (lua_cwork); the host may refuse it with an error. 'n' comes
+** from the arguments or from a __len metamethod and may be any number.
+*/
+static void cwork (lua_State *L, lua_Integer n) {
+  if (n > 0)
+    lua_cwork(L, (lua_Unsigned)n > (lua_Unsigned)(size_t)-1 / 2u
+                   ? (size_t)-1 / 2u : (size_t)n);
+}
+
+
 static int tinsert (lua_State *L) {
   lua_Integer pos;  /* where to insert new element */
   lua_Integer e = aux_getn(L, 1, TAB_RW);
@@ -73,6 +85,7 @@ static int tinsert (lua_State *L) {
       /* check whether 'pos' is in [1, e] */
       luaL_argcheck(L, (lua_Unsigned)pos - 1u < (lua_Unsigned)e, 2,
                        "position out of bounds");
+      cwork(L, e - pos);  /* edgeweave */
       for (i = e; i > pos; i--) {  /* move up elements */
         lua_geti(L, 1, i - 1);
         lua_seti(L, 1, i);  /* t[i] = t[i - 1] */
@@ -96,6 +109,8 @@ static int tremove (lua_State *L) {
     luaL_argcheck(L, (lua_Unsigned)pos - 1u <= (lua_Unsigned)size, 2,
                      "position out of bounds");
   lua_geti(L, 1, pos);  /* result = t[pos] */
+  if (pos < size)
+    cwork(L, size - pos);  /* edgeweave */
   for ( ; pos < size; pos++) {
     lua_geti(L, 1, pos + 1);
     lua_seti(L, 1, pos);  /* t[pos] = t[pos + 1] */
@@ -126,6 +141,7 @@ static int tmove (lua_State *L) {
     n = e - f + 1;  /* number of elements to move */
     luaL_argcheck(L, t <= LUA_MAXINTEGER - n + 1, 4,
                   "destination wrap around");
+    cwork(L, n);  /* edgeweave */
     if (t > e || t <= f || (tt != 1 && !lua_compare(L, 1, tt, LUA_OPEQ))) {
       for (i = 0; i < n; i++) {
         lua_geti(L, 1, f + i);

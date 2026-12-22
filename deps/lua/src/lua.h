@@ -473,6 +473,17 @@ LUA_API int (lua_gethookcount) (lua_State *L);
 LUA_API int (lua_setcstacklimit) (lua_State *L, unsigned int limit);
 LUA_API void (lua_setcstackend) (lua_State *L, const void *end);  /* edgeweave: the lowest address the C stack may reach */
 
+/*
+** edgeweave: work that a function of the libraries does in a loop of its
+** own (moving elements, matching a pattern) is told to the host in units
+** of about one VM instruction each. The count hook never sees that work:
+** there is no instruction of the program between its steps. The host may
+** raise an error from the function it gives. NULL = nobody is told.
+*/
+typedef void (*lua_CWork) (lua_State *L, size_t units);
+LUA_API void (lua_setcwork) (lua_State *L, lua_CWork f);
+LUA_API void (lua_cwork) (lua_State *L, size_t units);
+
 struct lua_Debug {
   int event;
   const char *name;	/* (n) */
