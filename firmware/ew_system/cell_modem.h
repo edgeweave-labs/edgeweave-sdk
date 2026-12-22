@@ -36,12 +36,13 @@ typedef struct {
     uint32_t (*now_ms)(void *ctx);                                         /* a clock that does not stop while the code waits */
     int (*wait)(void *ctx, uint32_t ms);                                   /* sleeps; returns non-zero when a stop was asked (the sleep ends then) */
     int (*stop)(void *ctx);                                                /* non-zero: the session is asked to end (Wi-Fi came back, the radio went off) */
+    int unsure;                                                            /* the AT channel's own, the board starts it at 0 with the link: a command timed out, and its answer may still come (cell_modem.c, find_place) */
 } ew_cell_link;
 
 /* ---- the AT channel */
 enum { EW_CELL_AT_OK = 0, EW_CELL_AT_ERROR, EW_CELL_AT_CME, EW_CELL_AT_TIMEOUT, EW_CELL_AT_LINK };
-/* Sends cmd (without its carriage return), collects text into resp (cap bytes, always ended; text past cap is dropped) until the final line. Returns EW_CELL_AT_*; *cme is the number of a +CME ERROR (else 0). */
-int ew_cell_at(const ew_cell_link *lk, const char *cmd, char *resp, size_t cap, uint32_t timeout_ms, int *cme);
+/* Sends cmd (without its carriage return), collects text into resp (cap bytes, always ended; text past cap is dropped) until the final line. After a command that timed out, the next one first waits until what is still owed cannot be taken for its answer (one more AT is sent for that), within its own timeout_ms. Returns EW_CELL_AT_*; *cme is the number of a +CME ERROR (else 0). */
+int ew_cell_at(ew_cell_link *lk, const char *cmd, char *resp, size_t cap, uint32_t timeout_ms, int *cme);
 
 /* ---- what the module's answers say */
 enum { EW_CELL_SIM_UNKNOWN = 0, EW_CELL_SIM_READY, EW_CELL_SIM_ABSENT, EW_CELL_SIM_LOCKED };
@@ -58,7 +59,7 @@ typedef struct {
     char eid[33];                      /* 32 hex digits; the owner's number: the board does not log it */
 } ew_cell_esim;
 /* 0 = the check ran (see out), -1 = it could not even begin (the module's answer to the first command was an AT failure: out->is_euicc stays -1). */
-int ew_cell_esim_check(const ew_cell_link *lk, ew_cell_esim *out, uint32_t at_ms);
+int ew_cell_esim_check(ew_cell_link *lk, ew_cell_esim *out, uint32_t at_ms);
 
 /* ---- the session */
 typedef struct {
@@ -97,15 +98,15 @@ void ew_cell_init(ew_cell *c);
 /* Runs a session: detect the module, wait out a back-off that is still running, then try until it is registered. Blocks (through link->wait and link->read).
  * EW_CELL_RUN_UP: registered (c->slot says on which card). EW_CELL_RUN_STOPPED: link->stop asked to end it (the failures and the back-off are kept, so the next session does not try earlier than the table allows).
  * EW_CELL_RUN_ABSENT: no answer to AT within detect_ms: no module (the board leaves the capability out). */
-int ew_cell_run(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk);
+int ew_cell_run(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk);
 /* The module's radio off (AT+CFUN=0): what the session does while it waits, and what the board does when it stops 4G. */
-void ew_cell_radio_off(const ew_cell_link *lk, uint32_t cfun_ms);
+void ew_cell_radio_off(ew_cell_link *lk, uint32_t cfun_ms);
 
 /* ---- the module's Ethernet port: after registration, before the board's own handshake */
 enum { EW_CELL_DATA_READY = 0, EW_CELL_DATA_RESET = 1, EW_CELL_DATA_ALREADY = 2, EW_CELL_DATA_FAILED = -1 };
 /* READY: the port was switched on just now (the board runs the handshake the module expects). ALREADY: it was on (no handshake: the module is past it). RESET: the module's network settings were wrong and are fixed,
  * and the module is resetting itself (the board starts again from the session). */
-int ew_cell_data_enable(const ew_cell_link *lk, uint32_t at_ms);
+int ew_cell_data_enable(ew_cell_link *lk, uint32_t at_ms);
 
 /* ---- how long ending it takes
  * The longest time from the moment a stop is asked (link->stop turns non-zero) until the module's radio is off: the longest stretch of commands in a session that has no look at the stop request in it (an AT
