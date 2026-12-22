@@ -60,7 +60,8 @@ def strip(luastrip, path):
 
 
 def chunk(parts, name, bc):
-    parts.append("const char rt_%s_bc[] = {%s};" % (name, ",".join(str(b) for b in bc)))
+    # 對齊 4：裝置直接從 flash 執行位元碼，不複製進 RAM（rt_core.c 用 "B" 模式載入，deps/lua/VERSION.md）
+    parts.append("__attribute__((aligned(4))) const char rt_%s_bc[] = {%s};" % (name, ",".join(str(b) for b in bc)))
     parts.append("const size_t rt_%s_len = %d;" % (name, len(bc)))
 
 

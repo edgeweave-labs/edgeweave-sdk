@@ -50,5 +50,20 @@ class KeyboardIsLoadedOnFirstUse(unittest.TestCase):
         self.assertEqual(listed, defined)
 
 
+class CodeStaysInFlash(unittest.TestCase):
+    def test_a_built_in_library_is_loaded_without_a_copy_of_its_code(self):
+        r = subprocess.run([str(build("build/fw/lua-flash-test"))], capture_output=True, text=True, timeout=20)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "ok"), r.stdout + r.stderr)
+        rows = {n: (int(a), int(b)) for n, a, b in (line.split() for line in r.stdout.splitlines()[:-1])}
+        self.assertEqual(len(rows), 6)
+        for name, (copied, in_place) in rows.items():
+            size = int(re.search(r"rt_%s_len = (\d+)" % name, (ROOT / "build/rt_embed.c").read_text(encoding="utf-8")).group(1))
+            self.assertGreater(copied - in_place, size // 2, name)          # more than half of a stripped chunk is code
+
+    def test_the_runtime_loads_its_libraries_that_way(self):
+        core = (ROOT / "runtime/rt_core.c").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'luaL_loadbufferx\(L, (?:bc|c->bc), [^"]*"=\?", ("\w")\)', core), ['"B"', '"B"'])
+
+
 if __name__ == "__main__":
     unittest.main()

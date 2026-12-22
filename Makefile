@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -161,7 +161,7 @@ LUA_OBJS = $(patsubst deps/lua/src/%.c,$(BUILD)/lua/%.o,$(LUA_SRCS))
 RT_LUA = $(sort $(wildcard runtime/lua/*.lua))
 RT_ICONS = $(sort $(wildcard runtime/icons/*.art))
 
-$(BUILD)/lua/%.o: deps/lua/src/%.c
+$(BUILD)/lua/%.o: deps/lua/src/%.c $(wildcard deps/lua/src/*.h)
 	@mkdir -p $(BUILD)/lua
 	$(CC) -std=gnu99 -O2 -DLUA_USE_POSIX -c $< -o $@
 
@@ -180,6 +180,10 @@ $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtim
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src -Iruntime runtime/rt_core.c runtime/rt_linux.c runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
 # ---- The small icons as each consumer sees them (the status bar's C arrays and weave.ui's Lua table), both made from runtime/icons/*.art (tests/test_icons_art.py)
+$(BUILD)/fw/lua-flash-test: tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
 $(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@

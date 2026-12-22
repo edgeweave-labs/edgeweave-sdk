@@ -1001,8 +1001,10 @@ static void f_parser (lua_State *L, void *ud) {
   struct SParser *p = cast(struct SParser *, ud);
   int c = zgetc(p->z);  /* read first character */
   if (c == LUA_SIGNATURE[0]) {
-    checkmode(L, p->mode, "binary");
-    cl = luaU_undump(L, p->z, p->name);
+    /* edgeweave: mode "B" is a binary chunk in a buffer that never moves */
+    int fixed = (p->mode && strchr(p->mode, 'B') != NULL);
+    if (!fixed) checkmode(L, p->mode, "binary");
+    cl = luaU_undump(L, p->z, p->name, fixed);
   }
   else {
     checkmode(L, p->mode, "text");
