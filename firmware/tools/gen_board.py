@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """boards/<id>.toml → 韌體用的 C 標頭（node_board）。板子資料只有 boards/*.toml 那一份；韌體不另外寫第二份。
 
-用法：gen_board.py <板子 id 或 .toml 路徑> <輸出的 .h> [--also-declare kind,kind]
+用法：gen_board.py <板子 id 或 .toml 路徑> <輸出的 .h> [--also-declare kind,kind] [--build]
+--build：多寫出建置要用的檔案（sdkconfig、分區表、容量、腳位、CMake；見 board_build.py），晶片做不到的一律拒絕。firmware/idf/kit 的專案用它；自己維護 sdkconfig 的板子不受影響。
 --also-declare：只給模擬主機建置用：把板子沒有宣告、但系統層自己提供的能力（CAPGATE.toml 裡的種類）也算進 EW_CAP_* 與原始檔清單，例如板子還沒有麥克風的驅動、
 模擬主機用一個假的錄音來源驗證整條路（audio.mic）。板子標頭本身不變、不對 Hub 宣告任何東西；真正的韌體建置不帶這個選項。
 只收韌體做得到的能力（見 FW_METHODS）；板子描述裡有韌體不會做的能力（例如 raster.text）就拒絕，不靜默略過。
@@ -20,7 +21,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import board_build  # noqa: E402
 import contract  # noqa: E402
 from contract import cbor  # noqa: E402
 
@@ -242,8 +245,16 @@ def main(argv):
         i = argv.index("--also-declare")
         also = [k for k in argv[i + 1].split(",") if k] if i + 1 < len(argv) else []
         del argv[i:i + 2]
+    build = "--build" in argv
+    if build:
+        argv.remove("--build")
     if len(argv) != 3:
         raise SystemExit(__doc__)
+    board = load_board(argv[1])
+    try:
+        board_build.check_kinds(board, [k for k in capgate() if k not in FW_METHODS])
+    except board_build.Refused as e:
+        raise SystemExit("gen_board: %s" % e)
     text = generate(argv[1])
     out = Path(argv[2])
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -261,6 +272,13 @@ def main(argv):
     write_if_changed(str(stem) + "_caps.h", generate_caps(kinds))
     write_if_changed(str(stem) + "_syssrc.mk", mk)
     write_if_changed(str(stem) + "_syssrc.cmake", cm)
+    if build:
+        try:
+            made = board_build.files(board, stem, key)
+        except board_build.Refused as e:
+            raise SystemExit("gen_board: %s: %s" % (board["id"], e))
+        for name, content in made.items():
+            write_if_changed(name, content)
     return 0
 
 
