@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -227,6 +227,13 @@ $(BUILD)/fw/chrome-test: tests/c/chrome_test.c $(CHROME_SRC) $(wildcard firmware
 $(BUILD)/fw/rescue-test: tests/c/rescue_test.c firmware/ew_system/rescue.c $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) tests/c/rescue_test.c firmware/ew_system/rescue.c -o $@
+
+# ---- The Bluetooth carriage (tests/test_ble_gatt.py): the real ew_ble_gatt.cpp on a small FreeRTOS and NimBLE. Every header of ESP-IDF that it includes becomes a file that includes the stub.
+BLE_GATT_DIR = firmware/idf/common/ew_ble_gatt
+$(BUILD)/fw/ble-gatt-test: tests/c/ble_gatt_test.cpp tests/c/idf_stub.h $(BLE_GATT_DIR)/ew_ble_gatt.cpp $(wildcard $(BLE_GATT_DIR)/include/*.h)
+	@mkdir -p $(BUILD)/fw
+	@for h in $$(sed -n 's/^#include "\(.*\)"/\1/p' $(BLE_GATT_DIR)/ew_ble_gatt.cpp | grep -v '^ew_ble_'); do mkdir -p $$(dirname $(BUILD)/idf_stub/$$h) && echo '#include "idf_stub.h"' > $(BUILD)/idf_stub/$$h; done
+	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-unused-parameter -Itests/c -I$(BUILD)/idf_stub -I$(BLE_GATT_DIR) -I$(BLE_GATT_DIR)/include tests/c/ble_gatt_test.cpp -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic
