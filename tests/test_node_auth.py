@@ -12,16 +12,16 @@ from tests.support import build
 DONE = ("debug_enable", "ota_begin", "log_tail", "ext_call", "data")
 
 
-def run(mode):
-    r = subprocess.run([str(build("build/fw/node-auth-test")), mode], capture_output=True, text=True, timeout=60)
+def run(*modes):
+    r = subprocess.run([str(build("build/fw/node-auth-test")), *modes], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
-        raise AssertionError((mode, r.returncode, r.stderr))
+        raise AssertionError((modes, r.returncode, r.stderr))
     return json.loads(r.stdout)
 
 
 class APeerThatDoesNotKnowTheKey(unittest.TestCase):
-    def check(self, mode):
-        r = run(mode)
+    def check(self, *modes):
+        r = run(*modes)
         self.assertEqual((r["hello"], r["requests_sent"]), (1, 1), r)          # the peer did get its requests in before the round ended
         self.assertEqual(r["connected"], 0, r)
         self.assertEqual({k: r[k] for k in DONE}, dict.fromkeys(DONE, 0), r)   # nothing was done for it
@@ -36,6 +36,13 @@ class APeerThatDoesNotKnowTheKey(unittest.TestCase):
     def test_its_proof_is_wrong(self):
         self.check("badproof")
 
+    def test_a_proof_is_for_one_connection(self):
+        """The node met its Hub a moment ago. Who answers at that address the next time has proved nothing yet."""
+        self.assertEqual(run("good")["replies"], 4)
+        for mode in ("noproof", "noack", "badproof"):
+            with self.subTest(mode=mode):
+                self.check("good", mode)
+
 
 class APeerThatMayCommandTheNode(unittest.TestCase):
     def check(self, mode):
@@ -46,6 +53,10 @@ class APeerThatMayCommandTheNode(unittest.TestCase):
 
     def test_the_hub_that_proved_the_key(self):
         self.check("good")
+
+    def test_and_again_after_somebody_who_did_not(self):
+        r = run("noproof", "good")
+        self.assertEqual((r["connected"], r["replies"]), (1, 4), r)
 
     def test_a_node_without_a_key_serves_its_peer_when_it_was_told_to(self):
         self.check("nokey_open")

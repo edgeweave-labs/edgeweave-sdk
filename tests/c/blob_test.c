@@ -310,6 +310,11 @@ int main(void)
             ew_pass_ask(&S);
             ew_pass_step(&S);
             n = in_turn_len;
+        } else if (!strcmp(cmd, "seal")) {                   /* sealed once more, as if it had just been filled with nothing: a blob that an app holds */
+            ew_blob *b = ew_blob_get(&S, v);
+
+            if (b == NULL) { break; }
+            ew_blob_seal(&S, b, 0u);
         } else if (!strcmp(cmd, "end")) {
             ew_blob_session_end(&S);
         } else {

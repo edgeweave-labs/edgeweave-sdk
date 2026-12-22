@@ -51,6 +51,14 @@ class Case(unittest.TestCase):
 
 
 class BlobStore(Case):
+    def test_a_blob_that_the_app_holds_cannot_be_sealed_again(self):
+        """Whoever fills a blob seals it, once. Sealed again with another length its bytes would be given back under the app that holds it."""
+        blob = self.record(5000)["blob"]["$blob"]
+        self.d("seal %d" % blob)
+        self.holds(1, 10000)
+        self.assertTrue(self.d("play %d" % blob)["ok"])
+        self.d("end")
+
     # ---- nothing was recorded
     def test_a_recording_that_fails_at_once_gives_its_reservation_back_before_stop(self):
         self.assertTrue(self.d("start")["ok"])
