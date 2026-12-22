@@ -12,7 +12,8 @@
  *   session <n>       the session that runs is number n now (an overlay opens over the app, or closes); the blobs of the other one stay
  *   noshrink 0|1      an allocation that makes a block smaller fails (1)        nomem 0|1   a new allocation fails
  *   end               the session stops    quit
- * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated.
+ *   onlevel <what>    what the app does in the turn it gets for the event `level` of its recording: stop (mic.stop), die (the turn ends its session, as an error in the handler does), 0 (it does not listen)
+ * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated; `events` counts what was delivered to the app.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,11 +61,24 @@ void ew_free(ew_system *s, void *p) { if (p != NULL) { (void)s->p.alloc(s->p.ctx
 void ew_lock(ew_system *s) { (void)s; }
 void ew_unlock(ew_system *s) { (void)s; }
 const char *ew_perm_gate(ew_system *s, int perm) { (void)s; (void)perm; return NULL; }
-void ew_fg_after_turn(ew_system *s) { (void)s; }
+/* The turn the app gets after an event (fgapp.c pumps the calls the handler made, and ends the session of an app that failed or left) */
+enum { ON_NOTHING = 0, ON_STOP, ON_DIE };
+static int on_level;
+static unsigned events;
+static size_t in_turn_len;                                   /* the reply to the call the app made in its turn */
+void ew_fg_after_turn(ew_system *s)
+{
+    if (on_level == ON_STOP) {
+        in_turn_len = ew_prov_mic(s, "stop", NULL, 0u);
+    } else if (on_level == ON_DIE) {
+        ew_blob_session_end(s);
+        ++s->fg_gen;                                         /* whatever runs next is another session */
+    }
+}
 void ew_overlay_with_foreground(ew_system *s, int on) { (void)s; (void)on; }
 size_t ew_scene_compose(ew_system *s, const uint8_t *args, size_t n, const char *refresh, uint8_t *out, size_t cap) { (void)s; (void)args; (void)n; (void)refresh; (void)out; (void)cap; return 0u; }      /* nothing of the system's to add */
-int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; (void)name; return 0; }
-void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; (void)name; (void)cbor; (void)len; }
+int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; return on_level != ON_NOTHING && strcmp(name, "level") == 0; }
+void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; (void)name; (void)cbor; (void)len; ++events; }
 
 size_t ew_result_error(ew_system *s, const char *error)
 {
@@ -122,7 +136,7 @@ static void report(size_t n)
     ew_blob_stats(&S, &count, &held);
     printf("{\"out\":\"");
     for (i = 0; i < n; ++i) { printf("%02x", S.outbuf[i]); }
-    printf("\",\"blobs\":%u,\"held\":%u,\"blocks\":%u,\"bytes\":%u,\"mic_open\":%u}\n", count, (unsigned)held, blocks, (unsigned)bytes, mic_opens - mic_closes);
+    printf("\",\"blobs\":%u,\"held\":%u,\"blocks\":%u,\"bytes\":%u,\"mic_open\":%d,\"events\":%u}\n", count, (unsigned)held, blocks, (unsigned)bytes, (int)mic_opens - (int)mic_closes, events);
     fflush(stdout);
 }
 
@@ -201,7 +215,17 @@ int main(void)
         } else if (!strcmp(cmd, "fail")) {
             mic_fail = 1;
         } else if (!strcmp(cmd, "step")) {
+            in_turn_len = 0u;
             ew_mic_step(&S); ew_camera_step(&S); ew_speaker_step(&S);
+            n = in_turn_len;                                 /* what the app was told when it called in its turn */
+        } else if (!strcmp(cmd, "onlevel")) {
+            static ew_cap mic;
+
+            on_level = !strcmp(kind, "stop") ? ON_STOP : !strcmp(kind, "die") ? ON_DIE : ON_NOTHING;
+            mic.kind = "audio.mic";                          /* an app that listens runs, and holds the capability */
+            S.lcaps[0] = mic;
+            S.nlcaps = 1;
+            S.rt = (rt *)&S;                                 /* only asked whether there is one */
         } else if (!strcmp(cmd, "take")) {
             free(jpeg);
             jpeg = v != 0u ? (uint8_t *)calloc(1u, v) : NULL;

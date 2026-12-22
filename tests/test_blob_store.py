@@ -144,6 +144,49 @@ class BlobStore(Case):
         self.holds(1, 5000)
 
 
+class TheAppActsInItsLevelEvent(Case):
+    """A `level` event is a turn of the app, and what the app does in it is done when the turn returns: the recording may have been taken (stop), or be gone with its session.
+    The step that delivered the event went on with the recording it had before the turn."""
+
+    def test_stop_in_the_handler_gives_the_whole_recording(self):
+        self.d("onlevel stop")
+        self.assertTrue(self.d("start")["ok"])
+        self.d("feed 16000")                                 # one second: one level event
+        r = self.d("step")                                   # the reply to the app's stop
+        self.assertEqual(self.d.now["events"], 1)
+        self.assertEqual((r["ok"], r["samples"]), (True, 16000), r)
+        self.holds(1, 32000)                                 # the app's blob still has its bytes
+        self.assertEqual(self.d.now["mic_open"], 0)          # closed once
+        self.d("onlevel 0")
+        self.assertTrue(self.d("play %d" % r["blob"]["$blob"])["ok"], self.d.now)
+        self.d("spk_end")
+        self.d("step")
+        self.holds(0, 0)
+
+    def test_a_session_that_ends_in_the_handler_takes_the_recording_with_it(self):
+        for _ in range(6):                                   # more often than the store has places
+            self.d("onlevel die")
+            self.assertTrue(self.d("start")["ok"], self.d.now)
+            self.d("feed 16000")
+            self.d("step")
+            self.holds(0, 0)
+            self.assertEqual(self.d.now["mic_open"], 0)
+            self.d("onlevel 0")
+            self.assertTrue(self.d("start")["ok"], self.d.now)   # the next app is not told that a recording is going on
+            self.assertTrue(self.d("cancel")["ok"])
+            self.holds(0, 0)
+        self.assertTrue(self.d("screen")["ok"], self.d.now)  # and the other kinds of blob have room
+        self.holds(1, self.d.now["held"])
+
+    def test_the_longest_recording_ends_in_the_step_whose_level_event_ended_the_session(self):
+        self.d("onlevel die")
+        self.assertTrue(self.d("start 1")["ok"])
+        self.d("feed 16000")                                 # the event and the end of the recording fall into the same step
+        self.d("step")
+        self.holds(0, 0)
+        self.assertEqual(self.d.now["mic_open"], 0)
+
+
 class Discard(Case):
     """An app lets go of what it does not want: `discard` with the handle (every kind that hands one out), `cancel` for a recording that it has not taken yet."""
 

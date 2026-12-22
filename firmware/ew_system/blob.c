@@ -118,6 +118,9 @@ void ew_blob_seal(ew_system *s, ew_blob *b, uint32_t len)
 {
     uint8_t *smaller;
 
+    if (b->state != BLOB_FILLING) {                      /* only the one that fills a blob seals it, once: an entry that is free again, or one an app already holds, is not his any more */
+        return;
+    }
     if (len > b->cap) {
         len = b->cap;
     }
