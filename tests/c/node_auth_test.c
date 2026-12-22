@@ -14,6 +14,9 @@
  * and the data point is one of 1500 bytes, so the largest frames do come.
  * shows=N (before the mode as well): the node never sleeps (cfg.awake_forever: a board on a cable), and the peer sends N pictures, one after the other, 300 ms apart, stays for ten seconds more and goes.
  * Then `presents` says how often the panel was driven while the connection was open, `presents_after` how often in the whole round, `on_panel` the color of the picture that was there last.
+ * trial=N (before the mode as well): the running image is a new one that is not marked valid yet, and the platform fails to mark it the first N times it is asked. The peer asks sys.firmware.status together with
+ * its answer to the manifest; the node may wait between two rounds. Then `marks` says how often the platform was asked, `on_trial` whether the image still is, `pending` what the last status said (-1: none), `connects` the rounds,
+ * `restarts` the planned restarts, and `trial_log` holds the node's lines about the trial.
  * hurry (after shows=N): the peer goes at once after its last picture.
  * Prints one JSON line for tests/test_node_auth.py: what the round ended as, how often the platform was asked to do each thing, and how many replies the peer got.
  */
@@ -42,6 +45,8 @@ static size_t H_msg_len;
 static uint16_t H_seq, H_node_max_rx, H_next_id;
 static int H_closed, H_said_hello, H_sent;
 static uint16_t H_carries;
+static int T_on, T_fails, T_pending, T_marks, T_status = -1, T_connects, T_restarts;
+static char T_log[2048];
 static int H_shows, H_shown, H_hurry, presents, presents_open, on_panel;
 static uint32_t H_show_at;
 static size_t H_largest;
@@ -123,6 +128,10 @@ static void h_requests(void)
     ncbor_w w;
 
     H_sent = 1;
+    if (T_on) {
+        h_request(5, "fw", "status", EMPTY, sizeof(EMPTY));
+        return;
+    }
     ncbor_w_init(&w, a, sizeof(a)); ncbor_w_map(&w, 3);
     ncbor_w_text(&w, "by"); ncbor_w_text(&w, "somebody"); ncbor_w_text(&w, "from"); ncbor_w_text(&w, "cli"); ncbor_w_text(&w, "minutes"); ncbor_w_uint(&w, 240);
     h_request(1, "debug", "enable", a, w.len);
@@ -181,6 +190,17 @@ static void h_challenge(const uint8_t *nonce_n, int right)
     h_deliver(WEAVE_TOPIC_AUTH, out, w.len);
 }
 
+/* what a reply to sys.firmware.status says about `pending`: the byte after the key */
+static void t_status(const uint8_t *p, size_t n)
+{
+    static const uint8_t K[] = {0x67, 'p', 'e', 'n', 'd', 'i', 'n', 'g'};
+    size_t i;
+
+    for (i = 0; i + sizeof(K) < n; ++i) {
+        if (memcmp(p + i, K, sizeof(K)) == 0) { T_status = p[i + sizeof(K)] == 0xf5u; }
+    }
+}
+
 static void h_on_message(void)
 {
     bl_msg_header h;
@@ -192,7 +212,7 @@ static void h_on_message(void)
     pl = H_msg_len - bl_msg_header_size(h.cmd);
     if (h.cmd == BORROWLINK_MSG_SUBSCRIBE || h.cmd == BORROWLINK_MSG_UNSUBSCRIBE) { h_ack(h.id); return; }
     if (h.cmd != BORROWLINK_MSG_PUBLISH) { return; }
-    if (h.topic == WEAVE_TOPIC_RPC_REPLY) { ++replies; }
+    if (h.topic == WEAVE_TOPIC_RPC_REPLY) { ++replies; if (T_on) { t_status(p, pl); } }
     if (h.topic == WEAVE_TOPIC_AUTH && !H_said_hello) {            /* the node's hello: { nonce = <16 bytes> }, the nonce is its last 16 bytes */
         H_said_hello = 1;
         if (MODE != NOACK) { h_ack(h.id); }
@@ -235,6 +255,7 @@ static void h_on_frame(const uint8_t *raw, size_t size)
 static int p_connect(void *c)
 {
     (void)c;
+    ++T_connects;
     H_out_len = H_out_off = 0; H_msg_len = 0; H_closed = 0; H_said_hello = 0; H_sent = 0; H_next_id = 1;
     return bl_binding_rx_init(&H_rx, H_rxbuf, sizeof(H_rxbuf), sizeof(H_rxbuf)) == BL_OK ? 0 : -1;
 }
@@ -293,7 +314,13 @@ static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); r
 static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)w; (void)h; (void)info; ++presents; on_panel = fb[0]; return 0; }
 static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
 static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
-static void p_log(void *c, const char *line) { (void)c; (void)line; }
+static void p_log(void *c, const char *line)
+{
+    const size_t have = strlen(T_log);
+
+    (void)c;
+    if (T_on && strstr(line, "trial:") != NULL) { snprintf(T_log + have, sizeof(T_log) - have, "%s|", line); }
+}
 static int p_get(void *c, const char *key, void *buf, size_t cap) { (void)c; (void)key; (void)buf; (void)cap; return -1; }
 static int p_put(void *c, const char *key, const void *buf, size_t len) { (void)c; (void)key; (void)buf; (void)len; return 0; }
 static int p_sensor(void *c, int which, double *v) { (void)c; (void)which; (void)v; return -1; }
@@ -302,7 +329,10 @@ static int p_ota_begin(void *c, uint32_t s) { (void)c; (void)s; ++ota_begins; re
 static int p_ota_write(void *c, uint32_t off, const uint8_t *d, size_t len) { (void)c; (void)off; (void)d; (void)len; return 0; }
 static int p_ota_finish(void *c) { (void)c; return 0; }
 static void p_ota_abort(void *c) { (void)c; }
-static void p_ota_info(void *c, char *slot, size_t sc, int *pending, char *image, size_t ic, int *rej) { (void)c; snprintf(slot, sc, "ota_0"); snprintf(image, ic, "abcdef"); *pending = 0; *rej = 0; }
+static void p_ota_info(void *c, char *slot, size_t sc, int *pending, char *image, size_t ic, int *rej) { (void)c; snprintf(slot, sc, "ota_0"); snprintf(image, ic, "abcdef"); *pending = T_pending; *rej = 0; }
+static int p_mark_valid(void *c) { (void)c; ++T_marks; if (T_fails > 0) { --T_fails; return -1; } T_pending = 0; return 0; }
+static void p_restart(void *c) { (void)c; ++T_restarts; }
+static void p_wait_ms(void *c, uint32_t ms) { (void)c; clock_ms += ms; }
 
 static int p_log_tail(void *c, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines, char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res)
 {
@@ -357,6 +387,12 @@ int main(int argc, char **argv)
         ++argv;
         if (argc > 1 && strcmp(argv[1], "hurry") == 0) { H_hurry = 1; --argc; ++argv; }
     }
+    if (argc > 1 && strncmp(argv[1], "trial=", 6) == 0) {
+        T_on = T_pending = 1;
+        T_fails = atoi(argv[1] + 6);
+        --argc;
+        ++argv;
+    }
     MODE = mode_of(argc > 1 ? argv[1] : "");
     if (MODE < 0 || fb == NULL) {
         fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey|nokey_open\n", argv[0]);
@@ -369,6 +405,7 @@ int main(int argc, char **argv)
     plat.log_tail = p_log_tail; plat.debug_status = p_dbg_status; plat.debug_enable = p_dbg_enable; plat.debug_disable = p_dbg_disable;
     plat.ext_call = p_ext; plat.remote_data = p_remote_data;
     if (H_carries != 0u) { plat.transport_max_frame = p_carries; }
+    if (T_on) { plat.ota_mark_valid = p_mark_valid; plat.restart = p_restart; plat.wait_ms = p_wait_ms; }
     node_config_defaults(&cfg);
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "auth-test";
@@ -392,8 +429,9 @@ int main(int argc, char **argv)
         manifest_len = 0u;
         rc = node_run_cycle(&N);
     }
-    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"largest\":%u,\"max_rx\":%u,\"presents\":%d,\"presents_after\":%d,\"on_panel\":%d,\"manifest\":\"",
-           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points, (unsigned)H_largest, (unsigned)H_node_max_rx, presents_open, presents, on_panel);
+    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"largest\":%u,\"max_rx\":%u,\"presents\":%d,\"presents_after\":%d,\"on_panel\":%d,\"marks\":%d,\"on_trial\":%d,\"pending\":%d,\"connects\":%d,\"restarts\":%d,\"trial_log\":\"%s\",\"manifest\":\"",
+           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points, (unsigned)H_largest, (unsigned)H_node_max_rx, presents_open, presents, on_panel,
+           T_marks, N.fw_pending, T_status, T_connects, T_restarts, T_log);
     for (i = 0; i < (int)manifest_len; ++i) { printf("%02x", manifest[i]); }
     printf("\"}\n");
     free(fb);

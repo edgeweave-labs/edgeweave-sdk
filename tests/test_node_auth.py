@@ -119,5 +119,32 @@ class ANodeThatNeverSleeps(unittest.TestCase):
         self.assertEqual((r["replies"], r["presents"], r["presents_after"], r["on_panel"]), (1, 0, 1, 1), r)
 
 
+class AnImageTheBootloaderWouldNotKeep(unittest.TestCase):
+    """The Hub accepted the new image, and the boot record that makes it stay could not be written: the next restart takes it back. The node said "updated" all the same."""
+
+    def test_the_hub_and_the_device_are_told_that_it_is_still_on_trial(self):
+        r = run("trial=1000", "good")
+        self.assertEqual((r["connected"], r["pending"], r["on_trial"]), (1, 1, 1), r)
+        self.assertIn("trial: the Hub accepted this image, but the bootloader could not be told to keep it", r["trial_log"])
+
+    def test_the_next_round_tells_the_bootloader_again(self):
+        """A node that sleeps stays awake while the image is on trial: a sleep is the restart that would take it back."""
+        r = run("trial=2", "good")
+        self.assertEqual((r["marks"], r["connects"], r["restarts"]), (3, 3, 0), r)
+        self.assertEqual((r["pending"], r["on_trial"]), (0, 0), r)
+
+    def test_when_it_never_can_be_the_image_goes_back_and_the_log_says_that_the_hub_was_reached(self):
+        r = run("trial=1000", "good")
+        self.assertEqual(r["restarts"], 1, r)
+        last = r["trial_log"].split("|")[-2]
+        self.assertTrue(last.startswith("trial: back why=host "), last)
+        self.assertNotIn("did not reach the Hub", last)
+        self.assertIn("could not be told to keep it", last)
+
+    def test_an_image_that_is_kept_is_not_on_trial_any_more(self):
+        r = run("trial=0", "good")
+        self.assertEqual((r["marks"], r["pending"], r["on_trial"], r["connects"], r["restarts"], r["trial_log"]), (1, 0, 0, 1, 0, ""), r)
+
+
 if __name__ == "__main__":
     unittest.main()

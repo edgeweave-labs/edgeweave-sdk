@@ -360,6 +360,16 @@ class OwnersAnswer(Base):
         for w in (2, 3, 4):
             self.assertEqual(self.failure("no_ip", "ip", window=w)["restarts"], 0)
 
+    def test_an_image_the_bootloader_would_not_keep_is_still_on_trial(self):
+        """The owner said yes and the boot record could not be written: the next restart takes the image back, so nobody may say that it was kept, and the owner can say it again."""
+        self.boot()
+        self.n.ask("mark_fails 1", "mark_fails")
+        a = self.n.ask("accept", "accept")
+        self.assertEqual((a["rc"], a["valid"], a["marks"]), (-2, 0, 1))
+        self.assertEqual(self.n.ask("ontrial", "ontrial")["on"], 1)
+        a = self.n.ask("accept", "accept")
+        self.assertEqual((a["rc"], a["valid"], a["marks"]), (0, 1, 2))
+
     def test_revert_restarts_into_the_old_image_and_says_why(self):
         self.boot()
         r = self.n.ask("revert", "revert")

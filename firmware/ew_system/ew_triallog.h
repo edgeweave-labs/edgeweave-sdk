@@ -91,6 +91,10 @@ size_t ew_tl_sizeof(void);
 /* 設定 flash；區域不合規格（大小不是 sector 的整數倍、小於 EW_TL_MIN_SECTORS、大於 EW_TL_MAX_SECTORS）回 -1，之後所有呼叫都是空操作。 */
 int ew_tl_init(ew_tl *t, const ew_tl_flash *fl);
 
+/* The running image is not on trial and app is its ELF sha256 prefix: call it before ew_tl_end_previous. A log that no boot has ended and that is about this very image is the log of a boot that went well: the
+ * bootloader was told to keep the image and the power went before ew_tl_validate could say so here. It is void (1 = one was). A trial that failed is read by the image before it, which has another app. */
+int ew_tl_running_valid(ew_tl *t, const char *app);
+
 /* 開機時先呼叫：上一次試開機若沒被標成有效、沒結束過、沒被 ack，現在這次開機就是它的結局，把 reset（這次開機的重置原因）寫成結束章。回 1＝現在有一份證據在，0＝沒有。 */
 int ew_tl_end_previous(ew_tl *t, const char *reset);
 

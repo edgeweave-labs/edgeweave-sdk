@@ -28,6 +28,7 @@
  *   gate <0|1>                 what the platform's net_gate answers from now on (0: the radio is off on purpose, 1: it is on; the default is 1)
  *   sleeper <awake s> <wait 0|1> <round ms>   the next "boot" is a node that sleeps between two rounds (config.deep; trial_awake_s; the platform gives wait_ms or not) and every attempt to connect takes that long.
  *                              On such a node "cycle" ends with the boot: a restart or a deep sleep does not come back; `end` says which it was
+ *   mark_fails <n>             the next n times the platform cannot mark the image valid (plat.ota_mark_valid fails)
  *   valid_after <n>            the Hub accepts the image (here: node_trial_accept) during the n-th pause between two rounds
  *   ontrial                    node_on_trial
  *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were, how many times net_connect was called and the counters
@@ -72,6 +73,7 @@ static uint32_t cfg_windows;
 static int win_hook;
 static uint32_t win_id;
 static unsigned valid_marks;
+static int mark_fails;                                   /* the next n times the bootloader cannot be told that the image is good */
 static unsigned restarts;
 static char woke_hex[2048];
 
@@ -226,7 +228,7 @@ static void p_ota_info(void *c, char *slot, size_t slot_cap, int *pending, char 
     *pending = cfg_pending;
     *rejected = 0;
 }
-static void p_mark_valid(void *c) { (void)c; ++valid_marks; }
+static int p_mark_valid(void *c) { (void)c; ++valid_marks; if (mark_fails > 0) { --mark_fails; return -1; } return 0; }
 static void p_on_publish(void *c, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
 {
     size_t i;
@@ -430,6 +432,8 @@ int main(void)
             jbegin("sleeper"); jend();
         } else if (sscanf(line, "valid_after %d", &valid_after) == 1) {
             jbegin("valid_after"); jend();
+        } else if (sscanf(line, "mark_fails %d", &mark_fails) == 1) {
+            jbegin("mark_fails"); jend();
         } else if (strcmp(line, "ontrial") == 0) {
             jbegin("ontrial"); printf(",\"on\":%d", node_on_trial(&N)); jend();
         } else if (strcmp(line, "accept") == 0) {

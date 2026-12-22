@@ -537,13 +537,14 @@ static int wait_until(node *n, int (*cond)(const node *), int timeout_ms)
         uint32_t used;
         int r, left;
 
+        if (cond(n)) {
+            return 0;                        /* before the next message is served: a request that came together with the answer waited for finds the node as the answer made it (the Hub asks for the firmware's state right after it accepted the manifest) */
+        }
         if (n->deliver_ready) {
             if (handle_deliver(n) != 0) {
                 return -1;
             }
-        }
-        if (cond(n)) {
-            return 0;
+            continue;
         }
         if (n->finished) {
             return -1;
@@ -4125,6 +4126,25 @@ int node_on_trial(node *n)
     return v;
 }
 
+#define TRIAL_UNKEPT "the %s accepted this image, but the bootloader could not be told to keep it"
+
+/* The one place that tells the bootloader that the image is good, for the Hub's answer and for the owner's. 0 = it stays. Otherwise the image is on trial as before, and everybody who asks hears that (node_on_trial,
+ * node_ota_view.pending_verify, sys.firmware.status): the next restart takes it back. It is told again when the Hub accepts the next announcement. */
+static int trial_keep(node *n, const char *who)
+{
+    const int rc = n->plat.ota_mark_valid(n->plat.ctx);
+
+    lock_(n);
+    if (rc == 0) {
+        n->fw_pending = 0;                   /* only now "updated" is true */
+    } else {
+        n->trial_unkept = n->fw_pending;
+        logf_(n, "trial: " TRIAL_UNKEPT, who);
+    }
+    unlock_(n);
+    return rc;
+}
+
 /* A sleeping node whose image is still on trial after a round: 1 = another round follows in this boot (after a pause), 0 = it may sleep. When the trial has cost trial_awake_s it goes back here, by a planned restart: the
  * sleep would send it back as well, but without a word. What the evidence says decides about the reason only; without any, "the host" is what the image has not been to. */
 static int trial_stays_awake(node *n)
@@ -4138,7 +4158,11 @@ static int trial_stays_awake(node *n)
     ++n->trial_rounds;
     if (awake >= n->cfg.trial_awake_s || (n->plat.wait_ms == NULL && n->trial_rounds >= NODE_TRIAL_ROUNDS)) {
         lock_(n);
-        logf_(n, NODE_TRIAL_BACK_TAG "%s %u rounds in %u s did not reach the Hub", trial_why_word(n->trial_why), (unsigned)n->trial_rounds, (unsigned)awake);
+        if (n->trial_unkept) {
+            logf_(n, NODE_TRIAL_BACK_TAG "%s " TRIAL_UNKEPT " (%u s)", trial_why_word(NODE_TRIAL_WHY_HOST), "Hub", (unsigned)awake);
+        } else {
+            logf_(n, NODE_TRIAL_BACK_TAG "%s %u rounds in %u s did not reach the Hub", trial_why_word(n->trial_why), (unsigned)n->trial_rounds, (unsigned)awake);
+        }
         state_save(n);
         unlock_(n);
         (void)node_persist_flush(n);
@@ -4147,7 +4171,7 @@ static int trial_stays_awake(node *n)
     }
     left = n->cfg.trial_awake_s - awake;
     pause = n->cfg.backoff_base_s < left ? n->cfg.backoff_base_s : left;
-    logf_(n, "trial: not at the Hub yet, staying awake (a sleep would send this image back), again in %u s", (unsigned)(n->plat.wait_ms != NULL ? pause : 0u));
+    logf_(n, "trial: %s, staying awake (a sleep would send this image back), again in %u s", n->trial_unkept ? "not kept yet" : "not at the Hub yet", (unsigned)(n->plat.wait_ms != NULL ? pause : 0u));
     if (n->plat.wait_ms != NULL) {
         const uint32_t t0 = now(n);
         while ((uint32_t)(now(n) - t0) < pause * 1000u) {
@@ -4167,9 +4191,10 @@ int node_trial_accept(node *n)
     if (!on_trial) {
         return -1;
     }
-    n->plat.ota_mark_valid(n->plat.ctx);     /* the bootloader is told the image is good, as the first accepted session would */
+    if (trial_keep(n, "owner") != 0) {       /* the bootloader is told the image is good, as the first accepted session would */
+        return -2;
+    }
     lock_(n);
-    n->fw_pending = 0;
     logf_(n, "trial: the owner kept the new image (not at the Hub yet)");
     unlock_(n);
     return 0;
@@ -4463,6 +4488,7 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         n->trial_seq = 0u;
         n->trial_t0 = now(n);
         n->trial_rounds = 0u;
+        n->trial_unkept = 0;
         n->trial_why = NODE_TRIAL_WHY_NONE;
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
@@ -4554,10 +4580,7 @@ static int node_cycle_once(node *n)
         n->plat.hub_link(n->plat.ctx, 1);      /* 宣告被接受：向 Hub 借能力的請求從現在起送得出去 */
     }
     if (n->plat.ota_mark_valid != NULL) {
-        n->plat.ota_mark_valid(n->plat.ctx);   /* 新版第一次連上並宣告成功：取消 bootloader 回滾 */
-        lock_(n);
-        n->fw_pending = 0;                     /* 現在才說得出「更新成功」（node_ota_view.pending_verify） */
-        unlock_(n);
+        (void)trial_keep(n, "Hub");            /* 新版第一次連上並宣告成功：取消 bootloader 回滾；沒寫成就照舊算試用中（Hub 問 sys.firmware.status 看得到 pending） */
     }
     lock_(n);
     if (sleeps(n) && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */

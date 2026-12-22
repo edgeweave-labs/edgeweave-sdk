@@ -32,5 +32,18 @@ class AnImageThatCannotStart(unittest.TestCase):
                 self.assertEqual((r["on_trial"], r["restarts"], r["own"], r["log"]), (False, 0, 0, ""), (state, plat))
 
 
+class AnImageThatCannotBeConfirmed(unittest.TestCase):
+    """The bootloader's record could not be written: the image is still on trial and the next restart takes it back. The platform said nothing about it, so the node told everybody that the update was done."""
+
+    def test_the_platform_says_that_the_image_is_still_on_trial(self):
+        r = run("confirm", 1, 0)
+        self.assertTrue(r["on_trial"])
+        self.assertNotEqual(r["rc"], 0)
+
+    def test_an_image_that_was_kept_or_was_never_on_trial_is_fine(self):
+        for state in (0, 1, 2):
+            self.assertEqual(run("confirm", state, 1), {"rc": 0, "on_trial": False}, state)
+
+
 if __name__ == "__main__":
     unittest.main()

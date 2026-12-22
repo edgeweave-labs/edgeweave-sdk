@@ -75,6 +75,7 @@ def lib():
     L.ew_tl_pump.argtypes = [ctypes.c_void_p, ctypes.c_uint32, SOURCE, ctypes.c_void_p, ctypes.c_int]
     L.ew_tl_pump.restype = ctypes.c_uint32
     L.ew_tl_validate.argtypes = [ctypes.c_void_p]
+    L.ew_tl_running_valid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     L.ew_tl_read.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(Page)]
     L.ew_tl_ack.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     return L
@@ -156,6 +157,9 @@ class Dev:
 
     def pump(self, log, now, force=0):
         return L.ew_tl_pump(self.t, now, log.callback(), None, force)
+
+    def running_valid(self, app):
+        return L.ew_tl_running_valid(self.t, app)
 
     def validate(self):
         return L.ew_tl_validate(self.t)
@@ -389,6 +393,28 @@ class Validated(unittest.TestCase):
         d2 = Dev(flash)
         self.assertEqual(d2.end_previous(b"software"), 0)
         self.assertEqual(d2.read(0)[0], 0)
+
+    def test_a_power_cut_between_the_bootloader_and_the_log_leaves_no_evidence_against_a_good_image(self):
+        """The bootloader is told first (when that fails the image is still on trial, and its log is the evidence). The boot after a cut runs the same image, not on trial any more."""
+        def cut():
+            flash, log = Flash(), Log()
+            log.add("=== boot #5 reset=software kept=0 ===")
+            boot_lines(log, 10)
+            d = Dev(flash)
+            d.begin(app=b"1a2b3c4d")
+            d.pump(log, 50, force=1)
+            return Dev(flash)
+        d = cut()
+        self.assertEqual(d.running_valid(b"1a2b3c4d"), 1)
+        self.assertEqual((d.end_previous(b"power_on"), d.read(0)[0]), (0, 0))
+        for other in (b"99999999", b""):                     # the image before it: this is what the log is kept for
+            d = cut()
+            self.assertEqual(d.running_valid(other), 0, other)
+            self.assertEqual((d.end_previous(b"software"), d.read(0)[0]), (1, 1), other)
+        d = cut()                                            # the old image has ended it: the new one, installed again later and valid, does not take that back
+        d.end_previous(b"panic")
+        self.assertEqual(d.running_valid(b"1a2b3c4d"), 0)
+        self.assertEqual(d.read(0)[0], 1)
 
     def test_validating_costs_one_small_write_and_no_erase(self):
         flash = Flash()

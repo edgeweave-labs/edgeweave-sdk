@@ -326,14 +326,14 @@ typedef struct {
      * ota_begin/write 寫「非目前執行」的槽；ota_finish 切換開機分區（還不重開機）；
      * ota_abort 放棄並清掉未完成寫入；ota_info 回目前分區名、是否有待驗證新版、執行中映像自己的版本字串（建置時蓋的，通常是 git hash）、
      * 以及是否有更新被 bootloader 拒絕過（回滾的痕跡）；
-     * ota_mark_valid 在新版第一次成功連上 Hub 並完成宣告後呼叫（取消 bootloader 回滾）；
+     * ota_mark_valid 在新版第一次成功連上 Hub 並完成宣告後呼叫（取消 bootloader 回滾）；回 0＝留住了（或本來就沒在試用），其他＝寫不進去：映像還在試用、下次重開機會退回上一版，node_core 照實說（pending 仍是 true、log 一行），下一次連上再試；
      * restart 在 finish 回覆送出後呼叫（裝置上不返回）。 */
     int (*ota_begin)(void *ctx, uint32_t size);
     int (*ota_write)(void *ctx, uint32_t offset, const uint8_t *data, size_t len);
     int (*ota_finish)(void *ctx);
     void (*ota_abort)(void *ctx);
     void (*ota_info)(void *ctx, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected);
-    void (*ota_mark_valid)(void *ctx);
+    int (*ota_mark_valid)(void *ctx);
     void (*restart)(void *ctx);
     /* sys.firmware.rescue 的第二步（可為 NULL＝這台沒有 factory 救援映像，rescue 會被拒絕）：把開機分區指到 factory，不重開機
      * （重開機由 node_core 在回覆送出之後呼叫 restart）。回 0＝已指到 factory；其他＝沒切成（沒有 factory 分區、本來就在 factory、寫入失敗）。 */
@@ -643,7 +643,8 @@ struct node {
     uint32_t trial_window;                            /* the window the last counted evidence was in (net_window) */
     int trial_why;                                    /* what the last counted evidence was about (NODE_TRIAL_WHY_*): the reason the log carries when the image goes back */
     uint32_t trial_t0;                                /* when the trial began (node_init): what trial_awake_s counts from */
-    uint32_t trial_rounds;                            /* rounds of a sleeping node on trial that did not reach the Hub */
+    uint32_t trial_rounds;                            /* rounds of a sleeping node that ended with the image still on trial */
+    int trial_unkept;                                 /* the Hub accepted the image (or the owner did) and the bootloader could not be told: it is still on trial */
     uint32_t trial_seq;                               /* without net_window every round is its own window: a number that is different each time */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
@@ -719,7 +720,7 @@ int node_hub_settled(node *n);
 /* How many rounds reached the Hub (the manifest accepted and the woke out) since boot. A platform that counts its sync windows asks before and after a window to know whether it reached the Hub. Any task may call it. */
 uint32_t node_rounds_ok(node *n);
 
-/* The owner's answer to "the new image has not been to the Hub yet" (the system layer's sys.update.accept and revert): accept marks the image valid now (plat.ota_mark_valid) and it is no longer on trial; revert restarts at
+/* The owner's answer to "the new image has not been to the Hub yet" (the system layer's sys.update.accept and revert): accept marks the image valid now (plat.ota_mark_valid) and it is no longer on trial (-2: the bootloader could not be told, the image is still on trial and the owner may say it again); revert restarts at
  * once (plat.restart, through the trial boot log) so the bootloader goes back to the old image. Both return 0, or -1 (nothing done) when the image is not on trial or the platform has no way to do it. Called from the ui task. */
 int node_trial_accept(node *n);
 /* 1 while the running image is on trial (new, not marked valid): any restart sends it back, and waking from a deep sleep is one. For the power policy (ew_power_input.trial). Any task may call it. */

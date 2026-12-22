@@ -132,6 +132,16 @@ int ew_tl_init(ew_tl *t, const ew_tl_flash *fl)
     return 0;
 }
 
+int ew_tl_running_valid(ew_tl *t, const char *app)
+{
+    char a[EW_TL_APP];
+    ctl c;
+
+    copy_text(a, sizeof(a), app);
+    if (a[0] == '\0' || t->active || ctl_read(t, &c) <= 0 || c.validated || c.acked || c.ended || strcmp(a, c.app) != 0) { return 0; }
+    return write_mark(t, OFF_VALID, MAGIC_VALID, c.id, NULL) == 0 ? 1 : 0;
+}
+
 int ew_tl_end_previous(ew_tl *t, const char *reset)
 {
     ctl c;
