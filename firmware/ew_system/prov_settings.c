@@ -205,12 +205,8 @@ static int kv_read(ew_system *s, const char *ns, const char *key, uint8_t *buf, 
 {
     char full[64];
 
-    if (s->p.kv_get == NULL) {
-        return -1;
-    }
     kv_full(full, sizeof(full), ns, key);
-    *len = 0;
-    return s->p.kv_get(s->p.ctx, full, buf, cap, len) == 0 && *len > 0 && *len <= cap ? 0 : -1;
+    return ew_kv_get(s, full, buf, cap, len);
 }
 
 static int kv_write(ew_system *s, const char *ns, const char *key, const uint8_t *buf, size_t len)

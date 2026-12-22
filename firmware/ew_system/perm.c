@@ -29,11 +29,11 @@ static void read_states(ew_system *s, const ew_app_def *def, uint8_t out[EW_PERM
     for (i = 0; i < EW_PERM_COUNT; ++i) {
         out[i] = def->system ? EW_PERM_AUTO : EW_PERM_ASK;
     }
-    if (def->system || s->p.kv_get == NULL) {
+    if (def->system) {
         return;
     }
     kv_name(key, sizeof(key), def->id);
-    if (s->p.kv_get(s->p.ctx, key, blob, sizeof(blob), &bn) == 0 && bn > 0) {
+    if (ew_kv_get(s, key, blob, sizeof(blob), &bn) == 0) {
         ncbor_r r;
         uint64_t pairs, j;
         ncbor_r_init(&r, blob, bn);

@@ -195,5 +195,62 @@ class WhatAnAppKeeps(Saving):
         self.assertEqual(self.d.kept(), {"n": 7})
 
 
+class ARecordThatCannotBeRead(Saving):
+    """Metalio, 2026-12-23: an app stopped at every start with "data truncated". The read of its store had broken after some bytes: they lay in the buffer, with the length of the empty map that was there before."""
+
+    STORE = {"list": ["entry %d" % i for i in range(400)], "n": 7}
+
+    def started(self):
+        r = self.d("started")
+        return cbor.loads(bytes.fromhex(r["store"])), [x for x in r["log"].split("|") if x]
+
+    def record(self, key, value):
+        self.d("record %s %s" % (key, (value if isinstance(value, bytes) else cbor.dumps(value)).hex()))
+
+    def test_an_app_whose_store_cannot_be_read_starts_with_an_empty_one_and_the_log_says_so(self):
+        for name, value, spoil in (("the read breaks", self.STORE, True), ("too large", {"x": b"x" * 17000}, False), ("half of it was written", cbor.dumps(self.STORE)[:2048], False), ("not a map", b"\xff" * 4096, False)):
+            with self.subTest(name):
+                self.record("store.todo", value)
+                if spoil:
+                    self.d("spoil store.todo")
+                self.d("boot")
+                store, log = self.started()
+                self.assertEqual(store, {})
+                self.assertEqual(len([x for x in log if "store.todo" in x]), 1, log)
+
+    def test_what_the_app_keeps_from_then_on_is_saved(self):
+        self.record("store.todo", self.STORE)
+        self.d("spoil store.todo")
+        self.d("boot")
+        self.d("keep n 08")
+        self.d("turn")
+        self.assertEqual(self.d.kept(), {"n": 8})
+        self.d("boot")
+        self.assertEqual(self.started()[0], {"n": 8})
+
+    def test_a_store_that_is_not_there_or_is_whole_is_nothing_to_report(self):
+        self.d("boot")
+        self.assertEqual(self.started(), ({}, []))
+        self.record("store.todo", self.STORE)
+        self.d("boot")
+        self.assertEqual(self.started(), (self.STORE, []))
+
+    def test_the_other_records_of_the_system_are_reported_too(self):
+        """Settings, layout: the defaults, as before, and the log says why."""
+        for name in ("set.sys.set", "w/_layout"):
+            self.record(name, {"x": 1})
+            self.d("spoil %s" % name)
+        self.d("boot")
+        log = self.started()[1]
+        for name in ("set.sys.set", "w/_layout"):
+            self.assertTrue(any(name in x for x in log), (name, log))
+
+    def test_there_is_one_place_that_reads(self):
+        """ew_kv_get (store.c) looks at the result for everybody; a second reader is a second chance to forget it."""
+        for f in sorted((ROOT / "firmware/ew_system").rglob("*.c")):
+            n = f.read_text(encoding="utf-8").count("p.kv_get(")
+            self.assertEqual(n, 1 if f.name == "store.c" else 0, f.name)
+
+
 if __name__ == "__main__":
     unittest.main()

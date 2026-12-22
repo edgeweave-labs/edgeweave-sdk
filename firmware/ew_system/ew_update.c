@@ -36,7 +36,7 @@ static int rec_load(ew_system *s)
     snprintf(full, sizeof(full), "set.%s.%s", NS_SYS, KEY_FW);
     s->upd.seen[0] = s->upd.target[0] = s->upd.back[0] = '\0';
     s->upd.at = s->upd.back_id = 0;
-    if (s->p.kv_get == NULL || s->p.kv_get(s->p.ctx, full, buf, sizeof(buf), &len) != 0 || len == 0 || len > sizeof(buf)) {
+    if (ew_kv_get(s, full, buf, sizeof(buf), &len) != 0) {
         return -1;
     }
     if (ew_cbor_map_find(buf, len, "seen", &v, &vn) == 0) {
