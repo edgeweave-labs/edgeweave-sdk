@@ -4,7 +4,9 @@
 //   ew_compat_attach ：把 node_platform 的 ota_*／restart／log_tail／boot_info 接到 Molt。板子層不碰 OTA。
 #include <cstddef>
 
+#include "esp_attr.h"
 #include "sdkconfig.h"
+#include "soc/soc_caps.h"
 
 extern "C" {
 #include "node_core.h"
@@ -17,6 +19,11 @@ extern "C" {
 constexpr size_t kEwLogRingBytes = 2048;
 #else
 constexpr size_t kEwLogRingBytes = 4096;
+#endif
+#if SOC_RTC_MEM_SUPPORTED
+#define EW_LOG_RING_NO_RTC
+#else
+#define EW_LOG_RING_NO_RTC __NOINIT_ATTR       // 這些晶片上 ESP-IDF 的 RTC_NOINIT_ATTR 是空的
 #endif
 
 void ew_compat_init();

@@ -277,6 +277,19 @@ class Sources(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("gap_event", r.stderr)
 
+    def test_a_part_with_a_configuration_of_its_own_is_not_the_boards(self):
+        """The kit lies among the SDK's sources a board passes, but a board that does not build it must not have to list its callbacks: they are checked with the kit's own file."""
+        own = {"kit/stack_budget.toml": "[task.t]\nstack = 1\n", "kit/deep/link.c": SOURCES[next(iter(SOURCES))].replace("wifi_event", "kit_event") + "\nstatic void kit_event(void *a) {\n}\nvoid f(void) { esp_event_handler_register(X, 1, kit_event, 0); }\n"}
+        everything = ["wifi_event", "late_cb", "gap_event"]
+        r = self.run_check(everything, dict(SOURCES, **own))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_check(everything, dict(SOURCES, **{k: v for k, v in own.items() if k.endswith(".c")}))
+        self.assertEqual(r.returncode, 1)                          # without a file of its own it is the board's
+        self.assertIn("kit_event", r.stderr)
+        r = self.run_check(everything, {"stack_budget.toml": "", **SOURCES, **{"link.c": own["kit/deep/link.c"]}})
+        self.assertEqual(r.returncode, 1)                          # a folder that is passed by name is always read
+        self.assertIn("kit_event", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

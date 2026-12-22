@@ -150,7 +150,7 @@ def static_ram(elf):
 
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    a.add_argument("--out", default=str(ROOT / "build" / "matrix"))
+    a.add_argument("--out", type=os.path.abspath, default=str(ROOT / "build" / "matrix"))
     a.add_argument("--only", default="")
     a.add_argument("--jobs", type=int, default=3)
     a.add_argument("--json")

@@ -49,7 +49,8 @@ Configuration (TOML), owned by the product, because only the product knows which
 
 `--check-sources DIR...` is the other half: it reads the source folders for the callbacks that are registered with the services above (`esp_event_handler_register`,
 `callback = fn` of an esp_timer, the NimBLE `sync_cb` / `reset_cb` / `access_cb` / the callback of `ble_gap_adv_start`) and fails when a function that is defined there
-is not in the configuration, so a new callback cannot slip in without being checked. (A registered function that is not defined in these folders belongs to a library.)
+is not in the configuration, so a new callback cannot slip in without being checked. (A registered function that is not defined in these folders belongs to a library.) A folder below them
+with a stack_budget.toml of its own (firmware/idf/kit) is left to that file; pass the folder itself to read it.
 
 A name matches a function by its demangled name without the parameter list; `ns::name` and `name` both match `ns::(anonymous namespace)::name(int)`. A name
 that matches several functions checks all of them. The exit code is 0 when everything fits, 1 when a callback does not, 2 when the input is not usable.
@@ -505,8 +506,12 @@ REGISTRATIONS = (
 
 
 def source_files(dirs):
+    """The C and C++ files of these folders. A folder below them that has a stack_budget.toml of its own (the kit) is checked with that one: a board that builds it passes the folder by name."""
     for d in dirs:
         for root, subdirs, files in os.walk(d):
+            if root != d and "stack_budget.toml" in files:
+                subdirs[:] = []
+                continue
             subdirs[:] = [x for x in subdirs if x not in ("build", ".git", "managed_components")]
             for f in sorted(files):
                 if f.endswith((".c", ".cpp", ".cc", ".h", ".hpp")):
