@@ -164,6 +164,34 @@ class CheckerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ck.fields(res, {"error": "x"})
 
+    def test_deploy_stop_takes_an_optional_list_of_devices(self):
+        """hub.deploy.stop: nodes is optional (omitted: stop on every device, as before); it is a list of names, nothing else."""
+        c = load()
+        args = c["capabilities"]["hub.deploy"]["methods"]["stop"]["args"]
+        self.assertEqual(self.ck.fields(args, {"app": "clock"}), {"app": "clock"})
+        self.assertEqual(self.ck.fields(args, {"app": "clock", "nodes": ["a", "b"]}), {"app": "clock", "nodes": ["a", "b"]})
+        for bad in ("a", [1], {"a": 1}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.ck.fields(args, {"app": "clock", "nodes": bad})
+
+    def test_the_simulated_fleet_and_draft_methods_exist_and_take_what_they_need(self):
+        """One fleet of simulated devices and a trial copy for every app (platform docs/design/one-sim-fleet.md): methods of hub.devices and hub.deploy; new methods, no version change."""
+        c = load()["capabilities"]
+        dev, dep = c["hub.devices"]["methods"], c["hub.deploy"]["methods"]
+        self.assertEqual(self.ck.fields(dev["sim_add"]["args"], {"board": "m"}), {"board": "m"})
+        self.assertEqual(self.ck.fields(dev["sim_add"]["args"], {"board": "m", "name": "n"})["name"], "n")
+        self.assertEqual(self.ck.fields(dev["sim_add"]["args"], {"owner": "app", "clone_of": "dev-1"}), {"owner": "app", "clone_of": "dev-1"})
+        self.assertEqual(self.ck.fields(dev["sim_add"]["args"], {"owner": "app", "board": "m"})["owner"], "app")
+        self.assertEqual(self.ck.fields(dev["sim_remove"]["args"], {"node": "n", "replace": True})["replace"], True)
+        self.assertEqual(self.ck.fields(dep["draft_start"]["args"], {"app": "a"}), {"app": "a"})
+        self.assertNotIn("draft_stop", dep, "a draft ends when its app's last copy is removed")
+        self.assertEqual(self.ck.fields(dep["drafts"]["args"], {}), {})
+        self.assertEqual(self.ck.fields(dep["draft_token"]["args"], {"app": "a", "revoke": True})["revoke"], True)
+        for method, bad in (("sim_add", {"owner": 1}), ("sim_remove", {"node": 1}), ("draft_start", {"app": "a", "nodes": ["x"]}), ("draft_token", {})):
+            table = dev if method.startswith("sim_") else dep
+            with self.assertRaises(ValueError, msg=method):
+                self.ck.fields(table[method]["args"], bad)
+
     def test_system_colors_are_named_in_the_contract(self):
         """touch bar v2 的 13 個系統色；名字與色碼是和 app、板子約定好的值，改一個就要連動。"""
         want = {"key": "#2a2a2c", "nav": "#3a3a3c", "sub": "#9a9a9a",

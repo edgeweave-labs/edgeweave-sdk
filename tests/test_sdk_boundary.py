@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SDK_DIRS = ("contract", "link", "runtime", "scene", "firmware", "tools", "tests")
-PLATFORM = {"hub", "cli", "plugins", "i18n", "sim", "workbench", "vibe", "boardai"}
+PLATFORM = {"hub", "cli", "plugins", "i18n", "hostnode", "sim", "workbench", "vibe", "boardai"}
 
 
 def sdk_files():

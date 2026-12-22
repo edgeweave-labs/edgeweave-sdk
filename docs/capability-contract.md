@@ -151,7 +151,7 @@ a device then tolerates the new fields (`Manifest.contract_version` tells it), a
 Old firmware keeps working because of the first three rows: when a field is optional, *omitted* has to mean *the old behaviour*. Say so in
 the field's comment. Examples already in the file: `display.scene.spec.emissive` (omitted: the screen is reflective), `ghost_hard`
 (omitted or `0`: no partial refresh), `node.sleep.woke.reset` and `boot` (omitted: the firmware does not report them),
-`hub.deploy.*.lang` (omitted: English).
+`hub.deploy.*.lang` (omitted: English), `hub.deploy.stop.nodes` (omitted: stop on every device).
 
 ### Evolution rule
 
@@ -218,7 +218,7 @@ Strictness is unchanged for known fields and for app and CI checks. It was only 
 | `net.http` | App HTTP requests, queued and sent in the system's sync windows (the radio is never controlled by an app); permission `net` is asked per app | Device system layer (a Wi-Fi, later 4G and borrowed-link provider) | `network` |
 | `net.wifi` | Choose a Wi-Fi network on the device: `scan` (nearby networks, merged by name, strongest first), `saved` (the known networks, names and last success only), `join` (a name and a password; the result is `joined`, `wrong_password`, `not_found`, `timeout`, `busy` or `failed`), `forget`. The list of known networks (at most 8, with the passwords) has one owner, the board's platform layer; a password goes in through `join` and never comes out of any method, log or telemetry | Device system layer, **system apps only** (anyone else gets `denied`); a platform without Wi-Fi does not announce it | `control` |
 | `net.cellular` | 4G module settings (now only roaming: `set_roaming`); the current state, carrier and roaming status are read from `net.status` | Device system layer, **system apps only** (anyone else gets `denied`); a platform without a 4G module does not announce it | `control` |
-| `sim.control` | Inject button presses, touches and sensor values | Simulated devices only | `control` |
+| `sim.control` | Inject button presses, touches and sensor values; `engine` says what draws the pictures (`scene`: the platform, `firmware`: the board's own firmware in an emulator), `frame` that a picture changed by itself | Simulated devices only | `control` |
 | `sys.update` | Firmware update progress and result on this device (downloading, checking, rebooting, failed, confirming, done: confirming = the new image runs but the bootloader has not been told it is good yet), cancelling while it downloads, and the one acknowledgement; the update screens read it | The device's system layer (not announced to the Hub) | `control` |
 | `sys.install` | Install, update, roll back and remove apps on the device itself (SD card or internal storage): `begin`, `chunk`, `commit` take a package, `remove`, `rollback`, `status`, `list` ([apps on the device](https://github.com/edgeweave-labs/edgeweave/blob/main/docs/design/metalio-apps.md)); not firmware OTA | The device (declared to the Hub; the Hub's installer calls it) | `control` |
 | `hub.control`, `hub.deploy`, `hub.devices` | The Hub's own management interface (trace, apps, install and roll back, my devices) | The Hub; not in the pool, apps cannot `need` them | `control` |

@@ -68,6 +68,15 @@
 #     唯讀：寫死只對 weather.* 實體、type 只有 daily，讀取範圍照 [read] allow；ha.control 的 [call] allow 白名單一個字都沒放寬。
 #   - hub.deploy.schedule_set 加選用的 page_sound（bool?）：選用參數，舊呼叫端不帶照舊，所以 contract_version 不變。
 #   - hub.deploy 每個方法加選用的 lang（text?，例如 en、zh-TW）：回覆裡 message／reasons／headline 的語言，不帶就是英文；選用參數，舊呼叫端照舊，所以 contract_version 不變。
+# 模擬裝置合成一套，每個 App 試跑在自己的複製品上（2026-11-26，docs 在平台 repo 的 docs/design/one-sim-fleet.md）：
+#   - hub.devices 加 sim_add（在 Hub 裡建一台模擬裝置；帶 owner＝某個 App 的試跑複製品，clone_of＝從哪一台裝置複製）和 sim_remove（移除）：新方法；
+#     list／nodes 的每台裝置多 owner（App 名或空）和 source（複製自誰）。
+#   - hub.deploy 加 drafts／draft_start（草稿：工作資料夾的 App 只在它自己的複製品上試跑，不是安裝）和 draft_token（給 vibe 的 agent 一把只能碰自己複製品的 token）：新方法。
+#   - 區網監聽（HMAC，實體裝置從這裡連）上的連線不能在宣告裡放 sim.control（Hub 的行為：實體裝置不能假冒模擬裝置）。
+#   都是呼叫端（工具、工作台）送給 Hub 的新方法或選用欄位，不是裝置送的，所以 contract_version 不變。
+# 一個 App 只在某幾台裝置停止（2026-11-26，工作台「在哪裡跑」取消勾選）：
+#   - hub.deploy.stop 加選用的 nodes（list<text>?）：只把這些裝置從這個 App 的上線清單拿掉，其他裝置不重裝、不重啟；清單空了＝整個停止。不帶＝全部停（和以前一樣）。
+#     是呼叫端（工具、工作台）送給 Hub 的選用參數，不是裝置送的，舊呼叫端不帶照舊，所以 contract_version 不變。
 # 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
@@ -281,6 +290,7 @@ Refresh     = ["fast", "slow"]               # fast 連續重繪；slow 整頁�
 # ambient＝沒有人在操作的畫面（鎖定畫面、時鐘牆）：只看殘影債，不搭便車整頁——碰到的格子債到 ghost_hard 才整頁，其他都局部（2026-11-24）。
 RefreshMode = ["auto", "full", "partial", "ambient"]
 ButtonEvent = ["down", "up", "click", "long"]
+SimEngine   = ["scene", "firmware"]           # sim.control: scene = the platform draws the scenes of apps, no firmware runs; firmware = the board's own firmware runs in an emulator
 TouchKind   = ["tap", "down", "move", "up"]
 WakeReason  = ["first_boot", "timer", "button", "other"]   # 節點為什麼醒來（node.sleep 的 woke）
 # 螢幕為什麼亮或滅（display.backlight 的 state）：touch／button＝被碰（亮）；idle＝閒置到時（滅）；off＝app 叫它關（滅）；boot＝開機點亮（亮）；app＝app 叫它亮（亮）。
@@ -836,7 +846,7 @@ source        = "text"
 # ---------------------------------------------------------------- host 提供：Home Assistant 橋接
 
 [capability."ha.entity"]
-summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、ha.env（見 sim/ha.py）），app 拿不到 token。\
+summary = """host 提供的 Home Assistant（HA）實體：讀狀態、訂閱變化（唯讀）。憑證與讀取範圍都在主機的設定檔（~/.config/edgeweave/ha.toml、ha.env（見 hostnode/ha.py）），app 拿不到 token。\
 權限是 read：「控制輸出」設成先問我或拒絕時，這個能力照樣讀得到（控制在另一個能力 ha.control）。\
 設定了 [read] allow 時，名單外的實體回 ok＝false、error＝not_allowed，也不會被訂閱。\
 提供者端的錯誤用 RPC 錯誤：not_configured（沒設定 HA）、ha_auth（HA 拒絕憑證）、unreachable、timeout、bad_args。"""
@@ -1719,8 +1729,15 @@ local = true            # 裝置上的系統層提供，不宣告給 Hub：CAPGA
 [capability."sim.control"]
 summary = "模擬節點專用：從外部注入按鈕、觸控、感測值。真板子不宣告這個能力。"
 permission = "control"
+  # engine: what draws the pictures of this device (left out = scene). frame: the id of a screen whose picture the device changed by itself (its own pages, not an
+  # app's `show`); a device that publishes it need not be asked again and again for its picture.
+  [capability."sim.control".spec]
+  engine = "SimEngine?"
+  controls = "map<text>?"   # id -> label: buttons of the simulated board that belong to its own system and are no capability (an app cannot have them); `inject` takes them like a button
+  [capability."sim.control".data.frame]
+  type = "text"
   [capability."sim.control".methods.inject]
-  summary = "cap 是要注入的能力 id。按鈕：value 是事件名（click 會依序送 down、up、click）；觸控：value 是 TouchEvent；感測：value 是數值。"
+  summary = "cap 是要注入的能力 id。按鈕：value 是事件名（click 會依序送 down、up、click；long＝按住到長按再放開，依序送 down、long、up）；觸控：value 是 TouchEvent；感測：value 是數值。cap 是 sim、value 是 power_cycle＝斷電重開（engine 是 firmware 的才會）。"
   args   = { cap = "text", value = "any" }
   result = { ok = "bool", error = "text?" }
 
@@ -1808,9 +1825,24 @@ permission = "control"
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
 
   [capability."hub.deploy".methods.stop]
-  summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。"
-  args   = { app = "text", lang = "text?" }
+  summary = "停止一個上線的小專案。裝置保留最後一張畫面；紀錄與歷史版本還在，可以用 retry 或 deploy 再上線。nodes＝只在這幾台裝置停止（從上線清單拿掉，其他裝置不重裝、不重啟；清單空了就是整個停止，狀態 stopped）；不帶＝全部停。"
+  args   = { app = "text", nodes = "list<text>?", lang = "text?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", check = "any?", deployment = "any?" }
+
+  [capability."hub.deploy".methods.draft_start]
+  summary = "草稿：讓工作資料夾裡的 App（不是 git 版本）在它自己的試跑複製品上重新跑（存檔也會自己重跑）。複製品是 hub.devices.sim_add 帶 owner 建的模擬裝置，只屬於這個 App；沒有複製品回 code no_trial_device。草稿綁不到實體裝置的輸出，也不能對真實服務做 control 類的動作。"
+  args   = { app = "text", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", conflicts = "list<any>", needs_confirm = "list<text>", draft = "any?" }
+
+  [capability."hub.deploy".methods.drafts]
+  summary = "草稿的狀態（唯讀）：每個草稿的 app、它的複製品、狀態（running／waiting／failed／stopped）、最近一次錯誤、每個需要綁到誰。app＝只看這一個。"
+  args   = { app = "text?", lang = "text?" }
+  result = { drafts = "list<any>" }
+
+  [capability."hub.deploy".methods.draft_token]
+  summary = "給某個 App 的草稿一把窄權限的 token（vibe 的 agent 用，只存在 Hub 的記憶體裡，Hub 重啟就失效）：只能讀這個 App 的事件和畫面、在它自己的複製品上按鍵和改感測值、重跑自己的草稿；部署、停止、別的 App、裝置群、實體裝置、建立或移除模擬裝置都不行。revoke＝收回這個 App 發出去的所有 token。只有完整權限的連線能呼叫。"
+  args   = { app = "text", revoke = "bool?", lang = "text?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", token = "text?" }
 
   [capability."hub.deploy".methods.remove]
   summary = "Take an app off devices: `nodes` is which ones (omitted = all of them). When none is left the install record, the versions kept on the Hub and the read-back pictures go too, and the app has to be installed again (its git repository is not touched). The app's own stored data stays unless `delete_data` is true. A device keeps its last picture. Refused with `scheduled` while the app is a page of a screen schedule of one of those devices."
@@ -1891,6 +1923,16 @@ permission = "control"
   summary = "把最近移除的裝置放回來（名字、改過的名字、上次看到的時間、穩定度紀錄都還在）。過期或不存在就 ok＝false。"
   args   = { node = "text" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
+
+  [capability."hub.devices".methods.sim_add]
+  summary = "在 Hub 裡建一台模擬裝置（和實體裝置同一群，Hub 重啟後自己回來）。不帶 owner＝首頁的模擬裝置，只裝正式版：board＝型號庫的型號 id（主機服務型號不行），或 clone_of＝一台裝置，照它向 Hub 宣告的能力與螢幕規格做一台（型號庫裡沒有這個型號也行）。帶 owner＝某個 App：這個 App 的試跑複製品，只跑它的草稿，不在首頁、不能安裝；來源是 clone_of（一台裝置：裝置群的實體或模擬裝置、或這個 App 自己的複製品，複製它的型號和感測值，不連到那台裝置）或 board（型號庫，只複製型號）。複製品放不下這個 App、App 沒有工作資料夾、或這個 App 已有 4 台時拒絕。name 不帶＝Hub 取名。engine＝誰畫這台的畫面（SimEngine；不帶＝scene）；firmware 要先有這個型號的測試韌體，沒有就回 code no_firmware。"
+  args   = { board = "text?", name = "text?", owner = "text?", clone_of = "text?", engine = "SimEngine?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>", device = "any?" }
+
+  [capability."hub.devices".methods.sim_remove]
+  summary = "移除一台 Hub 建的模擬裝置（複製品也是）。還有安裝的 App 在用它時回 code in_use，replace＝先把它從那些 App 拿掉再移除；移除 App 的最後一台複製品，草稿就停了。"
+  args   = { node = "text", replace = "bool?" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
 
   [capability."hub.devices".methods.pair]
   summary = "替一台要用網路連上來的裝置做金鑰（HMAC，docs/reference/auth.md）：名字就是裝置的 id（1–32 個英數、點、減號、底線）。金鑰只在這個回覆裡出現一次，也存在狀態資料夾的 pairing.json（0600）；Hub 馬上認得它，重啟後也認得。"

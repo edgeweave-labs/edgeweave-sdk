@@ -3,6 +3,7 @@
  * 單調時鐘、命令列選項。
  *
  * 用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]
+ *       weave-rt --syntax <檔.lua>…      只編譯、不執行：語法錯誤逐行印到 stdout，有錯結束碼 1
  * 預設上限：記憶體 64 MB、每輪 CPU 時間 2 秒、指令數不限（和拆分前相同）。
  */
 #define _POSIX_C_SOURCE 200809L
@@ -16,6 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lauxlib.h"
+#include "lua.h"
 #include "rt_core.h"
 
 #define DEFAULT_MEM_LIMIT (64u * 1024u * 1024u)
@@ -182,6 +185,25 @@ static void handle_line(rt *r, const char *line, size_t n)
     free(raw);
 }
 
+/* --syntax: compiles each file the way the runtime does (text only) and runs nothing */
+static int check_syntax(int n, char **files)
+{
+    lua_State *L = luaL_newstate();
+    int i, bad = 0;
+    if (L == NULL) {
+        return 3;
+    }
+    for (i = 0; i < n; ++i) {
+        if (luaL_loadfilex(L, files[i], "t") != LUA_OK) {
+            printf("%s\n", lua_tostring(L, -1));
+            bad = 1;
+        }
+        lua_settop(L, 0);
+    }
+    lua_close(L);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     static linux_ctx ctx;
@@ -196,6 +218,9 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]\n");
         return 2;
+    }
+    if (strcmp(argv[1], "--syntax") == 0) {
+        return check_syntax(argc - 2, argv + 2);
     }
     ctx.app_path = argv[1];
     {
