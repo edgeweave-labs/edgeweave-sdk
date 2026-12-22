@@ -162,13 +162,19 @@ void ew_pass_home_reads(ew_system *s)
     s->pass_seen = s->widget_gen;
 }
 
+/* 首頁自己正在錄音、播放或拍照：更新先等它做完。跑一個 app 的 0.5 到 1 秒裡沒有人去拿錄到的聲音，驅動的緩衝區滿了就丟掉；三者都有自己的時間上限，結束的那一步會叫醒 ui task。 */
+static int home_uses_media(const ew_system *s)
+{
+    return ew_mic_wait_ms(s) >= 0 || ew_speaker_wait_ms(s) >= 0 || ew_camera_wait_ms(s) >= 0;
+}
+
 /* 還要等多久才能在首頁後面接著跑：0＝現在、-1＝沒有要跑的 */
 int ew_pass_wait_ms(ew_system *s)
 {
     uint32_t since;
     int blocked;
 
-    if (!s->pass_open || !ew_fg_home_in_front(s) || s->rt == NULL) {
+    if (!s->pass_open || !ew_fg_home_in_front(s) || s->rt == NULL || home_uses_media(s)) {
         return -1;
     }
     ew_lock(s);

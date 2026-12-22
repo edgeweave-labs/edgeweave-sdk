@@ -171,14 +171,21 @@ int ew_mic_wait_ms(const ew_system *s)
     return s->mic.active ? POLL_MS : -1;
 }
 
+/* The running session started the recording that is kept here. Another session, an overlay or the app of a widget pass, neither takes nor ends it. */
+static int mine(const ew_system *s)
+{
+    return (s->mic.active || s->mic.ended) && s->mic.gen == s->fg_gen;
+}
+
 void ew_mic_drop(ew_system *s)
 {
+    if (!mine(s)) {
+        return;
+    }
     if (s->mic.active && s->p.mic != NULL) {
         s->p.mic->close(s->p.ctx);
     }
-    if (s->mic.active || s->mic.ended) {
-        ew_blob_release(s, s->mic.id);
-    }
+    ew_blob_release(s, s->mic.id);
     memset(&s->mic, 0, sizeof(s->mic));
 }
 
@@ -237,7 +244,7 @@ size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t
         ew_blob *b;
         unsigned samples;
 
-        if (!s->mic.active && !s->mic.ended) {
+        if (!mine(s)) {
             return ew_result_error(s, "not_recording: no recording was started");
         }
         b = ew_blob_get(s, s->mic.id);

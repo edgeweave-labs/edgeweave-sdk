@@ -187,6 +187,87 @@ class TheAppActsInItsLevelEvent(Case):
         self.assertEqual(self.d.now["mic_open"], 0)
 
 
+class TheAppActsInItsDoneEvent(Case):
+    """The same for a camera shot: the driver is given back before the app is told, so what the app starts in that turn is the next shot and not the one that is about to be ended."""
+
+    def test_the_next_shot_can_be_taken_in_the_handler_and_ends_with_a_picture(self):
+        self.d("onlevel get")
+        self.assertTrue(self.d("take 5000")["ok"])
+        for i in range(3):
+            self.assertEqual(self.d("step"), {"ok": True})     # the reply to the `take` in the handler
+            self.assertEqual(self.d.now["events"], i + 1)
+            got = cbor.loads(bytes.fromhex(self.d.now["got"]))
+            self.assertEqual((got["ok"], got["bytes"]), (True, 5000), got)
+            self.d("discard camera %d" % got["blob"]["$blob"])
+
+    def test_a_session_that_ends_in_the_handler_leaves_the_camera_free(self):
+        for _ in range(6):
+            self.d("onlevel die")
+            self.assertTrue(self.d("take 5000")["ok"], self.d.now)
+            self.d("step")
+            self.holds(0, 0)
+
+
+class AnotherSessionRunsMeanwhile(Case):
+    """The widget pass runs an app in the place of the home screen for a moment, an overlay for longer. What stops then is the other session: a recording, a playback or a shot belongs to the one that started it."""
+
+    def test_a_pass_waits_for_a_recording_and_then_runs(self):
+        self.d("start")
+        self.d("feed 5000")
+        self.d("pass")
+        self.assertEqual((self.d.now["passes"], self.d.now["mic_open"]), (0, 1))
+        r = self.d("stop")
+        self.assertEqual((r["ok"], r.get("samples")), (True, 5000), r)
+        self.d("pass")
+        self.assertEqual(self.d.now["passes"], 1)
+        self.holds(1, 10000)
+
+    def test_a_pass_waits_for_a_playback_and_for_a_shot(self):
+        rec = self.record(1000)["blob"]["$blob"]
+        self.d("play %d" % rec)
+        self.d("pass 1")
+        self.assertEqual((self.d.now["passes"], self.d.now["playing"]), (0, 1))
+        self.d("spk_end")
+        self.d("step")
+        self.d("take 5000")
+        self.d("pass 1")
+        self.assertEqual(self.d.now["passes"], 0)
+        self.d("step")
+        self.assertEqual(self.d("get")["bytes"], 5000)
+        self.d("pass")
+        self.assertEqual(self.d.now["passes"], 1)
+
+    def test_what_waits_to_be_taken_is_still_there_after_a_pass(self):
+        for does in range(4):                                  # also when the app of the pass asks for it, or cancels
+            with self.subTest(does=does):
+                self.d("start 1")
+                self.d("feed 16000")
+                self.d("step")                                 # as long as it may be: waits for `stop`
+                self.d("take 5000")
+                self.d("step")                                 # waits for `get`
+                passes = self.d.now["passes"]
+                r = self.d("pass %d" % does)
+                self.assertEqual(self.d.now["passes"], passes + 1)
+                if does >= 2:
+                    self.assertEqual((r["ok"], r["error"].split(":")[0]), (False, "not_recording" if does == 2 else "not_ready"), r)
+                r = self.d("stop")
+                self.assertEqual((r["ok"], r.get("samples")), (True, 16000), r)
+                self.assertEqual(self.d("get").get("bytes"), 5000)
+                self.d("end")
+                self.holds(0, 0)
+
+    def test_an_overlay_that_closes_leaves_the_playback_of_the_app_under_it(self):
+        rec = self.record(1000)["blob"]["$blob"]
+        self.d("play %d" % rec)
+        self.d("session 8")
+        self.d("end")
+        self.d("session 7")
+        self.assertEqual(self.d.now["playing"], 1)
+        self.d("end")
+        self.assertEqual(self.d.now["playing"], 0)
+        self.holds(0, 0)
+
+
 class Discard(Case):
     """An app lets go of what it does not want: `discard` with the handle (every kind that hands one out), `cancel` for a recording that it has not taken yet."""
 

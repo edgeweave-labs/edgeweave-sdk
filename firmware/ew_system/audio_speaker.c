@@ -116,7 +116,7 @@ int ew_speaker_wait_ms(const ew_system *s)
 
 void ew_speaker_drop(ew_system *s)
 {
-    if (s->spk.active) {
+    if (s->spk.active && s->spk.gen == s->fg_gen) {      /* only the session that started it ends it: one that ran meanwhile (an overlay, the app of a widget pass) does not */
         if (s->p.speaker != NULL) {
             s->p.speaker->stop(s->p.ctx);
         }
@@ -169,9 +169,7 @@ size_t ew_prov_speaker(ew_system *s, const char *method, const uint8_t *args, si
         return ok_result(s, "seconds", (double)(len / 2u) / (double)EW_MIC_RATE);
     }
     if (strcmp(method, "stop") == 0) {
-        if (s->spk.active && s->spk.gen == s->fg_gen) {
-            ew_speaker_drop(s);
-        }
+        ew_speaker_drop(s);
         return ok_result(s, NULL, 0.0);
     }
     if (strcmp(method, "set_volume") == 0) {

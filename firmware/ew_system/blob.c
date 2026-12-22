@@ -281,7 +281,7 @@ void ew_blob_session_end(ew_system *s)
 {
     unsigned i;
 
-    ew_mic_drop(s);                                      /* a recording of this session goes with it */
+    ew_mic_drop(s);                                      /* a recording of this session goes with it (each of the three leaves what another session started alone) */
     ew_speaker_drop(s);                                  /* and so does a playback (its bytes are not in the table any more, but they are this session's) */
     ew_camera_drop(s);                                   /* and so does a camera shot (and its picture) */
     ew_lock(s);
