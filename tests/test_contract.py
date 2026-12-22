@@ -1,4 +1,8 @@
 import math
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -242,6 +246,25 @@ class ExtraFragmentsTests(unittest.TestCase):
         contract.reset()
         contract.load()
         self.assertEqual(len(calls), 2)
+
+
+
+class GeneratorAsAScript(unittest.TestCase):
+    """`python3 contract/gen.py` is how every build starts. A file of contract/ must not hide a module of the standard library from it: contract/types.py did, and
+    the build stopped on Python 3.12."""
+
+    def test_files_of_the_folder_do_not_hide_the_standard_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(Path(gen.__file__).resolve().parent, root / "contract", ignore=shutil.ignore_patterns("__pycache__"))
+            for name in ("types", "pprint", "tomllib", "pathlib", "re", "enum"):
+                if not (root / "contract" / (name + ".py")).exists():
+                    (root / "contract" / (name + ".py")).write_text("raise ImportError('contract/%s.py hides the standard library')\n" % name, encoding="utf-8")
+            env = dict(os.environ, EDGEWEAVE_BUILD=str(root / "build"), PYTHONDONTWRITEBYTECODE="1")
+            env.pop("PYTHONPATH", None)
+            r = subprocess.run([sys.executable, str(root / "contract" / "gen.py")], env=env, cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-800:])
+            self.assertTrue((root / "build" / "gen" / "contract_defs.py").is_file())
 
 
 if __name__ == "__main__":

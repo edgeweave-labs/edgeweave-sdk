@@ -8,10 +8,16 @@
 只有這個檔案會讀 toml；其他程式都讀產生的檔案。
 """
 import os
-import pprint
 import sys
-import tomllib
-from pathlib import Path
+
+if __name__ == "__main__":
+    # Python puts the folder of a script first on sys.path. Here that folder has a types.py, which would hide the standard library's `types`
+    # from every import below (Python 3.12 stops with a circular import). The repository's root is what the `contract` package needs anyway.
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+import pprint  # noqa: E402
+import tomllib  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "contract" / "capabilities.toml"
