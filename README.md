@@ -14,6 +14,7 @@ The shared foundation of the EdgeWeave platform and of every device that talks t
 | `firmware/host/` | The Linux platform layer of the node core (used by tests and the simulator) |
 | `firmware/ew_font/`, `firmware/fonts/` | Offline bitmap-font reader and its licence |
 | `firmware/ew_system/` | The generic device system layer: app host, permissions, store, chrome, soft keys, power policy |
+| `firmware/ew_solo/` | The host of one app on a device without PSRAM: same package, messages and installation ([what it can do and on which chips](docs/design/small-devices.md)) |
 | `deps/borrowlink`, `deps/molt` | Submodules: the transport protocol and the OTA/rescue library |
 
 Boards and products are **downstream** of the SDK and live in their own repositories
@@ -29,6 +30,7 @@ make          # contract files, scene/runtime shared libraries and host builds
 make test     # the SDK's own tests; no Hub, no board, no platform needed
 make check-clean
 make matrix   # with ESP-IDF 5.5 in the environment: the example node for every chip
+make emulate  # with ESP-IDF 5.5 and Espressif's QEMU: an app on an emulated ESP32-C3 and ESP32 without PSRAM
 ```
 
 Needs `git`, `gcc`, `make`, Python 3.11+ (`/usr/bin/python3`; `make PY=python3` otherwise). Build output goes to `build/` (`make BUILD=/path` or `EDGEWEAVE_BUILD=/path` to move it).

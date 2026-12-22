@@ -102,6 +102,7 @@ What the SDK's firmware build has to be told, because neither the chip nor the m
 | `links` | list of `"wifi"`, `"ethernet"`, `"ble"` | Wi-Fi when the chip has it, else the chip's first link | How this board reaches the Hub, best first. Only these are compiled. Ethernet needs a PHY on the board, so it is only used when it is listed. |
 | `psram` | `"quad"`, `"octal"`, `"hex"` or `"off"` | the one mode of the chip | Which kind of PSRAM `psram_mb` is. Needed on an ESP32-S3, which can have two kinds. `"off"`: it is on the board and the firmware does not use it. |
 | `console` | `"usb_serial_jtag"`, `"usb_otg"` or `"uart"` | the built-in USB serial of the chip, else UART 0 | Where the log goes. |
+| `apps` | `"one"` | none: the apps of a board without PSRAM run on the Hub | This board runs an app itself, one at a time, in its internal RAM, and stays awake for it ([small-devices.md](../design/small-devices.md)). A chip without the room for it is an error. A board with 2 MB of PSRAM or more has the system layer and needs no such key. |
 
 ```toml
 [firmware]
