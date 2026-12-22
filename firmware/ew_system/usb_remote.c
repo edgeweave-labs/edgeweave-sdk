@@ -69,10 +69,10 @@ typedef struct {
 
 struct ew_usb {
     /* the transport task's */
-    ew_ud_rx rx;
+    ew_ud_rx recv;
     uint8_t *req[2];                             /* one is being put together, the other belongs to the call that waits or runs */
     unsigned cur;
-    ew_ud_tx tx;
+    ew_ud_tx send;
     char ack[64];
     size_t ack_len;
     uint32_t last_id;                            /* the last request that was taken; the same id again is the same request: it is answered again, not done again */
@@ -309,9 +309,9 @@ void ew_system_usb_close(ew_system *s)
         u->job = JOB_NONE;
     }
     ew_unlock(s);
-    u->tx.active = 0;
+    u->send.active = 0;
     u->have_last = 0;
-    u->rx.req = NULL;
+    u->recv.req = NULL;
     if (!running) {                              /* a call that hangs in an app keeps its buffers until the line is opened again */
         ew_free(s, u->rep);
         ew_free(s, u->req[0]);
@@ -344,8 +344,8 @@ int ew_system_usb_open(ew_system *s)
             return -1;
         }
     }
-    ew_ud_rx_init(&u->rx, u->req[u->cur], REQ_MAX);
-    u->tx.active = 0;
+    ew_ud_rx_init(&u->recv, u->req[u->cur], REQ_MAX);
+    u->send.active = 0;
     u->ack_len = 0u;
     u->have_last = 0;
     return 0;
@@ -355,7 +355,7 @@ static void answer_now(struct ew_usb *u, size_t n)
 {
     u->now_len = n;
     u->last_now = 1;
-    ew_ud_tx_begin(&u->tx, u->last_id, u->now, n);
+    ew_ud_tx_begin(&u->send, u->last_id, u->now, n);
 }
 
 static int parse_call(const uint8_t *p, size_t n, call *c)
@@ -412,21 +412,21 @@ static void take_request(ew_system *s, struct ew_usb *u)
     int rc, busy;
     char err[96];
 
-    if (u->have_last && u->rx.id == u->last_id) {                    /* asked again: a line of the reply was lost */
+    if (u->have_last && u->recv.id == u->last_id) {                    /* asked again: a line of the reply was lost */
         ew_lock(s);
         busy = u->job == JOB_QUEUED || u->job == JOB_RUNNING;
         ew_unlock(s);
         if (u->last_now) {
-            ew_ud_tx_begin(&u->tx, u->last_id, u->now, u->now_len);
+            ew_ud_tx_begin(&u->send, u->last_id, u->now, u->now_len);
         } else if (!busy) {
-            ew_ud_tx_begin(&u->tx, u->last_id, u->rep, u->rep_len);
+            ew_ud_tx_begin(&u->send, u->last_id, u->rep, u->rep_len);
         }
         return;
     }
-    u->last_id = u->rx.id;
+    u->last_id = u->recv.id;
     u->have_last = 1;
-    u->tx.active = 0;
-    rc = parse_call(u->rx.req, u->rx.req_len, &c);
+    u->send.active = 0;
+    rc = parse_call(u->recv.req, u->recv.req_len, &c);
     if (rc != 0) {
         snprintf(err, sizeof(err), rc < 0 ? "bad_request" : "not_allowed: %s.%s is not one of the calls over USB", c.kind, c.method);
         answer_now(u, put_error(u->now, sizeof(u->now), err));
@@ -444,7 +444,7 @@ static void take_request(ew_system *s, struct ew_usb *u)
     busy = u->job == JOB_RUNNING;
     if (!busy) {                                 /* one that still waits was given up by whoever asked */
         u->c = c;
-        u->job_id = u->rx.id;
+        u->job_id = u->recv.id;
         u->job = JOB_QUEUED;
     }
     ew_unlock(s);
@@ -454,7 +454,7 @@ static void take_request(ew_system *s, struct ew_usb *u)
     }
     u->last_now = 0;
     u->cur ^= 1u;                                /* the arguments stay where they are until the call is done */
-    u->rx.req = u->req[u->cur];
+    u->recv.req = u->req[u->cur];
     if (s->p.wake != NULL) {
         s->p.wake(s->p.ctx);
     }
@@ -465,11 +465,11 @@ void ew_system_usb_rx(ew_system *s, const uint8_t *data, size_t n)
     struct ew_usb *u = s->usb;
     size_t i;
 
-    if (u == NULL || u->rx.req == NULL || !allowed(s)) {
+    if (u == NULL || u->recv.req == NULL || !allowed(s)) {
         return;
     }
     for (i = 0; i < n; ++i) {
-        const int rc = ew_ud_feed(&u->rx, data[i]);
+        const int rc = ew_ud_feed(&u->recv, data[i]);
 
         if (rc == EW_UD_NONE) {
             continue;
@@ -478,7 +478,7 @@ void ew_system_usb_rx(ew_system *s, const uint8_t *data, size_t n)
             u->ack_len = ew_ud_ack(u->ack, sizeof(u->ack), 0u, 0u, 0);
             continue;
         }
-        u->ack_len = ew_ud_ack(u->ack, sizeof(u->ack), u->rx.id, u->rx.seq - 1u, 1);
+        u->ack_len = ew_ud_ack(u->ack, sizeof(u->ack), u->recv.id, u->recv.seq - 1u, 1);
         if (rc == EW_UD_DONE) {
             take_request(s, u);
         }
@@ -508,12 +508,12 @@ size_t ew_system_usb_tx(ew_system *s, char *line, size_t cap)
     ew_unlock(s);
     if (done && u->have_last && !u->last_now && u->job_id == u->last_id) {
         if (u->rep_len > 0u) {
-            ew_ud_tx_begin(&u->tx, u->job_id, u->rep, u->rep_len);
+            ew_ud_tx_begin(&u->send, u->job_id, u->rep, u->rep_len);
         } else {
             answer_now(u, put_error(u->now, sizeof(u->now), "no_memory: the device has no room for the reply"));
         }
     }
-    return ew_ud_tx_next(&u->tx, line, cap);
+    return ew_ud_tx_next(&u->send, line, cap);
 }
 
 /* ---- the ui task */
