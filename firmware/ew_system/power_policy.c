@@ -153,6 +153,25 @@ ew_power_decision ew_power_next(const ew_power_input *in)
     return d;
 }
 
+ew_power_decision ew_power_next_nap(const ew_power_input *in, uint32_t left_ms)
+{
+    ew_power_input nap = *in;
+    ew_power_decision d;
+
+    if (left_ms == 0u) {
+        return ew_power_next(in);
+    }
+    nap.debug_active = 0;
+    nap.on_usb = 0;
+    nap.battery_pct = -1;                                /* no deep sleep for a low battery, */
+    nap.standby_ms = 0u;                                 /* nor for the hours it was locked before */
+    d = ew_power_next(&nap);
+    if (d.action == EW_POWER_LIGHT_SLEEP && d.timer_ms > left_ms) {
+        d.timer_ms = left_ms;
+    }
+    return d;
+}
+
 int ew_power_low_battery(const ew_power_profile *p, uint32_t vbat_mv, int current_known, int current_ma)
 {
     if (vbat_mv < p->batt_valid_min_mv || vbat_mv >= p->batt_shutdown_mv) {

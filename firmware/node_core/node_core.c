@@ -1528,6 +1528,9 @@ static int rpc_show(node *n, const rpc_req *q)
             snprintf(err, sizeof(err), "element #%d: %s", (int)st.element, weave_code_name(st.code));
             return reply_ok_flag(n, q->id, 0, err);
         }
+        if (n->plat.scene_drawn != NULL) {
+            n->plat.scene_drawn(n->plat.ctx, n->fb, n->cfg.board->scene.width, n->cfg.board->scene.height);
+        }
         n->fb_dirty = 1;
         n->refresh_req = refresh_stronger(n->refresh_req, refresh);
     }
@@ -2215,6 +2218,9 @@ static int rpc_debug_status(node *n, const rpc_req *q)
     if (s->have_flash) {
         pairs += 2u;
     }
+    if (n->call_origin == NODE_ORIGIN_LOCAL) {
+        pairs += 1u;
+    }
     reply_head(&w, n, q->id, pairs);
     ncbor_w_text(&w, "enabled");
     ncbor_w_bool(&w, s->enabled != 0);
@@ -2235,6 +2241,10 @@ static int rpc_debug_status(node *n, const rpc_req *q)
         ncbor_w_uint(&w, s->flash_used);
         ncbor_w_text(&w, "flash_size");
         ncbor_w_uint(&w, s->flash_size);
+    }
+    if (n->call_origin == NODE_ORIGIN_LOCAL) {      /* only on the device: a Hub of the version before refuses a reply with a field it does not know */
+        ncbor_w_text(&w, "usb");
+        ncbor_w_bool(&w, s->enabled && s->usb);
     }
     if (w.overflow) {
         return reply_error(n, q->id, "internal: reply buffer");
@@ -2289,6 +2299,10 @@ static int rpc_debug_enable(node *n, const rpc_req *q)
     }
     if (dbg_parse_onoff(q, &minutes, by, sizeof(by), from, sizeof(from), &err) != 0) {
         return reply_error(n, q->id, err);
+    }
+    if (n->call_origin != NODE_ORIGIN_LOCAL && strcmp(from, "device") == 0) {
+        /* "device" is what opens USB control (ew_debugmode.h, EW_DB_FROM_DEVICE): it means that a person did it on the device, and nobody can say that from somewhere else */
+        return reply_error(n, q->id, "denied: from=device is only for the device itself");
     }
     if (minutes > 0x7fffffffLL) { minutes = 0x7fffffffLL; }
     if (minutes < -0x7fffffffLL) { minutes = -0x7fffffffLL; }
@@ -4771,6 +4785,23 @@ static int local_reply_to_result(uint8_t *buf, size_t len, size_t cap, size_t *o
     return 0;
 }
 
+/* 畫面剛在本機改了（持鎖）：當場上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束。沒改就什麼都不做。 */
+static void local_present(node *n)
+{
+    if (!n->fb_dirty) {
+        return;
+    }
+    n->draw_ms = now(n);                     /* 畫面剛畫進 framebuffer：之後是比對、存檔、刷新（量測互動延遲用） */
+    if (!n->state_valid) {
+        state_load(n);                       /* 之後要 state_save：不能把沒讀過的零值寫回去 */
+    }
+    present_cycle(n);
+    n->fb_dirty = 0;
+    n->refresh_req = NODE_REFRESH_AUTO;
+    n->offline = 0;
+    state_save(n);
+}
+
 int node_local_call(node *n, const char *cap_id, const char *method, const uint8_t *args, size_t args_len,
                     uint8_t *out, size_t out_cap, size_t *out_len)
 {
@@ -4811,24 +4842,29 @@ int node_local_call(node *n, const char *cap_id, const char *method, const uint8
     bad = rc != 0 || n->cap_overflow || n->cap_len == 0u;
     n->cap_buf = NULL;
     n->call_origin = NODE_ORIGIN_REMOTE;
-    if (n->fb_dirty) {
-        n->draw_ms = now(n);                 /* 畫面剛畫進 framebuffer：之後是比對、存檔、刷新（量測互動延遲用） */
-    }
-    if (n->fb_dirty) {                       /* 本機的 show：當場上屏（照 node_refresh_decide 決定整頁或局部），不等一輪結束 */
-        if (!n->state_valid) {
-            state_load(n);                   /* 之後要 state_save：不能把沒讀過的零值寫回去 */
-        }
-        present_cycle(n);
-        n->fb_dirty = 0;
-        n->refresh_req = NODE_REFRESH_AUTO;
-        n->offline = 0;
-        state_save(n);
-    }
+    local_present(n);
     if (!bad) {
         bad = local_reply_to_result(out, n->cap_len, out_cap, out_len) != 0;
     }
     unlock_(n);
     return bad ? -1 : 0;
+}
+
+int node_local_paint(node *n, void (*paint)(void *ctx, uint8_t *fb, int w, int h), void *ctx)
+{
+    if (n == NULL || n->fb == NULL || paint == NULL) {
+        return -1;
+    }
+    lock_(n);
+    if (!n->fb_live) {
+        fb_restore(n);
+        n->fb_live = 1;
+    }
+    paint(ctx, n->fb, n->cfg.board->scene.width, n->cfg.board->scene.height);
+    n->fb_dirty = 1;
+    local_present(n);
+    unlock_(n);
+    return 0;
 }
 
 int node_request_rescue(node *n)

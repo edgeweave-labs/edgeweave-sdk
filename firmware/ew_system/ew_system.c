@@ -46,6 +46,7 @@ ew_system *ew_system_new(const ew_sysplat *plat, node *n)
     }
     ew_apphost_build_caps(s);
     ew_settings_load(s);                   /* 系統設定：按鍵對照、殘影清除（待機分鐘由電源迴圈問 ew_system_standby_min） */
+    ew_mark_init(s);                       /* Debug Mode 還開著（重開機記得）：第一張畫面就要有標示 */
     ew_update_load(s);                     /* 系統更新的小紀錄：上次看到的版本、這次開機是不是更新來的 */
     return s;
 }
@@ -59,6 +60,8 @@ void ew_system_free(ew_system *s)
     ew_fg_stop(s);
     ew_blob_free_all(s);
     ew_remote_free(s);
+    ew_usb_free(s);
+    ew_mark_free(s);
     ew_free(s, s->argbuf);
     ew_free(s, s->outbuf);
     ew_free(s, s->msgbuf);
@@ -953,6 +956,8 @@ void ew_system_step(ew_system *s)
         }
     }
     ew_res_power_note(s, s->p.now_ms(s->p.ctx));    /* 耗電：這一輪之前那一段的電荷記給當時的前景（讀電流；至多每秒一次，前景或鎖定狀態變了就馬上讀） */
+    ew_mark_step(s);                        /* Debug Mode 開了、關了或多了 USB 控制：畫面上的標示現在就跟著變 */
+    ew_usb_step(s);                         /* USB 線上的電腦要的事放最後：它看到的是前面的輸入都處理完的樣子 */
     s->wake_done = woken;
 }
 
@@ -991,6 +996,7 @@ int ew_system_wait_ms(ew_system *s)
     w = min_wait(w, ew_mic_wait_ms(s));
     w = min_wait(w, ew_speaker_wait_ms(s));
     w = min_wait(w, ew_camera_wait_ms(s));
+    w = min_wait(w, ew_usb_wait_ms(s));
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery")) {
         const int32_t d = (int32_t)(s->last_sample + EW_SAMPLE_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);

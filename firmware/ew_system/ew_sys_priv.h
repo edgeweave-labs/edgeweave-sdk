@@ -44,6 +44,9 @@
 #ifndef EW_CAP_SENSE_MOTION
 #define EW_CAP_SENSE_MOTION 0
 #endif
+#ifndef EW_CAP_SYS_DEBUG
+#define EW_CAP_SYS_DEBUG 0
+#endif
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
@@ -604,6 +607,8 @@ struct ew_system {
     uint8_t lat_pend;                    /* 有一個輸入（點擊、按鍵）還沒有畫面：app 把重畫留到這一輪最後（weave.defer）；畫面出來才算它的延遲（ew_system.c 的 lat_settle） */
     int lat_pend_kind;
     uint32_t lat_pend_t, lat_pend_pop, lat_pend_seq;
+    struct ew_mark *mark;                /* debug_mark.c: the mark of Debug Mode (NULL = this device has none); under the node's lock */
+    struct ew_usb *usb;                  /* usb_remote.c: the line to the computer on the cable (NULL = it was never open) */
     ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
 
     /* 首頁之前的小工具快照更新（widget pass） */
@@ -1003,5 +1008,27 @@ unsigned ew_scene_fg_max(const ew_system *s);                                 /*
 void ew_fg_launch_with(ew_system *s, const char *id, const uint8_t *launch, size_t launch_len);
 /* apphost.c: ew_present_last, with the reason when the node refuses the scene (err may be NULL); 1 = shown, 0 = the node refused, -1 = nothing to show */
 int ew_present_last_ex(ew_system *s, const char *refresh, char *err, size_t err_cap);
+
+#if EW_CAP_SYS_DEBUG
+/* debug_mark.c */
+void ew_mark_init(ew_system *s);                                              /* ew_system_new: the state of this boot, so that the first picture has the mark already */
+void ew_mark_step(ew_system *s);                                              /* ui task: Debug Mode was opened, closed or widened: change the mark on the screen now */
+void ew_mark_free(ew_system *s);
+/* usb_remote.c */
+void ew_usb_step(ew_system *s);                                               /* ui task, the last thing of a step: the call that waits, on the picture and the state the inputs before it made */
+int ew_usb_wait_ms(ew_system *s);
+void ew_usb_free(ew_system *s);
+int ew_usb_hides(const ew_system *s, const ew_app_def *owner);                /* 1 = a text setting of the app `owner` is not to be told now: the call came over the cable, or the page of another app would show it on a screen the computer can read */
+int ew_usb_calling(const ew_system *s);                                       /* 1 = the call that runs came over the cable: it has the rights of a system app (the owner opened it on the device) */
+#else
+#define ew_mark_init(s) ((void)0)
+#define ew_mark_step(s) ((void)0)
+#define ew_mark_free(s) ((void)0)
+#define ew_usb_step(s) ((void)0)
+#define ew_usb_wait_ms(s) (-1)
+#define ew_usb_free(s) ((void)0)
+#define ew_usb_calling(s) 0
+#define ew_usb_hides(s, owner) 0
+#endif
 
 #endif

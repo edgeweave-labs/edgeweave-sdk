@@ -56,7 +56,7 @@ static size_t put_err(uint8_t *out, size_t cap, const char *error)
 
 int ew_caller_is_system(const ew_system *s)
 {
-    return s->fg_kind == EW_FG_APP && s->fg_def != NULL && s->fg_def->system;
+    return ew_usb_calling(s) || (s->fg_kind == EW_FG_APP && s->fg_def != NULL && s->fg_def->system);
 }
 
 static int64_t now_epoch(ew_system *s)

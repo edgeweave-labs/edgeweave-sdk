@@ -107,6 +107,10 @@ typedef struct {
 
 ew_power_decision ew_power_next(const ew_power_input *in);
 
+/* The decision while Debug Mode lets the device sleep for a while (usb.debug.sleep: the sleep of a device in use is tested with the cable in it): what ew_power_next says of the same device on battery and
+ * not in Debug Mode, for the `left_ms` that are left of it. It never becomes a deep sleep (that is a restart: whoever tests would lose the device), and a timer never goes past the end. left_ms 0 = ew_power_next. */
+ew_power_decision ew_power_next_nap(const ew_power_input *in, uint32_t left_ms);
+
 /* Is it time to write the picture of the panel to flash (node_persist_flush)? pending = node_persist_pending(); when = which moment asks; idle_ms = time since the last input; locked = the device is in standby (the lock screen).
  * The write erases flash sectors, so it is rationed:
  *   EW_PERSIST_IDLE:        the user has paused for p->persist_idle_ms, and the device is not locked. A locked device is not "idle" in this sense: the lock screen is redrawn every minute, and writing

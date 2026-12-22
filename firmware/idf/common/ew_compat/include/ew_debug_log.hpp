@@ -11,6 +11,7 @@
 // 上一段還沒被 Hub ack 時不開新的一段（開了會取代它——證據先收走，見 kb 規格「已收走就可蓋掉」）；
 // 背景 task 每 200 ms tick 額度（接電源暫停、用電池扣）並把遠端 log 的新行泵進 flash（受每小時 sector 上限的閘限制）。
 // 計畫內的重開機先把暫存的寫完（包住 plat->restart，和試開機 log 同一個做法）。
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -46,7 +47,7 @@ struct Callbacks {
   void (*save)(void *ctx, const Persist *in) = nullptr;   // 可為 nullptr（不持久化，只活在這次開機）
   int (*on_power)(void *ctx) = nullptr;                   // 1＝判定接電源；nullptr 或回 0＝當用電池（判錯只會提早關）
   int (*batt_pct)(void *ctx) = nullptr;                   // -1＝讀不到；nullptr＝-1
-  void (*applied)(void *ctx, int enabled) = nullptr;      // 開／關套用到板子（log 等級等）；可為 nullptr
+  void (*applied)(void *ctx, int enabled) = nullptr;      // 開／關套用到板子（log 等級等）；可為 nullptr。鎖著時呼叫：只可以問 usb_state、叫醒別的 task
   uint32_t boots = 0;                                     // 這次開機的序號（enable 時板子給，來自 boot_info；0＝不知道）
 };
 
@@ -62,6 +63,7 @@ struct State {
   int active = 0;            // 這次開機的 ew_tl session 已 begin（還在寫；read 回 present=false）
   uint32_t last_ms = 0;      // 上次 tick 的毫秒
   void (*prev_restart)(void *) = nullptr;
+  std::atomic<int> now{-1};  // 給別的 task 看的開關（usb_state）：不必等鎖（抹 flash 時會拿著鎖好幾十毫秒）
 };
 
 inline State &state() {
@@ -96,6 +98,15 @@ inline void persist_locked() {
   s.db.dirty = 0;
 }
 
+// 開關變了（或開機讀回來）：先公布，再套用到板子
+inline void apply_locked() {
+  State &s = state();
+  s.now.store(!s.db.enabled ? -1 : (s.db.usb ? 1 : 0));
+  if (s.cb.applied != nullptr) {
+    s.cb.applied(s.cb.ctx, s.db.enabled);
+  }
+}
+
 inline int batt_pct_locked() {
   State &s = state();
   return s.cb.batt_pct != nullptr ? s.cb.batt_pct(s.cb.ctx) : -1;
@@ -111,9 +122,7 @@ inline void tick_locked() {
   s.last_ms += dt_s * 1000u;
   const int ev = ew_db_tick(&s.db, dt_s, s.cb.on_power != nullptr && s.cb.on_power(s.cb.ctx) != 0, batt_pct_locked());
   if (ev == EW_DB_EXPIRED_BUDGET || ev == EW_DB_EXPIRED_LOW_BATTERY) {
-    if (s.cb.applied != nullptr) {
-      s.cb.applied(s.cb.ctx, 0);
-    }
+    apply_locked();
     ESP_LOGI("debugmode", "debug mode closed itself (%s)", ev == EW_DB_EXPIRED_LOW_BATTERY ? "battery_budget low_battery" : "battery_budget");
   }
   if (s.db.dirty) {
@@ -159,6 +168,7 @@ inline int debug_status(void *, node_debug_status *out) {
   tick_locked();
   memset(out, 0, sizeof(*out));
   out->enabled = s.db.enabled;
+  out->usb = s.db.usb;
   out->on_power = s.cb.on_power != nullptr && s.cb.on_power(s.cb.ctx) != 0;
   out->budget_left_min = ew_db_left_minutes(&s.db);
   if (s.db.have_opener) {
@@ -180,9 +190,7 @@ inline int debug_enable(void *, int32_t minutes, const char *by, const char *fro
   *left_min = ew_db_left_minutes(&s.db);
   begin_if_needed_locked();
   persist_locked();
-  if (s.cb.applied != nullptr) {
-    s.cb.applied(s.cb.ctx, 1);
-  }
+  apply_locked();
   ESP_LOGI("debugmode", "debug mode on by %s via %s, battery budget %u min", by, from, static_cast<unsigned>(*left_min));
   return 0;
 }
@@ -193,9 +201,7 @@ inline int debug_disable(void *, const char *by, const char *from) {
   tick_locked();
   (void)ew_db_disable(&s.db, by, from, now_s());
   persist_locked();
-  if (s.cb.applied != nullptr) {
-    s.cb.applied(s.cb.ctx, 0);
-  }
+  apply_locked();
   ESP_LOGI("debugmode", "debug mode off by %s via %s", by, from);
   return 0;
 }
@@ -241,6 +247,9 @@ inline int debug_active() {
   Lock l;
   return state().db.enabled;
 }
+
+// 除錯模式現在的開關，任何 task 都可以問、不等鎖：-1＝關著、0＝開著但只有紀錄（從主機打開的）、1＝USB 線上的電腦也可以控制這台（在裝置上打開的；ew_debugmode.h）。
+inline int usb_state() { return state().now.load(); }
 
 // flash 上 [flash_offset, flash_offset + size) 這一塊拿來存除錯 log。plat 要已經過 ew_compat_attach（要它的 log_tail、restart）。
 // 回 false＝這塊區域不合規格或 flash 起不來：什麼都沒接，這個板子就不宣告 sys.debug。
@@ -293,9 +302,7 @@ inline bool enable(node_platform *plat, uint32_t flash_offset, uint32_t size, co
   xTaskCreate(task, "debug_log", kStackBytes, nullptr, tskIDLE_PRIORITY + 1, nullptr);
   if (s.db.enabled) {
     begin_if_needed_locked();
-    if (cb.applied != nullptr) {
-      cb.applied(cb.ctx, 1);                   // 重開機後還記得開著：套用到板子（例如 log 等級）
-    }
+    apply_locked();                            // 重開機後還記得開著：套用到板子（例如 log 等級）
     ESP_LOGI("debugmode", "debug mode resumed after reboot (by %s via %s)", s.db.by, s.db.from);
   }
   return true;

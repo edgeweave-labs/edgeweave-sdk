@@ -20,6 +20,7 @@ GATED = {
     "audio.mic": {"symbols": ["ew_prov_mic", "ew_mic_step", "ew_mic_wait_ms", "ew_mic_drop"], "strings": ["audio.mic"]},
     "audio.speaker": {"symbols": ["ew_prov_speaker", "ew_speaker_step", "ew_speaker_wait_ms", "ew_speaker_drop"], "strings": ["audio.speaker"]},
     "camera.still": {"symbols": ["ew_prov_camera", "ew_camera_step", "ew_camera_wait_ms", "ew_camera_drop"], "strings": ["camera.still"]},
+    "sys.debug": {"symbols": ["ew_mark_step", "ew_system_scene_drawn", "ew_usb_step", "ew_usb_calling", "ew_system_usb_rx", "ew_system_usb_tx", "ew_ud_feed"], "strings": ["usb.debug", "@ewq "]},
     "sense.motion": {"symbols": ["ew_prov_motion"], "strings": ["sense.motion"]},
 }
 # the blob store belongs to every capability that makes blobs (CAPGATE.toml lists blob.c under all of them): it is in the build when any is declared and in none otherwise

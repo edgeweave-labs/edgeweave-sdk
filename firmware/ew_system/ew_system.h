@@ -189,6 +189,14 @@ typedef struct {
     void (*release)(void *ctx);                              /* let the picture go / stop the shot; the driver is idle when the line is back */
 } ew_camera_ops;
 
+/* Debug Mode as the system layer sees it (usb_remote.c, debug_mark.c; only in the build of a board that declares sys.debug). The platform owns the state (ew_debugmode.c); nothing here changes it but "off". */
+enum { EW_DBG_OFF = 0, EW_DBG_LOG = 1, EW_DBG_USB = 2 };     /* off / on, the log only (it was opened from the Hub) / on, and the computer on the USB cable may drive the device (it was opened on the device) */
+typedef struct {
+    int (*state)(void *ctx);                                 /* EW_DBG_* now; any task may ask */
+    int (*nap)(void *ctx, int seconds);                      /* let the power policy work as if Debug Mode were off and no cable were in, for so long, then come back; 0 = noted. NULL = this device cannot */
+    const char *const *key_names;                            /* the physical keys as the device's makers call them, by key number (the shell's nkeys of them): `key` takes a name */
+} ew_debug_ops;
+
 typedef struct {
     void *ctx;
     uint32_t (*now_ms)(void *ctx);                           /* 單調時間（毫秒，會繞回） */
@@ -246,6 +254,8 @@ typedef struct {
     /* ---- the accelerometer (sense.motion): one reading of the three axes in milli-g (1000 = 1 g), 0 = ok, -1 = could not read. NULL = the board has no such chip (or it did not answer at boot): the
      * capability does not appear. Only used when the board declares the kind. The platform owns the chip's power: this is called from the ui task, one call per app request, never in a loop. */
     int (*motion)(void *ctx, int *x_mg, int *y_mg, int *z_mg);
+    /* ---- Debug Mode (sys.debug): NULL = none on this boot: no mark, no USB control. */
+    const ew_debug_ops *debug;
 } ew_sysplat;
 
 #define EW_KV_MAX 1024u
@@ -340,6 +350,20 @@ void ew_system_notify_post(ew_system *s, const char *kind, const char *title, co
 
 /* ---- ui task */
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
+/* ---- Debug Mode (only in the build of a board that declares sys.debug)
+ * ew_system_debug_changed: the platform opened, closed or widened Debug Mode (any task): the mark on the screen follows in the next step of the ui task.
+ * ew_system_scene_drawn: node_platform.scene_drawn; puts the mark into every picture. */
+void ew_system_debug_changed(ew_system *s);
+void ew_system_scene_drawn(void *s, uint8_t *fb, int w, int h);
+/* The computer on the USB cable. One task owns the line (the transport) and calls these three; the calls themselves run in the ui task, except keys and touches, which go the way of the real ones at once (so HOME
+ * works while an app is busy). While ew_debug_ops.state is not EW_DBG_USB everything that comes in is thrown away unread.
+ *   usb_open: the line was opened; -1 = no memory for it (it is not open then). usb_rx: bytes that came in. usb_tx: the next line to send, whole (cap at least EW_UD_REPLY_LINE of ew_usbdbg.h); 0 = nothing now.
+ *   usb_close: the transport stopped: the memory of the line goes. */
+int ew_system_usb_open(ew_system *s);
+void ew_system_usb_close(ew_system *s);
+void ew_system_usb_rx(ew_system *s, const uint8_t *data, size_t n);
+size_t ew_system_usb_tx(ew_system *s, char *line, size_t cap);
+
 void ew_system_launch(ew_system *s, const char *id);
 void ew_system_step(ew_system *s);
 /* How many blobs the system layer holds and the bytes they reserve (sys.capture pictures, recordings; 0, 0 on a board without them): for tests and the log. */
