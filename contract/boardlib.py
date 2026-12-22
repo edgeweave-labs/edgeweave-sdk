@@ -6,6 +6,7 @@ functions to the platform's folders. The first folder that has a model id wins; 
 Only "my models" are ever written (`mine_dir`, given to import_text); an import always lands there, as a draft.
 This module does not import the platform: refusals carry a code and parameters, the platform words them (i18n/boardtext.py).
 """
+import itertools
 import os
 import re
 import tomllib
@@ -55,19 +56,19 @@ def revision_uncertain(data):
     return isinstance(src, dict) and src.get("confidence", "unknown") in ("unknown", "inferred")
 
 
-def board_files(folder):
+def board_files(folder, origin=None):
     """The board profile files of a folder. A **board pack** (a folder with a `board.toml`, one board per repository) is that one file;
-    any other folder (the platform's boards/, a plugin's, my models) holds one `<id>.toml` per board."""
+    any other folder (the platform's boards/, a plugin's) holds one `<id>.toml` per board, and so does the folder of my models, whatever a file there is called."""
     folder = Path(folder)
     one = folder / "board.toml"
-    if one.is_file():
+    if origin != MINE and one.is_file():
         return [one]
     return sorted(folder.glob("*.toml")) if folder.is_dir() else []
 
 
-def file_for(folder, board_id):
+def file_for(folder, board_id, origin=None):
     """The profile file of `board_id` in a folder (a pack matches by the id inside its board.toml), or None."""
-    for path in board_files(folder):
+    for path in board_files(folder, origin):
         if path.name == "board.toml":
             try:
                 if tomllib.loads(path.read_text(encoding="utf-8")).get("id") == board_id:
@@ -85,7 +86,7 @@ def list_models(folders):
     the same id from an earlier folder wins), shadowed_by (that origin), screen (screen_of), capability_kinds."""
     out, first = [], {}
     for folder, origin in folders:
-        for path in board_files(folder):
+        for path in board_files(folder, origin):
             data, problems = bp.load_and_validate(path)
             d = data if isinstance(data, dict) else {}
             mid = d.get("id") if isinstance(d.get("id"), str) else path.stem
@@ -122,7 +123,9 @@ def find_model(model_id, folders):
 
 # ---------------------------------------------------------------- editing TOML text without losing comments
 
-_TABLE = re.compile(r"^\s*\[")
+_TABLE = re.compile(r"\s*\[")
+_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+LOOKS = 8                    # how many lines may look like one key before the first table: one is the key, the others are in texts
 
 
 def set_top_level(text, key, value_toml):
@@ -141,19 +144,26 @@ def set_top_level(text, key, value_toml):
 
 
 def _edits(text, key, value_toml):
-    """The places where the key may go: every line that looks like it, behind the last top-level line, the very beginning (always top level)."""
+    """The places where the key may go: a line that looks like it, behind the last top-level line, the very beginning (always top level). The text is a stranger's: whoever tries these reads the
+    whole of it again each time, so there are at most LOOKS lines of the first kind, and what is asked of a line takes a time that grows with its length and not with its square."""
     lines = text.split("\n")
     end = next((i for i, l in enumerate(lines) if _TABLE.match(l)), len(lines))
-    pat = re.compile(r"^(\s*%s\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^#\n]*?)(\s*(?:#.*)?)$" % re.escape(key))
-    for i in range(end):
-        m = pat.match(lines[i])
-        if m:
-            yield "\n".join(lines[:i] + [m.group(1) + value_toml + (m.group(3) if m.group(3).strip() else "")] + lines[i + 1:])
+    pat = re.compile(r"\s*%s\s*=\s*" % re.escape(key))
+    looks = ((i, m) for i, m in ((i, pat.match(lines[i])) for i in range(end)) if m)
+    for i, m in itertools.islice(looks, LOOKS):
+        yield "\n".join(lines[:i] + [m.group() + value_toml + _comment(lines[i][m.end():])] + lines[i + 1:])
     at = end
     while at > 0 and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")):
         at -= 1
     for i in (at, 0):
         yield "\n".join(lines[:i] + ["%s = %s" % (key, value_toml)] + lines[i:])
+
+
+def _comment(rest):
+    """The comment behind a value on the same line, with the blanks in front of it, or nothing."""
+    m = _STRING.match(rest)
+    at = rest.find("#", m.end() if m else 0)
+    return rest[len(rest[:at].rstrip()):] if at >= 0 else ""
 
 
 def _edited(text, key, value, toml_value):
@@ -212,6 +222,8 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
     mid = model_id if model_id else data["id"]
     if not SAFE_ID.match(mid) or len(mid) > 64:
         raise LibraryError("bad_id", id=mid)
+    if mid == "board":                                   # board.toml makes a folder a pack (board_files)
+        raise LibraryError("reserved_id", id=mid)
     if mid != data["id"]:
         text = _edited(text, "id", mid, _quote(mid))
     for e in list_models(folders):

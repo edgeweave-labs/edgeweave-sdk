@@ -2,6 +2,7 @@
 import json
 import re
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -97,6 +98,55 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(contract.checker().limits("display.scene", screen(width=0)["spec"]), [("width", "min", {"min": 1, "got": 0})])
         self.assertEqual(contract.checker().limits("sense.temperature", {}), [])
         self.assertEqual(contract.checker().limits("plugin.kind", {"width": 0}), [])
+
+
+class FolderTests(unittest.TestCase):
+    """`board.toml` in a folder says: this folder is one board pack. My models are never a pack, whatever a model there is called."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-board-import-")
+        self.addCleanup(d.cleanup)
+        self.mine = Path(d.name)
+        lib.import_text(HEAD + CAP, [(self.mine, lib.MINE)], self.mine)
+
+    def test_a_model_may_not_be_called_like_the_file_of_a_pack(self):
+        for kw, text in (({}, HEAD.replace('"x1"', '"board"')), ({"model_id": "board"}, HEAD)):
+            with self.assertRaises(lib.LibraryError) as cm:
+                lib.import_text(text + CAP, [(self.mine, lib.MINE)], self.mine, **kw)
+            self.assertEqual(cm.exception.code, "reserved_id")
+
+    def test_one_that_is_there_already_does_not_hide_the_others(self):
+        (self.mine / "board.toml").write_text(HEAD.replace('"x1"', '"board"') + CAP, encoding="utf-8")
+        folders = [(self.mine, lib.MINE)]
+        self.assertEqual([e["id"] for e in lib.list_models(folders)], ["board", "x1"])
+        self.assertEqual(lib.find_model("x1", folders)[1]["name"], "x")
+        self.assertEqual([lib.file_for(self.mine, i, lib.MINE).name for i in ("x1", "board")], ["x1.toml", "board.toml"])
+
+
+class LongTextTests(unittest.TestCase):
+    """Whoever sends a file chooses what is in it. The work grows with the length of the text and not with its square: a program that serves everybody reads it in its one loop."""
+
+    def test_the_work_grows_with_the_length_and_not_with_its_square(self):
+        n = 32_000                                                              # an eighth of the longest file that is taken
+        shapes = {
+            "a run of blanks inside a value": 'id = [1,%s2]\n' % (" " * n),
+            "a run of blanks behind a value": 'id = "a"%s# x\n' % (" " * n),
+            "a run of blanks in front of the key": '%sid = "a"\n' % (" " * n),
+            "a run of blanks behind the key": 'id%s= "a"\n' % (" " * n),
+            "empty lines": '%sid = "a"\n' % ("\n" * n),
+            "a text full of lines that look like the key": 'x = """\n%s"""\nid = "a"\n' % ("id = 1\n" * (n // 7)),
+            "a text full of lines that look like a table": 'x = """\n%s"""\nid = "a"\n' % ("[id]\n" * (n // 5)),
+            "backslashes": 'id = "%s"\n' % ("\\\\" * (n // 2)),
+        }
+        for what, text in shapes.items():
+            with self.subTest(what):
+                self.assertIsNotNone(bp.parse_toml(text)[0], "the text of this case must be TOML")
+                t0 = time.process_time()
+                try:
+                    lib.set_top_level(text, "id", '"b"')
+                except lib.LibraryError:
+                    pass
+                self.assertLess(time.process_time() - t0, 1)              # of the processor, not of the clock; with the square it is 10 to 20
 
 
 if __name__ == "__main__":
