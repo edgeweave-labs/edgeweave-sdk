@@ -747,9 +747,21 @@ static int do_auth(node *n)
 /* ------------------------------------------------------------ 能力宣告與資料 */
 
 /* 宣告給 Hub 的方法：板子表裡的方法，扣掉要平台給了 hook 才做得到的那幾個（sys.firmware 的 last_crash／ack_crash、trial_log／ack_trial_log：沒有 crash_last／crash_ack、trial_read／trial_ack 就不宣告）。
+ * The kinds whose methods are nothing but calls of the platform follow the same rule with every method (cap_declared then leaves out the kind): the board profile says what the hardware has,
+ * and the system layer may serve a kind to its own apps with a driver of its own (audio.mic and audio.speaker as blobs), which is not the streaming the Hub would be promised.
  * 不宣告而不是宣告了再回 not_supported：Hub 的宣告檢查不認得新方法時整個能力會被拒絕（舊 Hub 對新韌體的 sys.firmware），沒有這個功能的板子不該冒這個險；Hub 也不用試。 */
+static int mic_streams(const node *n) { return n->plat.mic_start != NULL && n->plat.mic_read != NULL && n->plat.mic_stop != NULL; }
+static int speaker_streams(const node *n) { return n->plat.speaker_chunk != NULL && n->plat.speaker_stop != NULL; }
+
 static int method_declared(const node *n, const node_cap_desc *c, const char *method)
 {
+    if (strcmp(c->kind, "audio.mic") == 0) { return mic_streams(n); }
+    if (strcmp(c->kind, "audio.speaker") == 0) { return speaker_streams(n) && (strcmp(method, "set_volume") != 0 || n->plat.speaker_set_volume != NULL); }
+    if (strcmp(c->kind, "actuator.led") == 0) { return n->plat.led_set != NULL; }
+    if (strcmp(c->kind, "audio.tone") == 0) { return n->plat.tone_play != NULL; }
+    if (strcmp(c->kind, "sys.clock") == 0) { return n->plat.clock_now != NULL; }
+    if (strcmp(c->kind, "sys.log") == 0) { return n->plat.log_tail != NULL; }
+    if (strcmp(c->kind, "ui.widget") == 0 || strcmp(c->kind, "sys.install") == 0) { return n->plat.ext_call != NULL; }
     if (strcmp(c->kind, "sys.firmware") == 0) {
         if (strcmp(method, "last_crash") == 0) { return n->plat.crash_last != NULL; }
         if (strcmp(method, "ack_crash") == 0) { return n->plat.crash_ack != NULL; }
@@ -764,6 +776,19 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
         if (strcmp(method, "ack_log") == 0) { return n->plat.debug_ack != NULL; }
     }
     return 1;
+}
+
+/* How many methods of the capability are declared; in *yes whether the capability is: one that has methods and can do none of them on this boot is not.
+ * It keeps its topics (node_init gives them by the board table), so the numbers of the others do not depend on which drivers are there. */
+static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
+{
+    unsigned j, count = 0u;
+
+    for (j = 0; j < c->nmethods; ++j) {
+        count += method_declared(n, c, c->methods[j]) ? 1u : 0u;
+    }
+    *yes = c->nmethods == 0u || count > 0u;
+    return count;
 }
 
 /* The platform's Bluetooth address for the manifest, only when it is exactly what the Hub takes ("AA:BB:CC:DD:EE:FF", upper case, colons): a malformed one would be recorded there as a problem, so it is left out. */
@@ -789,7 +814,8 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
 {
     const node_board *b = n->cfg.board;
     ncbor_w w;
-    unsigned i, j;
+    unsigned i, j, ncaps = 0u;
+    int yes;
     char ble[24];
     const int has_ble = manifest_ble(n, ble, sizeof(ble));
 
@@ -822,10 +848,18 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
     }
 #endif
     ncbor_w_text(&w, "caps");
-    ncbor_w_array(&w, b->ncaps);
+    for (i = 0; i < b->ncaps; ++i) {
+        (void)cap_declared(n, &b->caps[i], &yes);
+        ncaps += yes ? 1u : 0u;
+    }
+    ncbor_w_array(&w, ncaps);
     for (i = 0; i < b->ncaps; ++i) {
         const node_cap_desc *c = &b->caps[i];
+        const unsigned declared = cap_declared(n, c, &yes);
 
+        if (!yes) {
+            continue;
+        }
         ncbor_w_map(&w, 5);
         ncbor_w_text(&w, "id");
         ncbor_w_text(&w, c->id);
@@ -846,17 +880,10 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
             ncbor_w_uint(&w, (uint64_t)(n->topic_base[i] + j));
         }
         ncbor_w_text(&w, "methods");
-        {
-            unsigned declared = 0u;
-
-            for (j = 0; j < c->nmethods; ++j) {
-                declared += method_declared(n, c, c->methods[j]) ? 1u : 0u;
-            }
-            ncbor_w_array(&w, declared);
-            for (j = 0; j < c->nmethods; ++j) {
-                if (method_declared(n, c, c->methods[j])) {
-                    ncbor_w_text(&w, c->methods[j]);
-                }
+        ncbor_w_array(&w, declared);
+        for (j = 0; j < c->nmethods; ++j) {
+            if (method_declared(n, c, c->methods[j])) {
+                ncbor_w_text(&w, c->methods[j]);
             }
         }
     }
@@ -2716,7 +2743,7 @@ static int rpc_mic_start(node *n, const rpc_req *q)
     int have = 0;
     char err[96];
 
-    if (n->plat.mic_start == NULL || n->plat.mic_read == NULL || n->plat.mic_stop == NULL) {
+    if (!mic_streams(n)) {
         return reply_error(n, q->id, "no_microphone: this node cannot record");
     }
     ncbor_r_init(&r, q->args, q->args_len);
@@ -2841,7 +2868,7 @@ static int rpc_speaker_play(node *n, const rpc_req *q)
     int64_t volume = -1;
     int have_blob = 0;
 
-    if (n->plat.speaker_set_volume == NULL && n->plat.speaker_chunk == NULL && n->plat.speaker_stop == NULL) {
+    if (!speaker_streams(n)) {
         return reply_error(n, q->id, "no_speaker: this node cannot play");
     }
     ncbor_r_init(&r, q->args, q->args_len);
@@ -2887,7 +2914,7 @@ static int rpc_speaker_chunk(node *n, const rpc_req *q)
     const uint8_t *pcm = NULL;
     size_t pcm_len = 0;
 
-    if (n->plat.speaker_chunk == NULL) {
+    if (!speaker_streams(n)) {
         return reply_error(n, q->id, "no_speaker: this node cannot play");
     }
     ncbor_r_init(&r, q->args, q->args_len);

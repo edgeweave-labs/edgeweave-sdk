@@ -891,6 +891,8 @@ ew_blob *ew_blob_get(ew_system *s, uint32_t id);                                
 const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint32_t unit, const uint8_t **data, uint32_t *len);   /* NULL = the running app holds a READY blob of that type, no upload names it, and it has at least one whole `unit`-byte sample; else the error text. *data and *len are its bytes */
 void ew_blob_take(ew_system *s, uint32_t id);                                           /* the blob's bytes now belong to the caller (it got the pointer from ew_blob_check_take and frees it with ew_free): the entry goes, the bytes stay */
 void ew_blob_release(ew_system *s, uint32_t id);
+int ew_blob_arg(const uint8_t *args, size_t n, uint32_t *id);                           /* the handle in the argument `blob` of a method: 0 = read, -1 = there is none or it is not a handle */
+size_t ew_blob_discard(ew_system *s, const uint8_t *args, size_t n);                    /* the method `discard { blob }` of every kind that hands out blobs: the running app lets that blob go; the result map */
 void ew_blob_session_end(ew_system *s);                                                 /* the running app stops: its blobs are dropped (and its recording) */
 void ew_blob_free_all(ew_system *s);
 void ew_blob_stats(const ew_system *s, unsigned *count, uint32_t *bytes);

@@ -87,7 +87,7 @@ SYS_TEST_FLAGS = -std=gnu11 -O2 -Wall -Wextra -Werror -DBOARD_HEADER='"board_tes
 $(BUILD)/fw/node-caps-test: tests/c/node_caps_test.c $(FW_CORE_SRC) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections tests/c/node_caps_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
-BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c ew_cbor.c) firmware/node_core/node_sha256.c firmware/node_core/node_cbor.c
+BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c capture.c ew_cbor.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c node_scene.c) scene/weave_scene.c scene/font_data.c
 $(BUILD)/fw/blob-test: $(BLOB_TEST_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) $(BLOB_TEST_SRC) -o $@

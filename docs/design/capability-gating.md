@@ -12,7 +12,10 @@ compiles for this board. A capability the board does not declare costs nothing i
 3. The files that are always compiled reach a gated capability only through `#if EW_CAP_<KIND>` (`ew_sys_priv.h` includes the caps header named by `-DEW_CAPS_HEADER`; a macro that is not defined is 0). Where the capability is not compiled
    the hooks are empty macros, so no always-compiled file has an `#if` of its own around a call.
 4. A kind that only the system layer provides (it is in `CAPGATE.toml`, the contract says `local = true`) is declared in the profile like any other, but the generator does not put it into the node's declaration:
-   the Hub never sees it. A kind the firmware's node core provides (`FW_METHODS` in `gen_board.py`) is announced as before and also gets its `EW_CAP_` macro.
+   the Hub never sees it. A kind the firmware's node core provides (`FW_METHODS` in `gen_board.py`) also gets its `EW_CAP_` macro, and is announced
+   when the platform gives node core the callbacks it is served with (`build_manifest`): the profile says what the board has, the manifest says what this boot can do. So a board whose `audio.mic` and `audio.speaker` are served by the system layer
+   (`ew_sysplat.mic`, `ew_sysplat.speaker`: blobs, for its own apps) and that gives no streaming driver (`node_platform.mic_*`, `speaker_*`) does not announce them; its apps have them all the same, and the Hub learns of them from the `own` list of `hub.bind`.
+   The same goes for `actuator.led`, `audio.tone`, `sys.clock`, `sys.log`, `sys.debug`, `sys.install` and `ui.widget`.
 5. A capability that an app asks for and the board did not declare is "not on this device" (`weave.need` finds nothing; the Hub binds it elsewhere when it can). It is never a crash.
 
 A downstream build uses the list and the flag:

@@ -140,8 +140,6 @@ void ew_camera_drop(ew_system *s)
 
 size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    (void)args;
-    (void)n;
     if (strcmp(method, "take") == 0) {
         const char *gate;
         int r;
@@ -207,7 +205,7 @@ size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_uint(&w, s->cam.w);
         ncbor_w_text(&w, "height");
         ncbor_w_uint(&w, s->cam.h);
-        memset(&s->cam, 0, sizeof(s->cam));              /* the blob is the app's now (it goes with the app, or when it has been sent) */
+        memset(&s->cam, 0, sizeof(s->cam));              /* the blob is the app's now (it goes with the app, when it has been sent, or with `discard`) */
         return w.overflow ? ew_result_error(s, "internal: the result did not fit") : w.len;
     }
     if (strcmp(method, "cancel") == 0) {
@@ -219,6 +217,9 @@ size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_text(&w, "ok");
         ncbor_w_bool(&w, 1);
         return w.len;
+    }
+    if (strcmp(method, "discard") == 0) {
+        return ew_blob_discard(s, args, n);
     }
     return ew_result_not_supported(s, "camera.still", method);
 }

@@ -1,11 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 /*
- * blob-test: who holds the bytes of a blob. The real blob.c, audio_mic.c, audio_speaker.c and camera_still.c on fake drivers and an allocator that counts what is still allocated.
+ * blob-test: who holds the bytes of a blob. The real blob.c, audio_mic.c, audio_speaker.c, camera_still.c and capture.c on fake drivers and an allocator that counts what is still allocated.
  * Commands on stdin, one JSON line each for tests/test_blob_store.py:
  *   start [seconds]   mic.start            stop               mic.stop
  *   feed <samples>    the microphone has captured this many more samples        fail   the next read of the microphone fails        step   one turn of the ui task
  *   take <bytes>      camera.take, and the driver has a JPEG of that many bytes at once (0 = it says DONE without one)          get    camera.get
+ *   screen            capture.screen, of an empty scene
  *   play <id>         speaker.play         spk_end            the playback ends
+ *   discard <kind> <id>   the method `discard` of mic, camera or capture with the handle of that blob          bare <kind>   the same without a handle          cancel   mic.cancel
+ *   upload <id>...    a call to the Hub that carries these handles is held while their bytes are sent           sent          the Hub has taken the first of them (its last answer)
+ *   session <n>       the session that runs is number n now (an overlay opens over the app, or closes); the blobs of the other one stay
  *   noshrink 0|1      an allocation that makes a block smaller fails (1)        nomem 0|1   a new allocation fails
  *   end               the session stops    quit
  * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated.
@@ -13,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include BOARD_HEADER
 
 #include "ew_sys_priv.h"
 
@@ -55,6 +61,8 @@ void ew_lock(ew_system *s) { (void)s; }
 void ew_unlock(ew_system *s) { (void)s; }
 const char *ew_perm_gate(ew_system *s, int perm) { (void)s; (void)perm; return NULL; }
 void ew_fg_after_turn(ew_system *s) { (void)s; }
+void ew_overlay_with_foreground(ew_system *s, int on) { (void)s; (void)on; }
+size_t ew_scene_compose(ew_system *s, const uint8_t *args, size_t n, const char *refresh, uint8_t *out, size_t cap) { (void)s; (void)args; (void)n; (void)refresh; (void)out; (void)cap; return 0u; }      /* nothing of the system's to add */
 int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; (void)name; return 0; }
 void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; (void)name; (void)cbor; (void)len; }
 
@@ -118,6 +126,45 @@ static void report(size_t n)
     fflush(stdout);
 }
 
+/* what the foreground app showed last: show{scene = {background = <the first colour>, elements = {}}} */
+static void shown(void)
+{
+    static uint8_t show[64];
+    static node hub_node;
+    static ew_app_def app;
+    ncbor_w w;
+
+    ncbor_w_init(&w, show, sizeof(show));
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "scene");
+    ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "background");
+    ncbor_w_text(&w, EDGEWEAVE_BOARD.scene.palette[0]);
+    ncbor_w_text(&w, "elements");
+    ncbor_w_array(&w, 0);
+    hub_node.cfg.board = &EDGEWEAVE_BOARD;
+    S.node = &hub_node;
+    S.fg_kind = EW_FG_APP;
+    S.fg_def = &app;
+    S.lastshow = show;
+    S.lastshow_len = w.len;
+}
+
+/* the last answer of the Hub for the blob that is being sent: it has all of it */
+static void hub_has_it(void)
+{
+    ew_rcall commit;
+
+    memset(&commit, 0, sizeof(commit));
+    snprintf(commit.method, sizeof(commit.method), "commit");
+    (void)ew_bup_reply(&S, &commit, 1, NULL);
+}
+
+static size_t provide(const char *kind, const char *method, const uint8_t *args, size_t n)
+{
+    return !strcmp(kind, "mic") ? ew_prov_mic(&S, method, args, n) : !strcmp(kind, "camera") ? ew_prov_camera(&S, method, args, n) : ew_prov_capture(&S, method, args, n);
+}
+
 int main(void)
 {
     char line[128];
@@ -132,15 +179,16 @@ int main(void)
     S.p.speaker = &SPK;
     S.outbuf = outbuf;
     S.fg_gen = 7u;
+    shown();
     while (fgets(line, sizeof(line), stdin) != NULL) {
         uint8_t args[64];
         ncbor_w w;
         size_t n = 0u;
         unsigned v = 0u;
         const int has = sscanf(line, "%*s %u", &v) == 1;
-        char cmd[16] = "";
+        char cmd[16] = "", kind[16] = "";
 
-        (void)sscanf(line, "%15s", cmd);
+        (void)sscanf(line, "%15s %15s", cmd, kind);
         ncbor_w_init(&w, args, sizeof(args));
         if (!strcmp(cmd, "start")) {
             ncbor_w_map(&w, has ? 1u : 0u);
@@ -164,6 +212,26 @@ int main(void)
         } else if (!strcmp(cmd, "play")) {
             ncbor_w_map(&w, 1); ncbor_w_text(&w, "blob"); ncbor_w_map(&w, 1); ncbor_w_text(&w, "$blob"); ncbor_w_uint(&w, v);
             n = ew_prov_speaker(&S, "play", args, w.len);
+        } else if (!strcmp(cmd, "screen")) {
+            n = ew_prov_capture(&S, "screen", NULL, 0u);
+        } else if (!strcmp(cmd, "discard")) {
+            (void)sscanf(line, "%*s %*s %u", &v);
+            ncbor_w_map(&w, 1); ncbor_w_text(&w, "blob"); ncbor_w_map(&w, 1); ncbor_w_text(&w, "$blob"); ncbor_w_uint(&w, v);
+            n = provide(kind, "discard", args, w.len);
+        } else if (!strcmp(cmd, "bare")) {
+            n = provide(kind, "discard", NULL, 0u);
+        } else if (!strcmp(cmd, "cancel")) {
+            n = ew_prov_mic(&S, "cancel", NULL, 0u);
+        } else if (!strcmp(cmd, "upload")) {
+            uint32_t ids[EW_BLOB_REFS];
+            const int k = sscanf(line, "%*s %u %u %u", &ids[0], &ids[1], &ids[2]);
+
+            if (k < 1 || ew_bup_check(&S, ids, (unsigned)k) != NULL) { break; }
+            ew_bup_begin(&S, 1u, ids, (unsigned)k);
+        } else if (!strcmp(cmd, "sent")) {
+            hub_has_it();
+        } else if (!strcmp(cmd, "session")) {
+            S.fg_gen = v;
         } else if (!strcmp(cmd, "spk_end")) {
             spk_state = EW_SPK_DONE;
         } else if (!strcmp(cmd, "noshrink")) {
@@ -177,7 +245,7 @@ int main(void)
         }
         report(n);
     }
-    ew_blob_free_all(&S);
+    ew_blob_free_all(&S);                                    /* also the buffer of the upload */
     free(jpeg);
     return blocks == 0u ? 0 : 5;
 }

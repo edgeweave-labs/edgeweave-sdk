@@ -2,7 +2,7 @@
  *
  * Only compiled for a board that declares the capability (CAPGATE.toml, docs/design/capability-gating.md): a board declares it only when its driver exists. The driver is the board layer's:
  * ew_sysplat.mic (ew_mic_ops: open, read, close; 16 kHz, 16 bit, mono). This file reads what the driver has captured on every turn of the ui task into a blob it reserved when the recording started,
- * so the app never handles samples: `start`, `stop` (the handle of the recording), `level` and `ended` are all it sees, and a screen need not be redrawn while someone speaks.
+ * so the app never handles samples: `start`, `stop` (the handle of the recording), `cancel` (it is not wanted), `level` and `ended` are all it sees, and a screen need not be redrawn while someone speaks.
  * One recording at a time, and it belongs to the session (app or overlay) that started it: when that session stops the recording and its blob go (ew_blob_session_end), and an overlay that opens over a
  * recording app stops that recording (overlay.c). */
 #include <stdio.h>
@@ -237,12 +237,25 @@ size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t
             ew_blob_seal(s, b, 2u * s->mic.samples);
         }
         samples = s->mic.samples;
-        if (samples == 0u) {                             /* nothing was recorded: an app has no way to let a blob go, so an empty one would keep its place in the store until the session ends */
+        if (samples == 0u) {                             /* nothing was recorded: an empty blob would only keep a place in the store */
             ew_blob_release(s, b->id);
             b = NULL;
         }
-        memset(&s->mic, 0, sizeof(s->mic));              /* the blob is the app's now (it goes with the app, or when it has been sent) */
+        memset(&s->mic, 0, sizeof(s->mic));              /* the blob is the app's now (it goes with the app, when it has been sent, or with `discard`) */
         return put_handle_result(s, b, samples);
+    }
+    if (strcmp(method, "cancel") == 0) {
+        ncbor_w w;
+
+        ew_mic_drop(s);
+        ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "ok");
+        ncbor_w_bool(&w, 1);
+        return w.len;
+    }
+    if (strcmp(method, "discard") == 0) {
+        return ew_blob_discard(s, args, n);
     }
     return ew_result_not_supported(s, "audio.mic", method);
 }

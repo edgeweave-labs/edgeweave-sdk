@@ -1,4 +1,4 @@
-"""The tables that hold a board's capabilities: node_core's (NODE_MAX_CAPS), the ids of messages in flight, and the device system layer's (EW_MAX_LCAPS).
+"""What a node announces, and the tables that hold a board's capabilities: node_core's (NODE_MAX_CAPS), the ids of messages in flight, and the device system layer's (EW_MAX_LCAPS).
 
 Driven through build/fw/node-caps-test (tests/c/node_caps_test.c) on a board that declares every kind (tests/fixtures/boards/test-full.toml): 22 in the profile, 17 of them announced to the Hub (what
 gen_board.py puts in the board header; the other 5 are the system layer's alone), the numbers of a real board. A table of 16 made node_init refuse such a board (the device never started), and the
@@ -48,6 +48,31 @@ class NodeCaps(unittest.TestCase):
         m = ask("manifest", limit)
         self.assertEqual(len(cbor.loads(bytes.fromhex(m["cbor"]))["caps"]), limit)
 
+    def announced(self, *without):
+        """(kind -> its declaration) of what the node announces when the platform lacks these callbacks."""
+        m = cbor.loads(bytes.fromhex(ask("manifest", len(ANNOUNCED), *without)["cbor"]))
+        return {c["id"]: c for c in m["caps"]}
+
+    def test_what_the_platform_has_no_driver_for_is_not_announced(self):
+        everything = self.announced()
+        self.assertEqual(everything["mic"]["methods"], ["start", "read", "stop"])
+        self.assertEqual(everything["speaker"]["methods"], ["play", "chunk", "stop", "set_volume"])
+        for callback, gone in (("mic_start", {"mic"}), ("mic_read", {"mic"}), ("mic_stop", {"mic"}), ("speaker_chunk", {"speaker"}), ("speaker_stop", {"speaker"}),
+                               ("log_tail", {"log"}), ("clock_now", {"clock"}), ("ext_call", {"install", "widget"}), ("debug_status", {"debug"})):
+            with self.subTest(callback=callback):
+                left = self.announced(callback)
+                self.assertEqual(set(everything) - set(left), gone)
+                self.assertEqual(left, {k: v for k, v in everything.items() if k not in gone})     # the others keep their topics
+        self.assertEqual(set(self.announced("all")), {"screen", "touch", "prev", "next", "vol_up", "vol_down", "side", "battery", "sleep", "fw"})
+
+    def test_the_led_and_the_buzzer_follow_the_same_rule(self):
+        for without, ids in (((), ["led", "tone"]), (("led_set",), ["tone"]), (("tone_play",), ["led"]), (("all",), [])):
+            with self.subTest(without=without):
+                self.assertEqual([c["id"] for c in cbor.loads(bytes.fromhex(ask("outputs", "-", *without)["cbor"]))["caps"]], ids)
+
+    def test_a_speaker_without_a_volume_control_is_a_speaker_without_that_method(self):
+        self.assertEqual(self.announced("speaker_set_volume")["speaker"]["methods"], ["play", "chunk", "stop"])
+
     def test_the_window_of_messages_in_flight_is_the_room_it_has(self):
         r = ask("window")
         self.assertEqual(r["capacity"], r["room"])           # told more: it writes past the array; told less: the rest is dead memory
@@ -56,7 +81,7 @@ class NodeCaps(unittest.TestCase):
 
 class SystemLayerCaps(unittest.TestCase):
     def test_nothing_the_device_has_is_dropped_when_it_has_everything(self):
-        r = ask("local")
+        r = ask("local", len(ANNOUNCED), "all")             # node_core has no streaming driver, the system layer has its own: its apps have the microphone and the speaker all the same
         self.assertEqual(sorted(r["kinds"]), sorted(
             ["display.scene", "input.touch"] + ["input.button"] * 4 + ["sense.battery", "sys.firmware", "sys.clock"]             # the board's own (the side key is the system's)
             + ["raster.text", "sys.apps", "sys.status", "ui.widget", "sys.notify", "sys.settings", "sys.update", "sys.softkeys", "ui.chrome", "sys.app", "net.status"]

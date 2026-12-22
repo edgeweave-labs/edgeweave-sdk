@@ -32,13 +32,13 @@ static const char *const M_SOFTKEYS[] = {"set", "clear"};
 static const char *const M_OVERLAY[] = {"open", "show", "close"};
 #endif
 #if EW_CAP_AUDIO_MIC
-static const char *const M_MIC[] = {"start", "stop"};
+static const char *const M_MIC[] = {"start", "stop", "cancel", "discard"};
 #endif
 #if EW_CAP_AUDIO_SPEAKER
 static const char *const M_SPEAKER[] = {"play", "stop", "set_volume"};
 #endif
 #if EW_CAP_CAMERA_STILL
-static const char *const M_CAMERA[] = {"take", "get", "cancel"};
+static const char *const M_CAMERA[] = {"take", "get", "cancel", "discard"};
 #endif
 #if EW_CAP_SYS_INSPECT
 static const char *const M_INSPECT[] = {"at"};
@@ -47,7 +47,7 @@ static const char *const M_INSPECT[] = {"at"};
 static const char *const M_MOTION[] = {"read"};
 #endif
 #if EW_CAP_SYS_CAPTURE
-static const char *const M_CAPTURE[] = {"screen"};
+static const char *const M_CAPTURE[] = {"screen", "discard"};
 #endif
 static const char *const M_UPDATE[] = {"state", "cancel", "ack"};
 static const char *const M_SETTINGS[] = {"system", "set", "app", "app_set", "app_reset", "app_home", "open", "info", "clear_afterimage", "app_perm", "app_remove", "app_rollback"};
@@ -196,11 +196,11 @@ void ew_apphost_build_caps(ew_system *s)
     add_cap(s, "inspect", "sys.inspect", k_empty_spec, sizeof(k_empty_spec), EW_PROV_INSPECT, EW_ROLE_NONE, M_INSPECT, 1);
 #endif
 #if EW_CAP_SYS_CAPTURE
-    add_cap(s, "capture", "sys.capture", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAPTURE, EW_ROLE_NONE, M_CAPTURE, 1);
+    add_cap(s, "capture", "sys.capture", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAPTURE, EW_ROLE_NONE, M_CAPTURE, 2);
 #endif
 #if EW_CAP_AUDIO_MIC
     if (s->p.mic != NULL) {                               /* the board declares the kind, but its driver may not be there on this boot (the module did not answer): then the capability does not appear, like net.wifi without a radio */
-        add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 2);
+        add_cap(s, "mic", "audio.mic", k_empty_spec, sizeof(k_empty_spec), EW_PROV_MIC, EW_ROLE_NONE, M_MIC, 4);
     }
 #endif
 #if EW_CAP_AUDIO_SPEAKER
@@ -210,7 +210,7 @@ void ew_apphost_build_caps(ew_system *s)
 #endif
 #if EW_CAP_CAMERA_STILL
     if (s->p.camera != NULL) {                            /* declared by the board, present on this boot only when the driver is given (a camera was found): a boot without one leaves the capability out */
-        add_cap(s, "camera", "camera.still", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAMERA, EW_ROLE_NONE, M_CAMERA, 3);
+        add_cap(s, "camera", "camera.still", k_empty_spec, sizeof(k_empty_spec), EW_PROV_CAMERA, EW_ROLE_NONE, M_CAMERA, 4);
     }
 #endif
 #if EW_CAP_SENSE_MOTION
