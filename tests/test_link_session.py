@@ -16,11 +16,13 @@ class Pair:
     def __init__(self, **respond_kw):
         self.respond_kw = respond_kw
         self.raws = []
+        self.accepted = []
         self.server_session = asyncio.get_running_loop().create_future()
         self.server_error = asyncio.get_running_loop().create_future()
 
     async def __aenter__(self):
         async def on_conn(r, w):
+            self.accepted.append(w)
             try:
                 s = await session.respond(r, w, 0xAAAA, **self.respond_kw)
                 self.server_session.set_result(s)
@@ -32,8 +34,7 @@ class Pair:
 
     async def __aexit__(self, *a):
         self.server.close()
-        self.server.close_clients()
-        for _, w in self.raws:
+        for w in self.accepted + [w for _, w in self.raws]:          # Server.close_clients() needs Python 3.13
             w.close()
         await self.server.wait_closed()
 
