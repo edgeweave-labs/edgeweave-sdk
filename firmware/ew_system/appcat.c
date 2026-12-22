@@ -274,8 +274,7 @@ void ew_appcat_rescan(ew_system *s)
         ew_free(s, (void *)old[i]);
     }
     ew_unlock(s);
-    s->pass_i = 0;
-    s->pass_active = 0;
+    ew_pass_apps_changed(s);
     ew_widgets_declare(s);                        /* 新裝的 app 宣告了小工具就先佔一格 */
     if (go_home) {
         ew_fg_go_home(s, NULL);

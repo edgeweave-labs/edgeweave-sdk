@@ -456,7 +456,7 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
         s->home_panel = 0;
     }
     sbytes = cur;
-    if (s->launch_pass) {                    /* 首頁之前的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
+    if (s->launch_pass) {                    /* 小工具的快照更新：app 從 weave.settings.pass 看得出來（只發布快照、不畫整頁） */
         size_t plen = 0;
         if (ew_cbor_map_set_text(cur, slen, "pass", "1", spare, 4096, &plen) != 0) {
             return 0;
@@ -680,6 +680,10 @@ static int do_call(ew_system *s, ew_pending *c)
         }
         if (ew_overlay_is_open(s) && strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0) {
             reply_error(s, c->id, "not_supported: display.scene.show: an overlay draws with sys.overlay.show");
+            return 0;
+        }
+        if (s->pass_run && strcmp(cap->kind, "display.scene") == 0 && strcmp(c->method, "show") == 0) {
+            reply_error(s, c->id, "not_supported: display.scene.show: a widget pass only publishes (weave.settings.pass)");
             return 0;
         }
         {

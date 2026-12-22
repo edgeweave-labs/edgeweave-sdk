@@ -23,30 +23,8 @@
 
 #if EW_CAP_SYS_OVERLAY
 
-#define SESS(s) ((void *)&(s)->lastshow)      /* lastshow is the first field of EW_SESSION_FIELDS */
-
-_Static_assert(offsetof(ew_sess, lastshow) == 0, "lastshow has to be the first field of the session block");
-_Static_assert(offsetof(struct ew_system, next_launch) - offsetof(struct ew_system, lastshow) == sizeof(ew_sess), "the running-app block of ew_system and ew_sess have to be the same size");
-
 static const char *const k_btn[] = {"", "down", "up", "click", "long"};
 static const char *const k_touch[] = {"", "tap", "down", "move", "up"};
-
-/* The copies are made under the lock: the input task reads s->rt there (HOME aborts the running app), and it must see either the old running app or the new one, never half of a swap. */
-static void sess_load(ew_system *s, const ew_sess *src)
-{
-    ew_lock(s);
-    memcpy(SESS(s), src, sizeof(*src));
-    ew_unlock(s);
-}
-
-/* parked -> scratch -> running, and back, as one step each */
-static void sess_swap(ew_system *s, ew_sess *out, const ew_sess *in)
-{
-    ew_lock(s);
-    memcpy(out, SESS(s), sizeof(*out));
-    memcpy(SESS(s), in, sizeof(*in));
-    ew_unlock(s);
-}
 
 int ew_overlay_is_open(const ew_system *s)
 {
@@ -74,7 +52,7 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
     uint8_t launch[EW_LAUNCH_MAX];
     ncbor_w w;
 
-    if (s->ovl.open || s->ovl.closing || s->fg_kind != EW_FG_APP || s->fg_def == NULL || s->standby || s->lock_req || s->pass_active || strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0) {
+    if (s->ovl.open || s->ovl.closing || s->fg_kind != EW_FG_APP || s->fg_def == NULL || s->standby || s->lock_req || s->pass_run || strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0) {
         ew_logf(s, "overlay: cannot open one now");
         return -1;
     }
@@ -102,12 +80,9 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
     }
     ew_camera_drop(s);                                 /* so does a camera shot: the camera belongs to the app that is running */
     ew_mic_drop(s);                                    /* a recording of the foreground app stops here: the microphone belongs to the app that is running (its blobs stay with it) */
-    memset(scratch, 0, sizeof(*scratch));
-    sess_swap(s, parked, scratch);                     /* the foreground app is parked: its Lua state is kept, nothing runs it until the overlay is closed; the running app is an empty slot for the overlay */
+    s->ovl.parked_gen = ew_sess_park(s, parked);       /* the foreground app is parked: its Lua state is kept, nothing runs it until the overlay is closed; the running app is an empty slot for the overlay */
     s->ovl.parked = parked;
     s->ovl.scratch = scratch;
-    s->ovl.parked_gen = s->fg_gen;
-    ++s->fg_gen;                                       /* the overlay's calls to the Hub carry a generation of their own */
     s->ovl.open = 1;
     s->ovl.n = 0;
     s->ovl.scene_len = 0;
@@ -125,8 +100,6 @@ int ew_overlay_open(ew_system *s, const char *app_id, const char *mode)
 
 void ew_overlay_close(ew_system *s, const char *why)
 {
-    unsigned i;
-
     if (!s->ovl.open || s->ovl.closing) {
         return;
     }
@@ -147,13 +120,7 @@ void ew_overlay_close(ew_system *s, const char *why)
         }
     }
     ew_fg_stop(s);                                     /* the overlay's store is written, its Lua state freed, its Hub binding released (this bumps fg_gen) */
-    ew_free(s, s->store);
-    ew_free(s, s->lastshow);
-    for (i = 0; i < 2; ++i) {
-        ew_free(s, s->loaded[i]);
-    }
-    sess_load(s, s->ovl.parked);                       /* the foreground app is the running app again */
-    s->fg_gen = s->ovl.parked_gen;
+    ew_sess_unpark(s, s->ovl.parked, s->ovl.parked_gen);       /* the foreground app is the running app again */
     ew_free(s, s->ovl.parked);
     ew_free(s, s->ovl.scratch);
     ew_free(s, s->ovl.scene);
@@ -189,9 +156,9 @@ void ew_overlay_with_foreground(ew_system *s, int on)
         return;
     }
     if (on) {
-        sess_swap(s, s->ovl.scratch, s->ovl.parked);
+        ew_sess_swap(s, s->ovl.scratch, s->ovl.parked);
     } else {
-        sess_swap(s, s->ovl.parked, s->ovl.scratch);
+        ew_sess_swap(s, s->ovl.parked, s->ovl.scratch);
     }
 }
 

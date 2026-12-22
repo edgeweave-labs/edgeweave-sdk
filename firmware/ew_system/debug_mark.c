@@ -104,17 +104,24 @@ static void draw(ew_system *s, struct ew_mark *m, uint8_t *fb, int w, int h)
     m->saved = m->under != NULL;
 }
 
+/* The picture as it was drawn: what is under the mark comes back. */
+static void lift(const struct ew_mark *m, uint8_t *fb, int w)
+{
+    int y;
+
+    for (y = 0; y < m->h; ++y) {
+        memcpy(fb + (size_t)(m->y + y) * (size_t)w + (size_t)m->x, m->under + (size_t)y * (size_t)m->w, (size_t)m->w);
+    }
+}
+
 /* node_local_paint: the mark that is there goes, the one of the new state comes. */
 static void change(void *sv, uint8_t *fb, int w, int h)
 {
     ew_system *s = (ew_system *)sv;
     struct ew_mark *m = s->mark;
-    int y;
 
     if (m->saved) {
-        for (y = 0; y < m->h; ++y) {
-            memcpy(fb + (size_t)(m->y + y) * (size_t)w + (size_t)m->x, m->under + (size_t)y * (size_t)m->w, (size_t)m->w);
-        }
+        lift(m, fb, w);
     }
     prepare(s, m, s->p.debug->state(s->p.ctx));
     draw(s, m, fb, w, h);
@@ -127,6 +134,25 @@ void ew_system_scene_drawn(void *sv, uint8_t *fb, int w, int h)
     if (s != NULL && s->mark != NULL) {
         draw(s, s->mark, fb, w, h);
     }
+}
+
+int ew_system_scene_lift(void *sv, uint8_t *fb, int w, int h, int up)
+{
+    ew_system *s = (ew_system *)sv;
+    struct ew_mark *m = s != NULL ? s->mark : NULL;
+
+    if (m == NULL || m->state == EW_DBG_OFF || m->w > w || m->h > h) {
+        return 0;                                /* no mark on the picture */
+    }
+    if (!up) {
+        draw(s, m, fb, w, h);
+        return 1;
+    }
+    if (!m->saved) {
+        return -1;                               /* there was no memory for what is under it */
+    }
+    lift(m, fb, w);
+    return 1;
 }
 
 void ew_mark_init(ew_system *s)

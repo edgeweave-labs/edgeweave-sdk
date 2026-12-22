@@ -1639,7 +1639,7 @@ static int rpc_status(node *n, const rpc_req *q)
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, NULL, 0u, NULL);
 }
 
-static int rpc_snapshot(node *n, const rpc_req *q)
+static int snapshot_reply(node *n, const rpc_req *q)
 {
     const node_board *b = n->cfg.board;
     ncbor_w w;
@@ -1674,6 +1674,37 @@ static int rpc_snapshot(node *n, const rpc_req *q)
         return reply_error(n, q->id, "internal: reply buffer");
     }
     return publish(n, WEAVE_TOPIC_RPC_REPLY, n->out, w.len, n->fb, px, NULL);
+}
+
+/* 讀回畫面。scene＝true：要的是畫出來的場景本身，平台蓋在上面的（除錯模式的標示）先拿掉、送完放回去；整段都在鎖裡，面板看不到沒有標示的樣子。 */
+static int rpc_snapshot(node *n, const rpc_req *q)
+{
+    const int w = n->cfg.board->scene.width, h = n->cfg.board->scene.height;
+    ncbor_r r;
+    uint64_t pairs = 0, i;
+    int scene = 0, lifted = 0, rc;
+
+    if (q->args_len > 0u) {
+        ncbor_r_init(&r, q->args, q->args_len);
+        if (ncbor_r_map(&r, &pairs) != 0) { return reply_error(n, q->id, "bad_args: args is not a map"); }
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *k;
+        size_t kl;
+        if (ncbor_r_text(&r, &k, &kl) != 0) { return reply_error(n, q->id, "bad_args"); }
+        if (ncbor_text_is(k, kl, "scene")) {
+            if (ncbor_r_bool(&r, &scene) != 0) { return reply_error(n, q->id, "bad_args: scene"); }
+        } else if (ncbor_r_skip(&r) != 0) {
+            return reply_error(n, q->id, "bad_args");
+        }
+    }
+    if (scene && n->plat.scene_lift != NULL) {
+        lifted = n->plat.scene_lift(n->plat.ctx, n->fb, w, h, 1);
+        if (lifted < 0) { return reply_error(n, q->id, "no_memory: the mark over the picture cannot be taken off"); }
+    }
+    rc = snapshot_reply(n, q);
+    if (lifted > 0) { (void)n->plat.scene_lift(n->plat.ctx, n->fb, w, h, 0); }
+    return rc;
 }
 
 /* ------------------------------------------------------------ sys.firmware（OTA） */

@@ -416,6 +416,9 @@ typedef struct {
     /* scene_drawn (may be NULL): a scene was just drawn into the framebuffer (fb: one palette index per pixel), whoever sent it, and nothing of it is on the panel yet: the platform may draw over it (the mark
      * of Debug Mode, which has to be on every picture). Called with plat.lock held: no node_local_* in it. node_local_paint changes the picture between two scenes. */
     void (*scene_drawn)(void *ctx, uint8_t *fb, int w, int h);
+    /* scene_lift (may be NULL: this platform draws nothing over a scene): display.scene.snapshot with scene=true wants the scene as it was drawn. up = 1: take what scene_drawn put over the picture off
+     * the framebuffer (1 = done, 0 = there is nothing over it, -1 = it cannot be taken off); up = 0 (only after a 1): put it back. Both under one hold of plat.lock, so the panel never shows the picture without it. */
+    int (*scene_lift)(void *ctx, uint8_t *fb, int w, int h, int up);
     /* sys.clock（可為 NULL＝這台沒有時鐘；板子寫了 sys.clock 卻沒給：不宣告給 Hub，本機叫到回 no_clock）：填 *out 並回 0。
      * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
     int (*clock_now)(void *ctx, node_clock *out);

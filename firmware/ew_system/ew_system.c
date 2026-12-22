@@ -103,6 +103,7 @@ int ew_system_start(ew_system *s)
 void ew_push_event(ew_system *s, const ew_ev *e)
 {
     ew_lock(s);
+    ew_pass_give_way(s, e);                /* a widget update that is running makes way for the user */
     (void)ew_inbox_push(&s->inbox, e);     /* a full ring drops the new event (best effort); a move right behind a move replaces it (ew_inbox.h) */
     ew_unlock(s);
     if (s->p.wake != NULL) {
@@ -144,6 +145,7 @@ void ew_system_post_key(ew_system *s, int pkey, int code)
         ew_lock(s);
         ++s->home_posted;
         s->net_cancel = 1;                  /* 進行中的網路請求盡快放棄 */
+        ew_pass_give_way(s, &e);            /* 正在跑的若是小工具的更新：停下來是讓路，不是出錯 */
         if (s->rt != NULL) {
             rt_request_abort(s->rt);
         }
@@ -282,14 +284,19 @@ int ew_system_lock_clock_paused(ew_system *s)
     return on;
 }
 
-int ew_system_busy(ew_system *s)
+int ew_system_queued(ew_system *s)
 {
     int queued;
 
     ew_lock(s);
     queued = !ew_inbox_empty(&s->inbox);
     ew_unlock(s);
-    return queued || s->wake_req != s->wake_done;
+    return queued;
+}
+
+int ew_system_busy(ew_system *s)
+{
+    return ew_system_queued(s) || s->wake_req != s->wake_done;
 }
 
 unsigned ew_system_lock_ticks(const ew_system *s)
@@ -704,8 +711,8 @@ static void handle_event(ew_system *s, const ew_ev *e)
     case EW_EV_TOUCH:
         if (s->standby) {                    /* 待機（鎖定畫面）：只有把待機頁下方的滑桿往右拖到底才解鎖，輕點、短拖、別處的拖都吃掉、什麼都不做（不重畫：墨水屏刷新很貴） */
             if (ew_swipe_feed(&s->p.shell->lock.slider, &s->swipe, e->kind, e->x, e->y)) {
-                ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端）；這一下接觸的其餘部分不送給 app：還沒放開就吃到放開 */
-                s->swallow = e->kind == 3;   /* 滑動中解鎖：吃到 up（滑動沒有 tap）；在 up 才判斷出來的接觸已經結束 */
+                s->swallow = e->kind == 3;   /* 這一下接觸的其餘部分不送給 app，也不算使用者的新動作：滑動中解鎖就吃到 up（滑動沒有 tap）；在 up 才判斷出來的接觸已經結束 */
+                ew_fg_standby(s, 0);         /* 回到原來那一頁（含遠端） */
             }
             break;
         }
@@ -754,6 +761,9 @@ static void handle_event(ew_system *s, const ew_ev *e)
                 ew_fg_after_turn(s);
             }
             ew_chrome_refresh(s, 0);          /* 狀態列的網路圖示 */
+            if (ew_fg_home_in_front(s)) {
+                ew_pass_ask(s);               /* 小工具也寫著連線 */
+            }
         }
         break;
     case EW_EV_CHARGE:
@@ -958,6 +968,7 @@ void ew_system_step(ew_system *s)
     ew_res_power_note(s, s->p.now_ms(s->p.ctx));    /* 耗電：這一輪之前那一段的電荷記給當時的前景（讀電流；至多每秒一次，前景或鎖定狀態變了就馬上讀） */
     ew_mark_step(s);                        /* Debug Mode 開了、關了或多了 USB 控制：畫面上的標示現在就跟著變 */
     ew_usb_step(s);                         /* USB 線上的電腦要的事放最後：它看到的是前面的輸入都處理完的樣子 */
+    ew_pass_step(s);                        /* 都做完了、首頁閒著：在它後面更新一個小工具，一有輸入就讓路 */
     s->wake_done = woken;
 }
 
@@ -997,6 +1008,7 @@ int ew_system_wait_ms(ew_system *s)
     w = min_wait(w, ew_speaker_wait_ms(s));
     w = min_wait(w, ew_camera_wait_ms(s));
     w = min_wait(w, ew_usb_wait_ms(s));
+    w = min_wait(w, ew_pass_wait_ms(s));
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery")) {
         const int32_t d = (int32_t)(s->last_sample + EW_SAMPLE_MS - now);
         w = min_wait(w, d < 0 ? 0 : (int)d);

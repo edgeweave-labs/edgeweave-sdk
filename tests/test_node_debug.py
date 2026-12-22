@@ -53,6 +53,31 @@ class NodeDebug(unittest.TestCase):
         self.ask("show local white")
         self.assertEqual(self.ask("px 5 3")["v"], 0)
 
+    def snapshot(self, args):
+        return self.ask("snapshot " + cbor.dumps(args).hex())
+
+    def test_a_snapshot_is_what_the_screen_shows_and_on_request_the_scene_without_the_mark(self):
+        """Who drew a scene and wants to know whether it arrived compares every pixel: the mark, which is not of the scene, would be a difference on a device in Debug Mode."""
+        self.ask("show remote white")
+        clean = self.snapshot({})
+        self.assertEqual((clean["ok"], clean["px"]), (1, 0))
+        self.ask("paint 1")
+        self.assertEqual(self.snapshot({})["px"], 1)                           # the plain one is what a person sees
+        self.assertEqual(self.snapshot({"scene": False})["px"], 1)
+        presents = self.ask("px 5 3")["presents"]
+        lifted = self.snapshot({"scene": True, "later": 1})
+        self.assertEqual((lifted["px"], lifted["sha"]), (0, clean["sha"]))     # the hash is of the pixels that were sent
+        after = self.ask("px 5 3")
+        self.assertEqual((after["v"], after["presents"]), (1, presents))              # the mark never left the screen
+        self.assertEqual(self.snapshot({"scene": 3})["ok"], 0)
+
+    def test_a_mark_that_cannot_be_lifted_is_said_and_not_sent_as_the_scene(self):
+        self.ask("show remote white")
+        self.ask("paint 1")
+        self.ask("stuck 1")
+        self.assertEqual(self.snapshot({"scene": True})["ok"], 0)
+        self.assertEqual(self.snapshot({})["ok"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

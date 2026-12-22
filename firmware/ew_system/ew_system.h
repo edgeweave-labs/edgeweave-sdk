@@ -352,9 +352,11 @@ void ew_system_notify_post(ew_system *s, const char *kind, const char *title, co
 /* 把某個 app 換成前景（只能從 ui task 呼叫）。 */
 /* ---- Debug Mode (only in the build of a board that declares sys.debug)
  * ew_system_debug_changed: the platform opened, closed or widened Debug Mode (any task): the mark on the screen follows in the next step of the ui task.
- * ew_system_scene_drawn: node_platform.scene_drawn; puts the mark into every picture. */
+ * ew_system_scene_drawn: node_platform.scene_drawn; puts the mark into every picture.
+ * ew_system_scene_lift: node_platform.scene_lift; takes it off (up = 1) and puts it back (up = 0) for a read-back of the scene itself. */
 void ew_system_debug_changed(ew_system *s);
 void ew_system_scene_drawn(void *s, uint8_t *fb, int w, int h);
+int ew_system_scene_lift(void *s, uint8_t *fb, int w, int h, int up);
 /* The computer on the USB cable. One task owns the line (the transport) and calls these three; the calls themselves run in the ui task, except keys and touches, which go the way of the real ones at once (so HOME
  * works while an app is busy). While ew_debug_ops.state is not EW_DBG_USB everything that comes in is thrown away unread.
  *   usb_open: the line was opened; -1 = no memory for it (it is not open then). usb_rx: bytes that came in. usb_tx: the next line to send, whole (cap at least EW_UD_REPLY_LINE of ew_usbdbg.h); 0 = nothing now.
@@ -435,7 +437,7 @@ typedef struct {
     int hub;
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
-    unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
+    unsigned widget_passes;       /* 小工具快照更新（pass）跑完幾輪 */
     int64_t last_sync;            /* net.status 的 last_sync（最後一次同步的 Unix 秒；0＝沒有） */
     int lock_clock_paused;        /* 鎖定畫面的時鐘暫停了（顯示 --:--） */
     unsigned lat_inputs;          /* 造成面板刷新的互動次數（log 的 lat 行；延遲的分佈走 ew_system_latency_take） */

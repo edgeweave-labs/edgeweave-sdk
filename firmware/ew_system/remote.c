@@ -886,11 +886,12 @@ static void bind_answered(ew_system *s, const uint8_t *res, size_t res_len)
 
 /* ---- app 停了 */
 
+/* 正在跑的 app 停了：它在 Hub 上的綁定、訂閱與在路上的呼叫。只收它自己的（gen）：它後面可能還有收在一旁、活著的前景 app（session.c）在等 Hub 的回覆。 */
 void ew_remote_unbind(ew_system *s)
 {
     unsigned i;
+    const uint32_t gen = s->fg_gen++;                            /* 在路上的回覆不再交給後來的 app */
 
-    ++s->fg_gen;                                                /* 在路上的回覆不再交給後來的 app */
     if (s->hub) {
         for (i = 0; i < s->nsubs; ++i) {
             const ew_handle *h = &s->handles[s->subs[i].handle - 1];
@@ -904,11 +905,13 @@ void ew_remote_unbind(ew_system *s)
     }
     s->rbound = 0;
     ew_lock(s);
-    ew_bup_cancel(s);                                            /* the upload of a held call that is dropped below */
     for (i = 0; i < EW_RCALLS; ++i) {
         ew_rcall *c = &s->rcalls[i];
-        if (c->state == RC_FREE || c->orphan) {
+        if (c->state == RC_FREE || c->orphan || c->gen != gen) {
             continue;
+        }
+        if (c->hold) {
+            ew_bup_cancel(s);                                    /* the upload this call waits for goes with it (one at a time) */
         }
         if (c->state == RC_SENT) {
             c->orphan = 1;                                       /* node_core 手上有它：回覆來了再釋放 */
@@ -916,7 +919,7 @@ void ew_remote_unbind(ew_system *s)
             rcall_release(s, c);                                 /* 還沒送出或已經有結果：沒人要了 */
         }
     }
-    while (s->rd_head != s->rd_tail) {
+    while (!s->pass_run && s->rd_head != s->rd_tail) {           /* a widget pass is never bound to the Hub: what waits here is the home screen's */
         ew_free(s, s->rdq[s->rd_head].data);
         s->rd_head = (s->rd_head + 1u) % EW_RDATAQ;
     }
