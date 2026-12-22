@@ -503,8 +503,10 @@ typedef struct {
 #ifndef NODE_FB_MAX
 #define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
 #endif
+#define NODE_MSG_WINDOW 16u             /* 還沒收到 ACK 的訊息最多幾則（連線的窗口，和能力數無關） */
 #ifndef NODE_MAX_CAPS
-#define NODE_MAX_CAPS 32u               /* 一塊板子最多宣告幾條能力（node_init 的上限，topic_base／pending 陣列依此大小）。Metalio 已到 22 條（mic／speaker／debug 等），16 不夠。 */
+#define NODE_MAX_CAPS 32u               /* 一塊板子最多宣告幾條能力（node_init 的上限，topic_base 依此大小）。算的是 gen_board.py 寫進板子標頭的條數，不是 board.toml 的條數：只給系統層的能力（sys.overlay 等）不在裡面。
+                                         * 全能力的板子 toml 22 條、標頭 17 條（tests/test_node_caps.py）。 */
 #endif
 
 typedef struct node node;
@@ -539,7 +541,7 @@ struct node {
     uint8_t tx[NODE_MY_MAX_RX + 3u];
     uint8_t wire[NODE_MY_MAX_RX + 6u];
     uint8_t rx[NODE_MY_MAX_RX + 3u];
-    uint16_t pending[NODE_MAX_CAPS];
+    uint16_t pending[NODE_MSG_WINDOW];
     bl_msg_client client;
     uint8_t in[512];
     size_t in_len, in_off;

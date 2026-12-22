@@ -4037,7 +4037,7 @@ static int session_start(node *n)
     ops.on_end = hook_end;
     n->opened = 0; n->finished = 0; n->deliver_ready = 0; n->in_len = n->in_off = 0u;
     n->auth_chal_ready = 0; n->cur_len = 0u;
-    if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, 16u) != BL_OK) {
+    if (bl_driver_init(&n->drv, &dc, &ops, n) != BL_OK || bl_msg_client_init(&n->client, n->pending, NODE_MSG_WINDOW) != BL_OK) {
         return -1;
     }
     if (n->plat.random(n->plat.ctx, &xid, sizeof(xid)) != 0) {

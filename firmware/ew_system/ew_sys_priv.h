@@ -47,7 +47,8 @@
 
 #define EW_PAGE_MAX 32               /* sys.app.page: a page name has at most this many bytes (with the \0) */
 #define EW_LAUNCH_MAX 64             /* the launch arguments of an app (a small CBOR map) */
-#define EW_MAX_LCAPS 28       /* 本機能力表 */
+#define EW_SYS_LCAPS 22              /* what ew_apphost_build_caps adds by itself when the platform gives every driver: 11 always, http, wifi, cellular, the 7 of CAPGATE.toml, haptic (tests/test_node_caps.py) */
+#define EW_MAX_LCAPS (NODE_MAX_CAPS + EW_SYS_LCAPS)   /* 本機能力表：板子宣告的（node_init 的上限）加上系統層自己的，放得下全部 */
 #define EW_MAX_HANDLES 28     /* 一個 app 最多綁幾個能力 */
 #define EW_MAX_NEEDS 24
 #define EW_MAX_SUBS 24
