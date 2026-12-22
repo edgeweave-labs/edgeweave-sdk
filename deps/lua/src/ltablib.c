@@ -59,14 +59,15 @@ static void checktab (lua_State *L, int arg, int what) {
 
 
 /*
-** edgeweave: a loop over 'n' elements is told to the host before it
-** starts (lua_cwork); the host may refuse it with an error. 'n' comes
-** from the arguments or from a __len metamethod and may be any number.
+** edgeweave: called before each step of a loop, with the steps done and
+** the steps left, tells the meter of the next 256 (lua_meter). As the loop
+** goes and not once in front: the number of steps comes from the arguments or from a __len
+** metamethod and may be any number, and the meter also has to be asked
+** while it runs (a limit of time, somebody who wants to end the program).
 */
-static void cwork (lua_State *L, lua_Integer n) {
-  if (n > 0)
-    lua_cwork(L, (lua_Unsigned)n > (lua_Unsigned)(size_t)-1 / 2u
-                   ? (size_t)-1 / 2u : (size_t)n);
+static void tellwork (lua_State *L, lua_Unsigned done, lua_Unsigned left) {
+  if ((done & 0xff) == 0)
+    lua_meter(L, left < 0x100u ? (size_t)left : (size_t)0x100u);
 }
 
 
@@ -85,8 +86,8 @@ static int tinsert (lua_State *L) {
       /* check whether 'pos' is in [1, e] */
       luaL_argcheck(L, (lua_Unsigned)pos - 1u < (lua_Unsigned)e, 2,
                        "position out of bounds");
-      cwork(L, e - pos);  /* edgeweave */
       for (i = e; i > pos; i--) {  /* move up elements */
+        tellwork(L, (lua_Unsigned)e - i, (lua_Unsigned)i - pos);  /* edgeweave */
         lua_geti(L, 1, i - 1);
         lua_seti(L, 1, i);  /* t[i] = t[i - 1] */
       }
@@ -102,6 +103,7 @@ static int tinsert (lua_State *L) {
 
 
 static int tremove (lua_State *L) {
+  lua_Unsigned done = 0;  /* edgeweave */
   lua_Integer size = aux_getn(L, 1, TAB_RW);
   lua_Integer pos = luaL_optinteger(L, 2, size);
   if (pos != size)  /* validate 'pos' if given */
@@ -109,9 +111,8 @@ static int tremove (lua_State *L) {
     luaL_argcheck(L, (lua_Unsigned)pos - 1u <= (lua_Unsigned)size, 2,
                      "position out of bounds");
   lua_geti(L, 1, pos);  /* result = t[pos] */
-  if (pos < size)
-    cwork(L, size - pos);  /* edgeweave */
   for ( ; pos < size; pos++) {
+    tellwork(L, done++, (lua_Unsigned)size - pos);  /* edgeweave */
     lua_geti(L, 1, pos + 1);
     lua_seti(L, 1, pos);  /* t[pos] = t[pos + 1] */
   }
@@ -141,15 +142,16 @@ static int tmove (lua_State *L) {
     n = e - f + 1;  /* number of elements to move */
     luaL_argcheck(L, t <= LUA_MAXINTEGER - n + 1, 4,
                   "destination wrap around");
-    cwork(L, n);  /* edgeweave */
     if (t > e || t <= f || (tt != 1 && !lua_compare(L, 1, tt, LUA_OPEQ))) {
       for (i = 0; i < n; i++) {
+        tellwork(L, i, n - i);  /* edgeweave */
         lua_geti(L, 1, f + i);
         lua_seti(L, tt, t + i);
       }
     }
     else {
       for (i = n - 1; i >= 0; i--) {
+        tellwork(L, n - 1 - i, i + 1);  /* edgeweave */
         lua_geti(L, 1, f + i);
         lua_seti(L, tt, t + i);
       }
@@ -172,12 +174,14 @@ static void addfield (lua_State *L, luaL_Buffer *b, lua_Integer i) {
 static int tconcat (lua_State *L) {
   luaL_Buffer b;
   lua_Integer last = aux_getn(L, 1, TAB_R);
+  lua_Unsigned done = 0;  /* edgeweave */
   size_t lsep;
   const char *sep = luaL_optlstring(L, 2, "", &lsep);
   lua_Integer i = luaL_optinteger(L, 3, 1);
   last = luaL_optinteger(L, 4, last);
   luaL_buffinit(L, &b);
   for (; i < last; i++) {
+    tellwork(L, done++, (lua_Unsigned)last - i);  /* edgeweave */
     addfield(L, &b, i);
     luaL_addlstring(&b, sep, lsep);
   }
@@ -216,6 +220,7 @@ static int tunpack (lua_State *L) {
   if (l_unlikely(n >= (unsigned int)INT_MAX  ||
                  !lua_checkstack(L, (int)(++n))))
     return luaL_error(L, "too many results to unpack");
+  lua_meter(L, (size_t)n);  /* edgeweave: at most what the stack holds */
   for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */
     lua_geti(L, 1, i);
   }
@@ -314,17 +319,18 @@ static int sort_comp (lua_State *L, int a, int b) {
 static IdxT partition (lua_State *L, IdxT lo, IdxT up) {
   IdxT i = lo;  /* will be incremented before first use */
   IdxT j = up - 1;  /* will be decremented before first use */
+  lua_Unsigned done = 0;  /* edgeweave: the order can be a function of the libraries, and then no instruction runs */
   /* loop invariant: a[lo .. i] <= P <= a[j .. up] */
   for (;;) {
     /* next loop: repeat ++i while a[i] < P */
-    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {
+    while (tellwork(L, done++, up - lo), (void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {
       if (l_unlikely(i == up - 1))  /* a[i] < P  but a[up - 1] == P  ?? */
         luaL_error(L, "invalid order function for sorting");
       lua_pop(L, 1);  /* remove a[i] */
     }
     /* after the loop, a[i] >= P and a[lo .. i - 1] < P */
     /* next loop: repeat --j while P < a[j] */
-    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {
+    while (tellwork(L, done++, up - lo), (void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {
       if (l_unlikely(j < i))  /* j < i  but  a[j] > P ?? */
         luaL_error(L, "invalid order function for sorting");
       lua_pop(L, 1);  /* remove a[j] */
@@ -363,6 +369,7 @@ static void auxsort (lua_State *L, IdxT lo, IdxT up,
   while (lo < up) {  /* loop for tail recursion */
     IdxT p;  /* Pivot index */
     IdxT n;  /* to be used later */
+    lua_meter(L, 8);  /* edgeweave: the comparisons outside 'partition' */
     /* sort elements 'lo', 'p', and 'up' */
     lua_geti(L, 1, lo);
     lua_geti(L, 1, up);

@@ -52,7 +52,7 @@ typedef struct {
 
 typedef struct {
     size_t mem_limit;       /* Lua state 的記憶體上限（位元組） */
-    uint64_t instr_limit;   /* 每一輪事件處理的指令數上限（計數 hook 每 1000 條指令檢查一次，所以有 1000 條以內的誤差） */
+    uint64_t instr_limit;   /* 每一輪事件處理的指令數上限（每 1000 條指令檢查一次，所以有 1000 條以內的誤差；所有 coroutine 合起來算，函式庫自己的迴圈也算） */
     double time_limit_s;    /* 每一輪事件處理的時間上限（秒），要有 platform.now */
 } rt_limits;
 
@@ -80,7 +80,7 @@ void rt_tick(rt *r);
 int rt_timeout_ms(rt *r);
 /* app 呼叫了 quit。 */
 int rt_quit_requested(const rt *r);
-/* 任何 task 都可以呼叫：下一次計數 hook 起就丟錯結束這一輪（HOME 鍵用）。 */
+/* 任何 task 都可以呼叫：最多 1000 條指令之後就結束這一輪，不管 app 的程式正在哪裡跑（HOME 鍵用；見 rt_core.c 的 meter）。 */
 void rt_request_abort(rt *r);
 /* 清掉還沒被消耗的中止旗標（app 現在是閒著的，之後要讓它跑一輪，例如 background 事件）。 */
 void rt_clear_abort(rt *r);

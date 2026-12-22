@@ -474,15 +474,24 @@ LUA_API int (lua_setcstacklimit) (lua_State *L, unsigned int limit);
 LUA_API void (lua_setcstackend) (lua_State *L, const void *end);  /* edgeweave: the lowest address the C stack may reach */
 
 /*
-** edgeweave: work that a function of the libraries does in a loop of its
-** own (moving elements, matching a pattern) is told to the host in units
-** of about one VM instruction each. The count hook never sees that work:
-** there is no instruction of the program between its steps. The host may
-** raise an error from the function it gives. NULL = nobody is told.
+** edgeweave: the meter. One count of the work of the program for the
+** whole state, whichever coroutine does it: 'f' is called after each
+** 'step' instructions, and by the functions of the libraries for the
+** work of their own loops (moving elements, matching a pattern), which
+** no instruction stands for, in units of about one instruction each. It
+** is not a hook: there is one for all coroutines, and it goes on where
+** hooks are off (message handlers and __close functions after an error
+** of a hook, finalizers).
+** 'f' returns zero, or pushes one value and returns nonzero: the value is
+** then raised as an error past the message handlers. Set it on the main
+** thread before there are coroutines; NULL = no meter. lua_meterstep
+** changes the step for all coroutines at once: with 1 every instruction
+** asks.
 */
-typedef void (*lua_CWork) (lua_State *L, size_t units);
-LUA_API void (lua_setcwork) (lua_State *L, lua_CWork f);
-LUA_API void (lua_cwork) (lua_State *L, size_t units);
+typedef int (*lua_Meter) (lua_State *L, size_t units);
+LUA_API void (lua_setmeter) (lua_State *L, lua_Meter f, int step);
+LUA_API void (lua_meterstep) (lua_State *L, int step);
+LUA_API void (lua_meter) (lua_State *L, size_t units);
 
 struct lua_Debug {
   int event;

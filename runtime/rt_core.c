@@ -23,7 +23,8 @@ BUILTIN(ui);
 BUILTIN(ui_keyboard);
 BUILTIN(icons);            /* 不是 runtime/lua 的檔案：runtime/embed.py 從 runtime/icons 底下的 .art 檔產生（小圖示的唯一一份點陣），執行後把 weave.icon_art 放進 weave */
 
-#define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
+#define METER_STEP 1000       /* 每幾條指令檢查一次上限 */
+#define TIDY_STEPS 10000      /* after the end of a turn: the instructions the runtime's own code has left to put its lists in order and to report */
 #define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_failure 裡），讓「記憶體超過上限」的訊息配得出來 */
 #define REL_MAX 256
 
@@ -38,7 +39,9 @@ struct rt {
     double turn_start;
     uint64_t instr;          /* 這一輪已用的指令數 */
     int turn_hit;            /* 這一輪是否被上限中止過 */
-    int tripped;             /* 上限已經觸發：hook 改成每條指令都丟錯，app 用 pcall 也吞不掉，這一輪一定會結束 */
+    int ended;               /* the turn was ended (end_turn): the code of the app does not run again until the next one */
+    size_t tidy;             /* what is left of TIDY_STEPS */
+    char end_msg[256];       /* why, with the place */
     size_t mem_used, mem_peak, mem_slack;
     uint64_t instr_last_turn, instr_max_turn;
     unsigned limit_hits;
@@ -91,60 +94,77 @@ static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
     return np;
 }
 
-/* ---- 上限 hook ------------------------------------------------------------------ */
+/* ---- the meter: how a turn ends ----------------------------------------------------
+ *
+ * An app is code somebody else wrote. A turn of it ends in one of two ways: the code is done, or this meter ends it: too many steps, too much time, or the HOME key (rt_request_abort). There is one meter for the
+ * whole Lua state (lua_setmeter, deps/lua/VERSION.md) and one decision, `ended`. From then on every instruction of every coroutine raises the reason again, past the message handlers: whatever catches it (pcall, a
+ * coroutine, a __close) gets no further than its next instruction, and a coroutine made after the end does not get to its first. Only the main thread, where weave.lua keeps its lists, has TIDY_STEPS more to finish what it
+ * was doing and to report; the app's code can run there too (a metamethod), so that is a number and not a promise.
+ *
+ * Where the code of an app runs, and what stops it there. This list is the argument that one mechanism is enough; a new library function or a new call from C into Lua has to fit a line of it.
+ *
+ *   the code runs in                                    it is stopped by
+ *   ------------------------------------------------    ---------------------------------------------------------------------------------------------------------
+ *   the main program, callbacks, modules (require)      the meter, each METER_STEP instructions. All of it runs in coroutines that weave.lua makes, inside the lua_pcall of call_weave
+ *   coroutines of the app, at any depth                 the same count: it belongs to the state, not to the coroutine; after the end their first instruction raises
+ *   metamethods, also those weave.lua meets (__index    the same: they are instructions like any other. On the main thread TIDY_STEPS is the bound after the end
+ *     of a yielded table, __tostring of an error)
+ *   functions given to sort, gsub, xpcall               the same, and the loop around them is counted too (next line but one)
+ *   the handler of xpcall; __close (end of a block,     the same. A hook would not do: Lua turns hooks off while one raises, and these run before they are on again
+ *     an error, coroutine.close, a dead coroutine)
+ *   loops inside library functions: table.move,         they tell the meter themselves (lua_meter): each loop whose length an argument, a metamethod or a pattern can make any number.
+ *     insert, remove, concat, unpack, sort,             A loop that is as long as a string or a table that exists is bounded by the memory limit and is not told
+ *     string.rep, patterns, plain find
+ *   finalizers (__gc)                                   nowhere: the sandbox's setmetatable refuses them. They would run in the middle of anything that allocates, also outside a turn
+ *   what the runtime does outside a turn (rt_new,       no code of the app runs there. It allocates from the app's memory, though, so it can fail: all of it is inside a lua_pcall
+ *     decoding a message, reporting an error)
+ */
 
-/* 上限觸發之後，hook 改成每一條指令都檢查：app 在 pcall 裡吞掉錯誤、立刻又進迴圈，下一條指令照樣丟錯，這一輪一定會結束 */
-static void limit_hook(lua_State *L, lua_Debug *ar);
-static void trip(rt *r, lua_State *L)
+/* The turn ends here. The reason gets the place of the app's code (built-in code has no line numbers) and stays in C: the memory of the app may be full. */
+static void end_turn(rt *r, lua_State *L, const char *why)
 {
-    if (!r->tripped) {
-        r->tripped = 1;
-        lua_sethook(L, limit_hook, LUA_MASKCOUNT, 1);
+    lua_Debug ar;
+    int level;
+
+    r->turn_hit = 1;
+    r->ended = 1;
+    r->tidy = TIDY_STEPS;
+    r->mem_slack = OOM_SLACK;                /* nothing of the app allocates any more: the room is for the report */
+    snprintf(r->end_msg, sizeof r->end_msg, "%s", why);
+    for (level = 0; level < 8 && lua_getstack(L, level, &ar); ++level) {
+        if (lua_getinfo(L, "Sl", &ar) && ar.currentline > 0) {
+            snprintf(r->end_msg, sizeof r->end_msg, "%s:%d: %s", ar.short_src, ar.currentline, why);
+            break;
+        }
     }
+    lua_meterstep(L, 1);
 }
 
-/* A hook belongs to one coroutine, the limit to the app. So each coroutine brings itself in line when its hook comes: every instruction once the limit was hit anywhere (a coroutine that kept its
- * interval went on behind pcall while another one had taken the hit), the normal interval again in the turn after. */
-/* The three ends of a turn, asked wherever the app's work is counted: the hook, and the loops of library functions (c_work). */
-static void check_limits(rt *r, lua_State *L)
-{
-    if (r->abort_req) {
-        r->turn_hit = 1;
-        trip(r, L);
-        luaL_error(L, "app 被系統中止（回到首頁）");
-    }
-    if (r->lim.instr_limit != 0 && r->instr > r->lim.instr_limit) {
-        r->turn_hit = 1;
-        trip(r, L);
-        luaL_error(L, "app 這一輪執行的指令太多（超過 %I 條上限，無窮迴圈？）", (lua_Integer)r->lim.instr_limit);
-    }
-    if (r->lim.time_limit_s > 0.0 && r->p.now != NULL && now_s(r) - r->turn_start > r->lim.time_limit_s) {
-        r->turn_hit = 1;
-        trip(r, L);
-        luaL_error(L, "app 執行太久沒有讓出（超過 CPU 時間上限，無窮迴圈？）");
-    }
-}
-
-static void limit_hook(lua_State *L, lua_Debug *ar)
-{
-    rt *r = rt_of(L);
-    const int every = lua_gethookcount(L) == 1;
-    (void)ar;
-    r->instr += every ? 1u : HOOK_STEP;
-    if (r->tripped != every) {
-        lua_sethook(L, limit_hook, LUA_MASKCOUNT, r->tripped ? 1 : HOOK_STEP);
-    }
-    check_limits(r, L);
-}
-
-/* A function of the libraries is about to do, or has done, this much in a loop of its own (lua_setcwork, deps/lua/VERSION.md): moving elements, matching a pattern. The hook is called between
- * instructions of the app and there are none in such a loop, so this work is added to the turn here, and the turn ends here when it is too much. */
-static void c_work(lua_State *L, size_t units)
+static int meter(lua_State *L, size_t units)
 {
     rt *r = rt_of(L);
 
-    r->instr = units > UINT64_MAX - r->instr ? UINT64_MAX : r->instr + units;
-    check_limits(r, L);
+    if (r->ended) {
+        if (L == r->L && units <= r->tidy) {
+            r->tidy -= units;
+            return 0;
+        }
+    } else {
+        r->instr = units > UINT64_MAX - r->instr ? UINT64_MAX : r->instr + units;
+        if (r->abort_req) {
+            end_turn(r, L, "app 被系統中止（回到首頁）");
+        } else if (r->lim.instr_limit != 0 && r->instr > r->lim.instr_limit) {
+            char why[128];
+            snprintf(why, sizeof why, "app 這一輪執行的指令太多（超過 %llu 條上限，無窮迴圈？）", (unsigned long long)r->lim.instr_limit);
+            end_turn(r, L, why);
+        } else if (r->lim.time_limit_s > 0.0 && r->p.now != NULL && now_s(r) - r->turn_start > r->lim.time_limit_s) {
+            end_turn(r, L, "app 執行太久沒有讓出（超過 CPU 時間上限，無窮迴圈？）");
+        } else {
+            return 0;
+        }
+    }
+    lua_pushstring(L, r->end_msg);
+    return 1;
 }
 
 /* ---- P 原語（weave.lua 用） ------------------------------------------------------ */
@@ -333,8 +353,8 @@ static int sandbox_require(lua_State *L)
     return 1;
 }
 
-/* setmetatable for an app: the same, but no metatable with __gc. A finalizer runs with the hooks off (lgc.c), so nothing counts what it does and nothing ends it: not the limit of a turn, not the
- * HOME key, not even the end of the app (lua_close runs the finalizers that are left). Lua looks for __gc when a metatable is set and never again, so refusing it here is the whole of it.
+/* setmetatable for an app: the same, but no metatable with __gc. A finalizer runs in the middle of whatever allocates, also outside a turn, and its errors are swallowed;
+ * lua_close runs the ones that are left. The code of an app runs in turns and nowhere else (the table at the meter). Lua looks for __gc when a metatable is set and never again, so refusing it here is the whole of it.
  * upvalue 1: the setmetatable of the base library. */
 static int sandbox_setmetatable(lua_State *L)
 {
@@ -374,18 +394,17 @@ static void open_sandbox_libs(lua_State *L)
     lua_getglobal(L, "setmetatable");
     lua_pushcclosure(L, sandbox_setmetatable, 1);
     lua_setglobal(L, "setmetatable");
-    lua_setcwork(L, c_work);
 }
 
-/* 載入內建的位元碼並呼叫（參數 nargs 個，已在堆疊上），回傳值留在堆疊上 */
-static int run_embedded(lua_State *L, const char *bc, size_t len, int nargs)
+/* 載入一個內建的位元碼並呼叫：參數是堆疊頂端的那一個，換成回傳值；回傳堆疊上結果的個數（1）。失敗就丟錯，所以一定在 lua_pcall 裡面 */
+static int run_embedded(lua_State *L, const char *bc, size_t len)
 {
-    int base = lua_gettop(L) - nargs;
     if (luaL_loadbufferx(L, bc, len, "=?", "B") != LUA_OK) {
-        return 0;
+        lua_error(L);
     }
-    lua_insert(L, base + 1);
-    return lua_pcall(L, nargs, 1, 0) == LUA_OK;
+    lua_insert(L, -2);
+    lua_call(L, 1, 1);
+    return 1;
 }
 
 /* 內建模組：第一次用到才載入（每個 app 一個 Lua state，載入的位元碼算在這個 app 的記憶體上限裡，用不到的不該付）。
@@ -425,11 +444,8 @@ static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
 /* 呼叫一個內建檔：參數是 weave 表，回傳值丟掉。 */
 static void run_builtin(lua_State *L, const builtin_chunk *c)
 {
-    if (luaL_loadbufferx(L, c->bc, *c->len, "=?", "B") != LUA_OK) {
-        lua_error(L);
-    }
     lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    lua_call(L, 1, 0);
+    lua_pop(L, run_embedded(L, c->bc, *c->len));
 }
 
 /* 表的 __index：key 對上某個 lazy_def 就載入那一組，之後回 rawget(t, key)。upvalue 1、2：lazy_def 陣列與筆數；upvalue 3：the table this was installed on.
@@ -500,6 +516,41 @@ static void set_init_error(rt *r, const char *what, const char *msg)
     r->init_error = r->init_error_buf;
 }
 
+/* Everything rt_new does with the state it made, in one protected call: each step allocates from the memory of the app, whose limit may be too small for any of them. */
+static int setup_body(lua_State *L)
+{
+    rt *r = rt_of(L);
+
+    open_sandbox_libs(L);
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, "weave.modules");
+
+    lua_createtable(L, 0, 6);
+    lua_pushcfunction(L, p_set_now);
+    lua_setfield(L, -2, "set_now");
+    lua_pushcfunction(L, p_is_virtual);
+    lua_setfield(L, -2, "is_virtual");
+    lua_pushcfunction(L, p_send);
+    lua_setfield(L, -2, "send");
+    lua_pushcfunction(L, p_now);
+    lua_setfield(L, -2, "now");
+    lua_pushcfunction(L, p_app);
+    lua_setfield(L, -2, "app");
+    lua_pushcfunction(L, p_quit);
+    lua_setfield(L, -2, "quit");
+    (void)run_embedded(L, rt_weave_bc, rt_weave_len);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
+    lua_getfield(L, -1, "_on_message");
+    r->fn_message = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_getfield(L, -1, "_tick");
+    r->fn_tick = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_getfield(L, -1, "_timeout");
+    r->fn_timeout = luaL_ref(L, LUA_REGISTRYINDEX);
+    install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.nav／weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
+    return 0;
+}
+
 rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
 {
     rt *r = (rt *)p->raw_alloc(p->ctx, NULL, sizeof *r);
@@ -519,38 +570,12 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
         return NULL;
     }
     r->L = L;
-    open_sandbox_libs(L);
-    lua_newtable(L);
-    lua_setfield(L, LUA_REGISTRYINDEX, "weave.modules");
-
-    lua_createtable(L, 0, 6);
-    lua_pushcfunction(L, p_set_now);
-    lua_setfield(L, -2, "set_now");
-    lua_pushcfunction(L, p_is_virtual);
-    lua_setfield(L, -2, "is_virtual");
-    lua_pushcfunction(L, p_send);
-    lua_setfield(L, -2, "send");
-    lua_pushcfunction(L, p_now);
-    lua_setfield(L, -2, "now");
-    lua_pushcfunction(L, p_app);
-    lua_setfield(L, -2, "app");
-    lua_pushcfunction(L, p_quit);
-    lua_setfield(L, -2, "quit");
-    if (!run_embedded(L, rt_weave_bc, rt_weave_len, 1)) {
-        set_init_error(r, "weave.lua", lua_tostring(L, -1));
+    lua_pushcfunction(L, setup_body);
+    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+        set_init_error(r, "weave.lua", lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL);
         return r;
     }
-    lua_pushvalue(L, -1);
-    lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
-    lua_getfield(L, -1, "_on_message");
-    r->fn_message = luaL_ref(L, LUA_REGISTRYINDEX);
-    lua_getfield(L, -1, "_tick");
-    r->fn_tick = luaL_ref(L, LUA_REGISTRYINDEX);
-    lua_getfield(L, -1, "_timeout");
-    r->fn_timeout = luaL_ref(L, LUA_REGISTRYINDEX);
-    install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.nav／weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
-    lua_pop(L, 1);
-    lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
+    lua_setmeter(L, meter, METER_STEP);
     return r;
 }
 
@@ -618,11 +643,12 @@ void rt_emit_error(rt *r, const char *where, const char *msg)
     lua_settop(L, top);
 }
 
-/* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。記憶體超過上限時暫時多給一點空間讓訊息配得出來，並補上是哪個上限。 */
+/* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。記憶體超過上限時暫時多給一點空間讓訊息配得出來，並補上是哪個上限。
+ * An error can be any value; only a text is read, since turning a number into text allocates. */
 static void emit_failure(rt *r)
 {
     lua_State *L = r->L;
-    const char *msg = lua_tostring(L, -1);
+    const char *msg = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
     char full[256];
 
     r->mem_slack = OOM_SLACK;
@@ -644,10 +670,8 @@ static int call_weave(rt *r, int fn, int has_arg)
     if (has_arg) {
         lua_pushvalue(L, argidx);
     }
-    if (r->tripped) {                        /* 上一輪被中止：把計數 hook 調回正常的間隔 */
-        r->tripped = 0;
-        lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
-    }
+    r->ended = 0;
+    lua_meterstep(L, METER_STEP);
     r->turn_start = now_s(r);
     r->instr = 0;
     r->turn_hit = 0;

@@ -20,8 +20,11 @@ Three, marked `edgeweave:` in the source. They must be applied again when the ve
   parser level compares with it, and raises the existing error `C stack overflow` when it is nearly used up. The original only counts levels
   (`LUAI_MAXCCALLS`, 200), which needs more than 100 KB, so on the small task stack of a small chip an app with deep recursion crashed the device. Without the call
   Lua behaves like the original. Files: `lua.h`, `lstate.h`, `lstate.c`, `ldo.c`; test: `TheStackOfTheTaskEnds` in `tests/test_solo.py`.
-- **Loops inside library functions are told to the host.** `lua_setcwork(L, f)` gives Lua a function that is called with the number of steps a library function is about to
-  take, or has taken, in a loop of its own: `table.move`, `table.insert` and `table.remove` (the elements they move, which an argument or a `__len` metamethod can make
-  any number), a pattern match (its steps, a few hundred at a time) and a plain `string.find` (the comparisons that failed). The count hook is called between
-  instructions of the program and never sees this work, so an app had no limit there and could not be stopped. The host may raise an error from `f`. Without the
-  call Lua behaves like the original. Files: `lua.h`, `lstate.h`, `lstate.c`, `ltablib.c`, `lstrlib.c`; test: `WorkTheLimitDidNotSee` in `tests/test_rt_sandbox.py`.
+- **One meter for the work of the whole state.** `lua_setmeter(L, f, step)` gives Lua a function that is called after each `step` instructions, whichever coroutine runs
+  them, and by the library functions for the work of loops of their own: `table.move`, `insert`, `remove`, `concat`, `unpack` and `sort`, `string.rep`, a pattern match and
+  a plain `string.find`, which an argument, a metamethod or a pattern can make as long as it likes while no instruction of the program runs. `f` can end the program: the
+  value it leaves is raised as an error that no message handler sees. The count hook of the original cannot do this job: it belongs to one coroutine, it is off while a hook
+  raises (so not in the handler of `xpcall` and not in the `__close` functions of a coroutine that died of it), and it never sees the loops of the library. `lua_meterstep`
+  changes the step for all coroutines at once. Without a meter Lua behaves like the original.
+  Files: `lua.h`, `lstate.h`, `lstate.c`, `ldebug.h`, `ldebug.c`, `ltablib.c`, `lstrlib.c`; tests: `EveryPlaceTheAppsCodeRuns` and `WorkTheLimitDidNotSee` in
+  `tests/test_rt_sandbox.py`.

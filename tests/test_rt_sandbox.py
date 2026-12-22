@@ -3,7 +3,9 @@
 Each test is an app that used to take the runtime down, or to get out of its limits; the runtime has to end the turn of the app with an error and go on."""
 import subprocess
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from contract import cbor
@@ -97,6 +99,78 @@ class TheLimitOfATurn(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)                              # the turn ended with the limit's error
 
 
+class EveryPlaceTheAppsCodeRuns(unittest.TestCase):
+    """One meter counts the work of an app wherever its code runs, and one decision ends it everywhere (the table in runtime/rt_core.c). Each app here does its work, for ever, in another of those places.
+    The first group ends by the limit, the second is ended by the HOME key (rt_request_abort) with no limit at all."""
+
+    SPIN = "while true do end"
+    CLOSER = "local x <close> = setmetatable({}, {__close = function() while true do end end}) "
+    PLACES = {
+        "the main program": SPIN,
+        "a coroutine": "coroutine.wrap(function() while true do end end)()",
+        "behind pcall": "while true do pcall(function() while true do end end) end",
+        "the handler of xpcall": "xpcall(function() while true do end end, function() while true do end end)",
+        "the handler of xpcall, for an error of the app": "xpcall(function() error('x') end, function() while true do end end)",
+        "a handler in a handler": "local function h() xpcall(function() while true do end end, h) while true do end end xpcall(function() while true do end end, h)",
+        "__close at the end of a block": "do " + CLOSER + "end",
+        "__close of a coroutine that died": "coroutine.wrap(function() " + CLOSER + "while true do end end)()",
+        "__close by coroutine.close": "local co = coroutine.create(function() " + CLOSER + "while true do end end) coroutine.resume(co) coroutine.close(co)",
+        "__close by coroutine.close, suspended": "local co = coroutine.create(function() " + CLOSER + "coroutine.yield() end) coroutine.resume(co) coroutine.close(co)",
+        "a metamethod": "local t = setmetatable({}, {__index = function() while true do end end}) local _ = t.x",
+        "a metamethod the runtime meets": "coroutine.yield(setmetatable({}, {__index = function() while true do end end}))",
+        "the text of an error": "error(setmetatable({}, {__tostring = function() while true do end end}))",
+        "the function of gsub": "local _ = (('x'):rep(9)):gsub('x', function() while true do end end)",
+        "the order of sort": "table.sort({3, 2, 1}, function() while true do end end)",
+        "sort with a function of the libraries": "table.sort(setmetatable({}, {__len = function() return (1 << 31) - 2 end}), pcall)",
+        "concat of nothing": "table.concat(setmetatable({}, {__index = table.concat}), '', 1, math.maxinteger)",
+        "rep of nothing": "local _ = (''):rep(math.maxinteger)",
+        "moving elements that are not there": "table.move({}, 1, math.maxinteger // 2, 1)",
+        "moving them the other way": "table.move({}, 1, math.maxinteger // 2, 2)",
+        "insert into a table without an end": "table.insert(setmetatable({}, {__len = function() return 1 << 62 end}), 1, 0)",
+        "remove from a table without an end": "table.remove(setmetatable({}, {__len = function() return 1 << 62 end}), 1)",
+        "a pattern that tries every way": "local _ = ('a'):rep(40):find(('a*'):rep(20) .. 'b')",
+        "a plain search, everything with everything": "while true do local _ = ('a'):rep(60000):find(('a'):rep(30000) .. 'b', 1, true) end",
+        "coroutines in coroutines": "local function lvl(n) return coroutine.wrap(function() while true do pcall(function() if n > 0 then lvl(n - 1)() else while true do end end end) end end) end lvl(20)()",
+    }
+
+    def places(self, *args):
+        """Every app at the same time; {place: (exit status, seconds, errors)}; a place that does not end is missing."""
+        with ThreadPoolExecutor(4) as pool:
+            def one(item):
+                t = time.monotonic()
+                try:
+                    rc, _, errors = run(item[1], args=args, timeout=15)
+                except subprocess.TimeoutExpired:
+                    return None
+                return item[0], (rc, time.monotonic() - t, errors)
+            return dict(filter(None, pool.map(one, self.PLACES.items())))
+
+    def test_the_limit_ends_the_turn(self):
+        got = self.places("--instr-limit", "1000000", "--budget", "0")
+        self.assertEqual(sorted(set(self.PLACES) - set(got)), [], "never ended")
+        for place, (rc, _, errors) in got.items():
+            self.assertEqual(rc, 0, place)
+            self.assertTrue(errors and all("1000000" in e for e in errors), (place, errors))
+
+    def test_the_home_key_ends_the_turn(self):
+        got = self.places("--abort-after-ms", "150", "--budget", "0")
+        self.assertEqual(sorted(set(self.PLACES) - set(got)), [], "never ended")
+        for place, (rc, _, errors) in got.items():
+            self.assertEqual(rc, 0, place)
+            self.assertTrue(errors and all("中止" in e for e in errors), (place, errors))
+
+    def test_the_turn_after_is_a_turn_like_any_other(self):
+        """What ends is the turn, not the app: its timers go on, and its next turn has the whole limit again."""
+        rc, logs, errors = run("""
+            weave.every(1, function() weave.log("tick") end)
+            weave.sleep(0.5)
+            local n = 0
+            xpcall(function() while true do n = n + 1 end end, function() while true do end end)
+            weave.log("went on")
+        """, messages=(INIT, {"op": "advance", "seconds": 0.6}, {"op": "advance", "seconds": 3}), args=("--virtual-clock", "--instr-limit", "1000000"))
+        self.assertEqual((rc, logs, len(errors)), (0, ["tick"] * 3, 1), errors)
+
+
 class WorkTheLimitDidNotSee(unittest.TestCase):
     """The limit of a turn is counted by a hook that Lua calls between instructions of the app. Two kinds of work have no such instructions: a finalizer (Lua switches hooks off while one runs)
     and a loop inside a function of the libraries. An app that did its work there had no limit, and the HOME key, which ends a turn through the same hook, could not end it."""
@@ -166,6 +240,16 @@ class WhatTheRuntimeCallsIsNotTheApps(unittest.TestCase):
         """, messages=(INIT, {"op": "data", "handle": 1, "name": "go", "value": 2}, {"op": "data", "handle": 1, "name": "go", "value": 3}))
         self.assertEqual(rc, 0, (logs, errors))
         self.assertIn("ready", logs)
+
+
+class StartingAnAppWithLittleMemory(unittest.TestCase):
+    def test_every_size_of_the_limit_is_an_answer(self):
+        """The first thing the runtime does with the memory of an app is to open the libraries, and it did that outside any protected call: a limit that ends in the middle of it ended the process. On a device with
+        one app that is a restart at every boot, before the Hub can replace the app."""
+        sizes = list(range(0, 40)) + list(range(40, 64, 4))
+        with ThreadPoolExecutor(4) as pool:
+            got = dict(zip(sizes, pool.map(lambda kb: run("weave.log('up')", args=("--mem-limit", str(kb * 1024 + 512)))[0], sizes)))
+        self.assertEqual({kb: rc for kb, rc in got.items() if rc not in (0, 3, 4)}, {})
 
 
 if __name__ == "__main__":

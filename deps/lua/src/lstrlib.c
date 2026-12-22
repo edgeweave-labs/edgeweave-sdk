@@ -161,6 +161,7 @@ static int str_rep (lua_State *L) {
     luaL_Buffer b;
     char *p = luaL_buffinitsize(L, &b, totallen);
     while (n-- > 1) {  /* first n-1 copies (followed by separator) */
+      if ((n & 0xff) == 0) lua_meter(L, 0x100);  /* edgeweave: copies of nothing take no memory, so 'n' can be any number */
       memcpy(p, s, l * sizeof(char)); p += l;
       if (lsep > 0) {  /* empty 'memcpy' is not that cheap */
         memcpy(p, sep, lsep * sizeof(char));
@@ -505,7 +506,7 @@ static const char *matchbalance (MatchState *ms, const char *s,
 
 
 /*
-** edgeweave: the steps of a match are told to the host (lua_cwork), some
+** edgeweave: the steps of a match are told to the host (lua_meter), some
 ** hundreds at a time. A pattern can try a number of ways that grows
 ** exponentially with its length, all inside one call of the library.
 */
@@ -516,7 +517,7 @@ static void matchwork (MatchState *ms, size_t n) {
   if (ms->work >= MATCHWORK) {
     size_t w = ms->work;
     ms->work = 0;
-    lua_cwork(ms->L, w);
+    lua_meter(ms->L, w);
   }
 }
 
@@ -703,7 +704,7 @@ static const char *lmemfind (lua_State *L, const char *s1, size_t l1,
       if (memcmp(init, s2+1, l2) == 0)
         return init-1;
       else {  /* correct 'l1' and 's1' to try again */
-        lua_cwork(L, 1 + l2 / 8);  /* edgeweave: a comparison of up to 'l2' bytes that failed */
+        lua_meter(L, 1 + l2 / 8);  /* edgeweave: a comparison of up to 'l2' bytes that failed */
         l1 -= init-s1;
         s1 = init;
       }

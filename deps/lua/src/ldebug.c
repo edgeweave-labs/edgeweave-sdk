@@ -139,9 +139,42 @@ LUA_API void lua_sethook (lua_State *L, lua_Hook func, int mask, int count) {
   L->hook = func;
   L->basehookcount = count;
   resethookcount(L);
-  L->hookmask = cast_byte(mask);
+  L->hookmask = cast_byte(mask | (L->hookmask & MASKMETER));  /* edgeweave: the meter stays */
   if (mask)
     settraps(L->ci);  /* to trace inside 'luaV_execute' */
+}
+
+
+/*
+** edgeweave: the meter, see lua.h. The bit in 'hookmask' keeps 'trap' on
+** in every function, so that each instruction comes by luaG_traceexec; a
+** new coroutine takes it from the one that makes it (lua_newthread).
+*/
+LUA_API void lua_setmeter (lua_State *L, lua_Meter f, int step) {
+  G(L)->meter = f;
+  lua_meterstep(L, step);
+  if (f != NULL) {
+    L->hookmask = cast_byte(L->hookmask | MASKMETER);
+    settraps(L->ci);
+  }
+  else
+    L->hookmask = cast_byte(L->hookmask & ~MASKMETER);
+}
+
+
+LUA_API void lua_meterstep (lua_State *L, int step) {
+  G(L)->meterstep = G(L)->meterleft = step;
+}
+
+
+/*
+** Not luaG_errormsg: the message handler is code of the program, and this
+** is what ends the program.
+*/
+LUA_API void lua_meter (lua_State *L, size_t units) {
+  lua_Meter f = G(L)->meter;
+  if (f != NULL && f(L, units))
+    luaD_throw(L, LUA_ERRRUN);
 }
 
 
@@ -930,6 +963,18 @@ int luaG_traceexec (lua_State *L, const Instruction *pc) {
   lu_byte mask = L->hookmask;
   const Proto *p = ci_func(ci)->p;
   int counthook;
+  if (mask & MASKMETER) {  /* edgeweave */
+    global_State *g = G(L);
+    if (--g->meterleft <= 0) {
+      g->meterleft = g->meterstep;
+      ci->u.l.savedpc = pc + 1;
+      if (!isIT(*pc))  /* top not being used? */
+        L->top.p = ci->top.p;  /* correct top */
+      lua_meter(L, (size_t)g->meterstep);
+    }
+    if (!(mask & (LUA_MASKLINE | LUA_MASKCOUNT)))
+      return 1;  /* no hooks; keep 'trap' on */
+  }
   if (!(mask & (LUA_MASKLINE | LUA_MASKCOUNT))) {  /* no hooks? */
     ci->u.l.trap = 0;  /* don't need to stop again */
     return 0;  /* turn off 'trap' */

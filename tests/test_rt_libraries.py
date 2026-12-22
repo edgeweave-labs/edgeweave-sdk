@@ -62,7 +62,7 @@ class CodeStaysInFlash(unittest.TestCase):
 
     def test_the_runtime_loads_its_libraries_that_way(self):
         core = (ROOT / "runtime/rt_core.c").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r'luaL_loadbufferx\(L, (?:bc|c->bc), [^"]*"=\?", ("\w")\)', core), ['"B"', '"B"'])
+        self.assertEqual(re.findall(r'luaL_loadbufferx\(L, bc, [^"]*"=\?", ("\w")\)', core), ['"B"'])
 
 
 class DownstreamBuilds(unittest.TestCase):

@@ -2,18 +2,21 @@
  * stdin／stdout 的行式訊息（每行是 CBOR map 的十六進位字串）、讀 app 目錄裡的檔案（含沙箱：realpath 之後一定要在 app 目錄裡面）、
  * 單調時鐘、命令列選項。
  *
- * 用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]
+ * 用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--abort-after-ms N] [--print-stats]
  *       weave-rt --syntax <檔.lua>…      只編譯、不執行：語法錯誤逐行印到 stdout，有錯結束碼 1
+ *       --abort-after-ms N：每 N 毫秒從程式外面要求中止一次（rt_request_abort），就是裝置上有人按 HOME；測試用。
  * 預設上限：記憶體 64 MB、每輪 CPU 時間 2 秒、指令數不限（和拆分前相同）。
  */
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700          /* realpath */
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -204,6 +207,29 @@ static int check_syntax(int n, char **files)
     return bad;
 }
 
+static rt *g_abort_rt;                  /* --abort-after-ms only: a signal handler has no other way to the instance */
+
+static void on_abort_timer(int sig)
+{
+    (void)sig;
+    rt_request_abort(g_abort_rt);
+}
+
+static void start_abort_timer(rt *r, int ms)
+{
+    struct itimerval t;
+    struct sigaction a;
+
+    g_abort_rt = r;
+    memset(&a, 0, sizeof a);
+    a.sa_handler = on_abort_timer;
+    a.sa_flags = SA_RESTART;
+    sigaction(SIGALRM, &a, NULL);
+    t.it_interval.tv_sec = t.it_value.tv_sec = ms / 1000;
+    t.it_interval.tv_usec = t.it_value.tv_usec = (ms % 1000) * 1000;
+    setitimer(ITIMER_REAL, &t, NULL);
+}
+
 int main(int argc, char **argv)
 {
     static linux_ctx ctx;
@@ -213,10 +239,10 @@ int main(int argc, char **argv)
     rt_stats stats;
     char *buf = NULL;
     size_t blen = 0, bcap = 0;
-    int eof = 0, virtual_clock = 0, print_stats = 0;
+    int eof = 0, virtual_clock = 0, print_stats = 0, abort_ms = 0;
 
     if (argc < 2) {
-        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]\n");
+        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--abort-after-ms N] [--print-stats]\n");
         return 2;
     }
     if (strcmp(argv[1], "--syntax") == 0) {
@@ -257,6 +283,8 @@ int main(int argc, char **argv)
                 lim.instr_limit = strtoull(argv[++i], NULL, 10);
             } else if (strcmp(argv[i], "--mem-limit") == 0 && i + 1 < argc) {
                 lim.mem_limit = (size_t)strtoull(argv[++i], NULL, 10);
+            } else if (strcmp(argv[i], "--abort-after-ms") == 0 && i + 1 < argc) {
+                abort_ms = atoi(argv[++i]);
             } else if (strcmp(argv[i], "--print-stats") == 0) {
                 print_stats = 1;
             }
@@ -275,6 +303,9 @@ int main(int argc, char **argv)
     if (rt_init_error(r) != NULL) {
         fprintf(stderr, "%s\n", rt_init_error(r));
         return 4;
+    }
+    if (abort_ms > 0) {
+        start_abort_timer(r, abort_ms);
     }
 
     while (!rt_quit_requested(r) && !eof) {
@@ -331,6 +362,9 @@ int main(int argc, char **argv)
     if (print_stats) {
         rt_stats_get(r, &stats);
         fprintf(stderr, "mem_peak=%zu instr_max_turn=%llu limit_hits=%u\n", stats.mem_peak, (unsigned long long)stats.instr_max_turn, stats.limit_hits);
+    }
+    if (abort_ms > 0) {
+        signal(SIGALRM, SIG_IGN);
     }
     rt_free(r);
     free(buf);
