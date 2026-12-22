@@ -100,7 +100,7 @@ def parse_line(first):
         raise AuthError("不是 %s: %s" % (HEADER, SCHEME))
     body = text[len(prefix):]
     proof_hex = None
-    m = re.search(r', proof="([0-9a-f]{64})"$', body)
+    m = re.search(r', proof="([0-9a-f]{64})"\Z', body)
     if m:
         proof_hex = m.group(1)
         body = body[:m.start()]
@@ -111,6 +111,8 @@ def parse_line(first):
         _check("node", vals["node"], NAME_RE)
         if proof_hex is not None:
             raise AuthError("只有 node 的行不該帶 proof")
+        if text != probe_line(vals["node"]):
+            raise AuthError("參數不是標準形")
         return {"node": vals["node"]}
     if keys != list(_ORDER) or proof_hex is None:
         raise AuthError("參數不全或順序不對")

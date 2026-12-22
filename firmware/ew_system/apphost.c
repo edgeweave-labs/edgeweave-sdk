@@ -813,6 +813,7 @@ static int do_call(ew_system *s, ew_pending *c)
 int ew_apphost_pump(ew_system *s)
 {
     unsigned guard;
+    const int usb = ew_usb_set_calling(s, 0);       /* what waits here was asked by the app: it runs with the rights of the app, also while a call over USB (launch) is what gave the app its turn */
 
     for (guard = 0; guard < PUMP_MAX; ++guard) {
         ew_pending c;
@@ -834,6 +835,7 @@ int ew_apphost_pump(ew_system *s)
     if (guard >= PUMP_MAX && s->fail[0] == '\0') {
         snprintf(s->fail, sizeof(s->fail), "app 一直發出呼叫，系統停掉它");
     }
+    (void)ew_usb_set_calling(s, usb);
     return 0;
 }
 

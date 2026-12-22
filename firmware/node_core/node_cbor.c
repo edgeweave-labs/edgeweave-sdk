@@ -106,6 +106,20 @@ void ncbor_w_text_lossy(ncbor_w *w, const char *s, size_t n)
         }
     }
 }
+
+size_t ncbor_text_cut(const char *s, size_t n, size_t max)
+{
+    size_t k = max;
+
+    if (n <= max) {
+        return n;
+    }
+    while (k > 0u && max - k < 3u && ((unsigned char)s[k] & 0xc0u) == 0x80u) {      /* the first byte that is left out is inside a character: that one goes as a whole */
+        --k;
+    }
+    return k;
+}
+
 void ncbor_w_bytes(ncbor_w *w, const uint8_t *b, size_t n) { head(w, 2, n); put(w, b, n); }
 void ncbor_w_bytes_head(ncbor_w *w, size_t n) { head(w, 2, n); }
 void ncbor_w_bool(ncbor_w *w, int v) { uint8_t b = v ? 0xf5 : 0xf4; put(w, &b, 1); }

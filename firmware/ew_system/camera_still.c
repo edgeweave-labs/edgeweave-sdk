@@ -26,6 +26,12 @@ static const ew_cap *cam_cap(const ew_system *s)
     return NULL;
 }
 
+/* The running session started what is kept here (a shot, a picture that waits, or why it failed). Another session, an overlay or the app of a widget pass, sees an idle camera at most. */
+static int mine(const ew_system *s)
+{
+    return s->cam.phase != EW_CAMP_IDLE && s->cam.gen == s->fg_gen;
+}
+
 static const char *why_text(int state)
 {
     switch (state) {
@@ -47,41 +53,21 @@ static void deliver(ew_system *s, const uint8_t *cbor, size_t n)
     }
 }
 
-static void tell_failed(ew_system *s, const char *why)
-{
-    uint8_t buf[48];
-    ncbor_w w;
-
-    snprintf(s->cam.why, sizeof(s->cam.why), "%s", why);
-    s->cam.phase = EW_CAMP_FAILED;
-    ncbor_w_init(&w, buf, sizeof(buf));
-    ncbor_w_map(&w, 2);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 0);
-    ncbor_w_text(&w, "why");
-    ncbor_w_text(&w, why);
-    deliver(s, buf, w.len);
-}
-
-/* The driver has a picture: copy it into a blob (the driver keeps its own buffer until `release`). */
-static void take_picture(ew_system *s)
+/* The driver has a picture: copy it into a blob (the driver keeps its own buffer until `release`). NULL, or why there is none. */
+static const char *take_picture(ew_system *s)
 {
     const uint8_t *jpeg = NULL;
     uint32_t len = 0;
     uint16_t w = 0, h = 0;
     const char *why = "";
     ew_blob *b;
-    uint8_t buf[64];
-    ncbor_w cw;
 
     if (s->p.camera->result(s->p.ctx, &jpeg, &len, &w, &h) != 0 || jpeg == NULL || len == 0u) {
-        tell_failed(s, "error");
-        return;
+        return "error";
     }
     b = ew_blob_new(s, len, "image/jpeg", &why);
     if (b == NULL) {
-        tell_failed(s, "no_memory");
-        return;
+        return "no_memory";
     }
     memcpy(b->data, jpeg, len);
     ew_blob_seal(s, b, len);
@@ -90,21 +76,16 @@ static void take_picture(ew_system *s)
     s->cam.w = w;
     s->cam.h = h;
     s->cam.phase = EW_CAMP_READY;
-    ncbor_w_init(&cw, buf, sizeof(buf));
-    ncbor_w_map(&cw, 4);
-    ncbor_w_text(&cw, "ok");
-    ncbor_w_bool(&cw, 1);
-    ncbor_w_text(&cw, "bytes");
-    ncbor_w_uint(&cw, len);
-    ncbor_w_text(&cw, "width");
-    ncbor_w_uint(&cw, w);
-    ncbor_w_text(&cw, "height");
-    ncbor_w_uint(&cw, h);
-    deliver(s, buf, cw.len);
+    return NULL;
 }
 
+/* Like ew_mic_step: everything that ends the shot is done first, the driver included, and the app is told last. In its turn it may take the picture and start the next shot, or its session may end; a
+ * `release` after that would have ended a shot that is not this one. */
 void ew_camera_step(ew_system *s)
 {
+    uint8_t buf[64];
+    ncbor_w w;
+    const char *why;
     int st;
 
     if (s->cam.phase != EW_CAMP_WORKING || s->p.camera == NULL) {
@@ -114,12 +95,26 @@ void ew_camera_step(ew_system *s)
     if (st == EW_CAM_WORKING) {
         return;
     }
-    if (st == EW_CAM_DONE) {
-        take_picture(s);
-    } else {
-        tell_failed(s, why_text(st));
-    }
+    why = st == EW_CAM_DONE ? take_picture(s) : why_text(st);
     s->p.camera->release(s->p.ctx);                      /* the driver is idle again (it has given the line back before it said so) */
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_map(&w, why == NULL ? 4u : 2u);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, why == NULL);
+    if (why == NULL) {
+        ncbor_w_text(&w, "bytes");
+        ncbor_w_uint(&w, s->cam.bytes);
+        ncbor_w_text(&w, "width");
+        ncbor_w_uint(&w, s->cam.w);
+        ncbor_w_text(&w, "height");
+        ncbor_w_uint(&w, s->cam.h);
+    } else {
+        snprintf(s->cam.why, sizeof(s->cam.why), "%s", why);
+        s->cam.phase = EW_CAMP_FAILED;
+        ncbor_w_text(&w, "why");
+        ncbor_w_text(&w, why);
+    }
+    deliver(s, buf, w.len);
 }
 
 int ew_camera_wait_ms(const ew_system *s)
@@ -129,6 +124,9 @@ int ew_camera_wait_ms(const ew_system *s)
 
 void ew_camera_drop(ew_system *s)
 {
+    if (!mine(s)) {
+        return;
+    }
     if (s->cam.phase == EW_CAMP_WORKING && s->p.camera != NULL) {
         s->p.camera->release(s->p.ctx);                  /* ask the driver to stop; it gives the line back by itself and says busy until it has */
     }
@@ -149,7 +147,7 @@ size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, siz
         if (gate != NULL) {
             return ew_result_error(s, gate);
         }
-        if (s->cam.phase == EW_CAMP_WORKING || s->cam.phase == EW_CAMP_READY) {
+        if (s->cam.phase == EW_CAMP_WORKING || s->cam.phase == EW_CAMP_READY || (s->cam.phase == EW_CAMP_FAILED && !mine(s))) {
             return ew_result_error(s, "busy: a shot is going on or waits for `get`");
         }
         if (s->p.camera == NULL || s->p.camera->start == NULL || s->p.camera->state == NULL || s->p.camera->result == NULL || s->p.camera->release == NULL) {
@@ -175,6 +173,9 @@ size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, siz
         ew_blob *b;
         ncbor_w w;
 
+        if (!mine(s)) {
+            return ew_result_error(s, "not_ready: no shot was started");
+        }
         if (s->cam.phase == EW_CAMP_WORKING) {
             return ew_result_error(s, "not_ready: the shot is still going on");
         }
@@ -184,9 +185,6 @@ size_t ew_prov_camera(ew_system *s, const char *method, const uint8_t *args, siz
             snprintf(msg, sizeof(msg), "failed: %s", s->cam.why);
             memset(&s->cam, 0, sizeof(s->cam));
             return ew_result_error(s, msg);
-        }
-        if (s->cam.phase != EW_CAMP_READY) {
-            return ew_result_error(s, "not_ready: no shot was started");
         }
         b = ew_blob_get(s, s->cam.id);
         if (b == NULL) {

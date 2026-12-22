@@ -381,6 +381,7 @@ typedef struct {
     uint8_t *store; \
     size_t store_len; \
     int store_dirty; \
+    uint32_t store_retry_at;             /* 上一次沒存成：這個時間之後再試（0＝沒有失敗過） */ \
     int lock_ui;                         /* the foreground app is the lock screen (set when it starts, cleared when it stops): the clock block and the ambient hint go with it */ \
     ew_pivot pivot;                      /* 前景 app 訂閱了 swipe 時，一次接觸的滑動判斷（ew_pivot.c） */ \
     int pivot_swallow;                   /* 這一次接觸已經判成滑動：吃掉到放開為止（接觸的其餘部分不送給 app） */ \
@@ -644,6 +645,7 @@ struct ew_system {
 
     /* 救援組合鍵 */
     volatile uint32_t vold_t;            /* when volume down went down inside the boot window (0 = not held); written by the input task, read by the ui task (rescue.c) */
+    volatile uint8_t rescue_held;        /* it came up again after a hold that was long enough; written by the input task, taken by the ui task */
     int rescue_done;
 
     ew_res res;                          /* 系統資源（resources.c） */
@@ -678,7 +680,8 @@ int ew_pkg_chunk_parse(const uint8_t *args, size_t n, int64_t *offset, const uin
 int ew_pkg_arg_id(const uint8_t *args, size_t n, char *id, size_t cap);           /* the `id` of remove and rollback */
 int ew_pkg_files_match(const uint8_t *blob, size_t len, const ew_inst_file *files, unsigned nfiles, const char *rev, char *why, size_t wc);
 int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
-const char *ew_perm_name(int perm);
+const char *ew_perm_name(int perm);                                               /* the key of a class ("" = no such class) */
+const char *ew_perm_label(int perm);                                              /* what the owner reads for it: 連網路, 發通知, ... The only place with these words */
 int ew_perm_of_kind(const char *kind);                                            /* the class that using a kind asks for (EW_PERM_*), -1 = none */
 
 /* app_msg.c: the messages between an app and its host (pure functions, also used by firmware/ew_solo) */
@@ -767,10 +770,12 @@ void ew_chrome_note_status(ew_system *s, const ew_status *st);                  
 /* store.c：weave.store 的持久化（app 啟動時讀、改了在這一輪結束時存） */
 void ew_store_load(ew_system *s, const ew_app_def *def);
 void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil);   /* op=store_set 進來 */
-void ew_store_flush(ew_system *s);
+void ew_store_flush(ew_system *s, int last);              /* last = 1: the app is about to go, there is no later try */
+int ew_store_wait_ms(const ew_system *s, uint32_t now);  /* until the next try of a store that could not be saved; -1 = nothing waits */
 size_t ew_store_put_init(ew_system *s, ncbor_w *w);                               /* 把整份寫成 init 訊息的 store 欄位 */
 void ew_store_drop(ew_system *s, const char *app_id);                             /* app 被移除：刪掉它的存放 */
-/* perm.c：權限（net、notify、control）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
+/* perm.c：權限（EW_PERM_*）：系統 app 一律自動，其他 app 預設「先問我」；第一次使用時問使用者 */
+unsigned ew_perm_used(const ew_system *s, const ew_app_def *def);                 /* the classes the app's declared needs ask for: bit 1 << EW_PERM_* */
 int ew_perm_state(ew_system *s, const ew_app_def *def, int perm);                 /* EW_PERM_* */
 int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state);        /* 0＝存好了 */
 void ew_perm_load(ew_system *s, const ew_app_def *def);                           /* 啟動時讀進 s->fg_perm */
@@ -808,7 +813,7 @@ void ew_widgets_init(ew_system *s);       /* ew_system_start：宣告了 [widget
 void ew_widgets_free(ew_system *s);
 int ew_caller_is_system(const ew_system *s);
 int ew_widget_shown(ew_system *s, const char *app);            /* 設定頁的「放在首頁」：1＝放著、0＝拿掉、-1＝沒有這一格 */
-int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功 */
+int ew_widget_set_shown(ew_system *s, const char *app, int shown);   /* 同 ui.widget.place 的 shown；0＝成功、-1＝沒有這一格、-2＝存不下（沒有改） */
 /* prov_settings.c（設定：系統設定、App 設定、開機次數記錄） */
 void ew_settings_drop_app(ew_system *s, const char *app_id);    /* app 被移除：刪掉它的 App 設定 */
 void ew_widget_drop(ew_system *s, const char *app);              /* app 被移除：清掉它的小工具快照 */
@@ -860,7 +865,7 @@ uint32_t ew_fg_heap_limit(const ew_system *s, const ew_app_def *def);   /* fgapp
 int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);   /* sys.install 的方法（net task）；-1＝沒有這個方法 */
 int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t err_cap);   /* remove／rollback 的請求（OP_REMOVE、OP_ROLLBACK）：Hub（sys.install）與設定頁（sys.settings.app_remove／app_rollback）同一個入口；0＝排上了，-1＝拒絕、err 是 "代碼: 原因" */
 void ew_install_step(ew_system *s);                                              /* ui task：排好的 commit／remove／rollback 在這裡動手 */
-void ew_install_recover(ew_system *s);                                           /* 開機：收拾上次中斷留下的 .new、.swap */
+void ew_install_recover(ew_system *s);                                           /* 開機：收拾上次中斷留下的 .new、.ready、.swap、.gone */
 
 /* ew_system.c */
 void ew_app_data_drop(ew_system *s, const char *app_id);                          /* app 的資料（存放、設定、權限、小工具、通知）全清；app 已經不在前景 */
@@ -928,7 +933,7 @@ void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app
 
 /* rescue.c: the rescue combo (the shell's rescue key, pressed within rescue_window_ms of boot and held for rescue_hold_ms). The one place that judges it. */
 void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t);   /* every physical key event, at the door: before the lock rule and before any queue */
-void ew_rescue_step(ew_system *s, uint32_t now);                    /* ui task: the hold is long enough now */
+void ew_rescue_step(ew_system *s);                                  /* ui task: the key was held long enough, or has been until now */
 int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long until it could be, -1 when nothing is held */
 
 /* lockscreen.c */
@@ -1056,6 +1061,7 @@ int ew_usb_wait_ms(ew_system *s);
 void ew_usb_free(ew_system *s);
 int ew_usb_hides(const ew_system *s, const ew_app_def *owner);                /* 1 = a text setting of the app `owner` is not to be told now: the call came over the cable, or the page of another app would show it on a screen the computer can read */
 int ew_usb_calling(const ew_system *s);                                       /* 1 = the call that runs came over the cable: it has the rights of a system app (the owner opened it on the device) */
+int ew_usb_set_calling(ew_system *s, int calling);                            /* whose call runs from here on: 1 = the computer's, 0 = not; returns what it was. A call of the computer can give an app its turn (launch): the calls of that turn are the app's (ew_apphost_pump) */
 #else
 #define ew_mark_init(s) ((void)0)
 #define ew_mark_step(s) ((void)0)
@@ -1064,6 +1070,7 @@ int ew_usb_calling(const ew_system *s);                                       /*
 #define ew_usb_wait_ms(s) (-1)
 #define ew_usb_free(s) ((void)0)
 #define ew_usb_calling(s) 0
+#define ew_usb_set_calling(s, calling) ((void)(calling), 0)
 #define ew_usb_hides(s, owner) 0
 #endif
 

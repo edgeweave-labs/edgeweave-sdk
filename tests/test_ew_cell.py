@@ -22,7 +22,7 @@ STOP = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
 
 
 class Link(ctypes.Structure):
-    _fields_ = [("ctx", ctypes.c_void_p), ("write", WRITE), ("read", READ), ("now_ms", NOW), ("wait", WAIT), ("stop", STOP)]
+    _fields_ = [("ctx", ctypes.c_void_p), ("write", WRITE), ("read", READ), ("now_ms", NOW), ("wait", WAIT), ("stop", STOP), ("unsure", ctypes.c_int)]
 
 
 class Cfg(ctypes.Structure):
@@ -262,6 +262,42 @@ class Modem:
         return reply("6D00")
 
 
+class LateModem(Modem):
+    """A module that takes its time: `delay` is [(command, ms), ...], each used up once, in order; every other command takes `each` ms. It does one command after the other, and what it was sent meanwhile waits
+    its turn, so an answer can come long after the code stopped waiting for it. ms None: it never answers that one."""
+
+    def __init__(self, cards, delay=(), each=5, **kw):
+        super().__init__(cards, **kw)
+        self.delay, self.each, self.busy, self.due = list(delay), each, 0, []
+        self.answered = []                     # (command, when it was sent, when its answer came)
+
+    def _write(self, _, text, n):
+        cmd = text[:n].decode().strip("\r\n")
+        self.log.append(cmd)
+        ms = self.each
+        if self.delay and self.delay[0][0] == cmd:
+            ms = self.delay.pop(0)[1]
+        if self.up and ms is not None:
+            self.busy = max(self.busy, self.t) + ms
+            self.due.append((self.busy, cmd, self.t))
+        return 0
+
+    def _read(self, _, buf, cap, timeout):
+        end = self.t + timeout
+        while not self.out and self.due and self.due[0][0] <= end:
+            at, cmd, sent = self.due.pop(0)
+            self.t = max(self.t, at)
+            self.answered.append((cmd, sent, self.t))
+            self.out += self.answer(cmd).encode()
+        if not self.out:
+            self.t = end
+            return 0
+        n = min(cap, self.chunk, len(self.out))
+        ctypes.memmove(buf, self.out[:n], n)
+        self.out = self.out[n:]
+        return n
+
+
 def lib_and_cfg(**over):
     L = modem_lib()
     cfg = Cfg()
@@ -425,6 +461,59 @@ class AtChannel(unittest.TestCase):
         st, text, _ = self.at(m, "AT+COPS?")
         self.assertEqual(st, OK)
         self.assertIn("OK Mobile", text)
+
+
+class AnAnswerThatComesLate(unittest.TestCase):
+    """A command that timed out may still be answered. That answer was taken for the answer to the next command, whose own then went to the one after it, and so on: from one slow command on, every question got the
+    answer to the question before it, and the session could not read the slot any more however often it tried."""
+
+    at = AtChannel.at
+
+    def test_the_next_command_gets_its_own_answer(self):
+        for late in (1001, 1100, 1700, 2500, 4900):               # where in the next commands the late answer falls
+            with self.subTest(late=late):
+                m = LateModem({0: "home"}, delay=[("AT+CFUN=1", late)])
+                self.assertEqual(self.at(m, "AT+CFUN=1")[0], TIMEOUT)
+                for _ in range(20):
+                    st, text, _ = self.at(m, "AT+ECSIMCFG?")
+                    if st != TIMEOUT:
+                        break
+                self.assertEqual(st, OK)
+                self.assertIn('"SimSlot",0', text)
+                st, text, _ = self.at(m, "AT+CPIN?")
+                self.assertIn("+CPIN: READY", text)
+                self.assertNotIn("SimSlot", text)
+
+    def test_an_answer_that_never_comes_takes_no_other_ones_place(self):
+        """Counting the answers that are owed would have waited for this one for ever, and eaten the next one for it."""
+        m = LateModem({0: "home"}, delay=[("AT+CEREG=2", None)])
+        self.assertEqual(self.at(m, "AT+CEREG=2")[0], TIMEOUT)
+        st, text, _ = self.at(m, "AT+ECSIMCFG?")
+        self.assertEqual(st, OK)
+        self.assertIn('"SimSlot",0', text)
+
+    def test_finding_its_place_again_is_part_of_the_time_of_the_command(self):
+        for m in (Modem({}, up=False), LateModem({0: "home"}, delay=[("AT+CFUN=1", 60000)])):
+            self.at(m, "AT+CFUN=1", timeout=700)
+            for _ in range(5):
+                t = m.t
+                self.assertEqual(self.at(m, "AT+CPIN?", timeout=700)[0], TIMEOUT)
+                self.assertEqual(m.t - t, 700)
+
+    def test_a_channel_in_step_sends_nothing_but_the_command(self):
+        m = LateModem({0: "home"})
+        for cmd in ("AT+CFUN=1", "AT+CPIN?", "AT+NOPE", "AT+CEREG?"):
+            self.at(m, cmd)
+        self.assertEqual(m.log, ["AT+CFUN=1", "AT+CPIN?", "AT+NOPE", "AT+CEREG?"])
+
+    def test_a_session_gets_up_after_one_slow_command(self):
+        for cmd, ms in (("ATE0", 1800), ("AT+ECSIMCFG?", 1500), ("AT+CFUN=1", 7000), ("AT+CPIN?", 1300), ("AT+CEREG=2", 2600), ("AT+CEREG?", 1200)):
+            with self.subTest(cmd=cmd):
+                m = LateModem({0: "home"}, delay=[(cmd, ms)], stop_after_waits=6)
+                rc, cell = run_session(m)
+                self.assertEqual((rc, cell.slot, cell.failures), (RUN_UP, 0, 0))
+                self.assertLessEqual(len([w for w in m.waits if w >= 60000]), 1)      # at most one try was lost to it
+                self.assertEqual(cell.carrier, b"Chunghwa Telecom")
 
 
 class Parsers(unittest.TestCase):

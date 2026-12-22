@@ -3,15 +3,15 @@
  * 流程（安裝不是韌體 OTA：不碰任何 app 分區，只寫 app 資料夾）：
  *   begin   Hub 說要裝哪個 app（id、版本識別、目標儲存、檔案清單：路徑、大小、sha256、權限）。裝置選儲存（SD 不在才退回內建儲存）、清掉舊的暫存，建 apps/<id>.new/。
  *   chunk   依 offset 順序送檔案內容（所有檔案接成一條串流）；每個檔案收滿就驗 sha256，不對整個安裝作廢（暫存資料夾刪掉，原本的 app 一個位元組都沒動）。
- *   commit  全部收齊、清單（app.cbor）解析得出來、清單列的檔案和收到的一一對得上（大小與 sha256）才排進請求；真正換上由 ui task 在下一輪做：
- *           <id> → <id>.prev（先刪舊的 .prev），<id>.new → <id>；另一個儲存上同名的複本移掉（一個 app 只住一處）；重掃目錄；套用權限；發一則通知。
+ *   commit  全部收齊、清單（app.cbor）解析得出來、清單列的檔案和收到的一一對得上（大小與 sha256）才算確認：最後一步把 <id>.new 改名成 <id>.ready（「已確認」的記號就是這個名字），排進請求；
+ *           真正換上由 ui task 在下一輪做：<id> → <id>.prev（先丟掉舊的 .prev），<id>.ready → <id>；另一個儲存上同名的複本移掉（一個 app 只住一處）；重掃目錄；套用權限；發一則通知。
  *   remove／rollback  同樣只排請求、由 ui task 做；rollback 把 <id> 和 <id>.prev 對調（再退一次就回到新版）。
  *   status  進度與最後一次動作的結果（Hub 輪詢它；做完的結果一直留到下一次 begin 或動作）。
  *   list    裝置上每個 app（含內建）的 id、版本、版本識別、儲存、有沒有上一版：Hub 的紀錄只從這份讀回來的事實更新。
  *
  * 執行緒：begin／chunk／commit／status／list 在 net task（node_core 的 ext_call，持有 node 的鎖）：寫暫存資料夾，不碰 app 目錄與 Lua；改 app 目錄與目錄表的事
  * 只有 ui task 做（ew_install_step）。兩邊共用的狀態（state、op、結果）由 ew_lock 保護；檔案 I/O 不在鎖裡。
- * 開機時 ew_install_recover 收拾上次中斷留下的 .new／.swap（見那裡的規則）。
+ * 開機時 ew_install_recover 收拾上次中斷留下的資料夾（見那裡的規則）。資料夾的名字就是狀態，換狀態只用一次改名：斷電停在哪一步，下次開機都看得出來。
  */
 #include <stdio.h>
 #include <string.h>
@@ -114,73 +114,137 @@ static int rm_tree(const ew_fs *fs, const char *path, int depth)
     return fs->remove(fs->ctx, path);
 }
 
-/* ---- 開機收拾：上次中斷在安裝、退回的中間留下的資料夾
- *   <id>.swap  退回做到一半：<id> 不見了就把它放回 <id>；<id> 在、<id>.prev 不見了就把它放回 <id>.prev；都在就刪掉它。
- *   <id> 不見了（安裝換到一半）：<id>.new 收齊了（有 app.cbor）就換上；否則 <id>.prev 在就放回。
- *   剩下的 <id>.new 是沒做完的暫存，刪掉。 */
-static int has_suffix(const char *s, const char *suf)
+static void app_path(char *out, size_t cap, const char *id, const char *suffix)
 {
-    const size_t a = strlen(s), b = strlen(suf);
+    snprintf(out, cap, "apps/%s%s", id, suffix);
+}
 
-    return a > b && strcmp(s + a - b, suf) == 0;
+/* 丟掉一個 app 的資料夾（<id>、.prev、.ready）：先改名成 <id>.gone，改成了才刪裡面的。直接刪的話，刪到一半斷電會留下少了檔案卻還有 app.cbor 的 app。
+ * 0＝沒有了；1＝這個名字下沒有了，只是 .gone 沒刪乾淨（下次開機再刪）；-1＝改不了名：原本的資料夾一個檔案都沒少。 */
+static int discard(ew_system *s, const ew_fs *fs, const char *id, const char *suffix)
+{
+    char from[PATHBUF], gone[PATHBUF];
+
+    app_path(from, sizeof(from), id, suffix);
+    if (!exists(fs, from)) {
+        return 0;
+    }
+    app_path(gone, sizeof(gone), id, ".gone");
+    if (rm_tree(fs, gone, 0) != 0 || fs->rename(fs->ctx, from, gone) != 0) {
+        return -1;
+    }
+    if (rm_tree(fs, gone, 0) != 0) {
+        ew_logf(s, "install: could not delete all of %s (tried again at the next boot)", gone);
+        return 1;
+    }
+    return 0;
+}
+
+/* 已確認的 <id>.ready 換上：安裝與開機收拾走同一段，停在任何一步都可以從頭再做一次。-1＝換不上，原本的 app 還在它的位置 */
+static int put_in_place(ew_system *s, const ew_fs *fs, const char *id)
+{
+    char base[PATHBUF], prev[PATHBUF], ready[PATHBUF];
+
+    app_path(base, sizeof(base), id, "");
+    app_path(prev, sizeof(prev), id, ".prev");
+    app_path(ready, sizeof(ready), id, ".ready");
+    if (exists(fs, base) && (discard(s, fs, id, ".prev") < 0 || fs->rename(fs->ctx, base, prev) != 0)) {
+        return -1;
+    }
+    if (fs->rename(fs->ctx, ready, base) != 0) {
+        if (exists(fs, prev)) {
+            (void)fs->rename(fs->ctx, prev, base);          /* 換不上：原本的放回去 */
+        }
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- 開機收拾：上次中斷留下的資料夾，一種一種照順序來
+ *   <id>.swap   退回做到一半：<id> 不見了就把它放回 <id>；<id> 在、<id>.prev 不見了就把它放回 <id>.prev；都在就刪掉它。
+ *   <id>.ready  確認過、還沒換上（或換到一半）：換上。
+ *   <id>.new    沒有確認過的暫存：一律刪掉，不管裡面有什麼（檔案收到一半時也已經有 app.cbor，不能當作收齊的證據）。
+ *   <id>.gone   丟到一半的：刪完。
+ *   <id>.prev   <id> 不在：放回去（舊版韌體的安裝換到一半斷電，新的那份沒有確認的記號）。
+ * 已經在位置上的 apps/<id> 不需要記號，這裡從不刪它：舊版韌體裝的 app 沒有任何記號。 */
+static const char *const k_left[] = {".swap", ".ready", ".new", ".gone", ".prev"};
+
+typedef struct {
+    const char *suffix;
+    unsigned skip;                           /* 前面這幾個已經看過、還留著（放著就對的，或這次收拾不了的） */
+    char id[EW_APP_ID_MAX];
+} left_find;
+
+static int left_visit(void *user, const char *name, int is_dir)
+{
+    left_find *f = (left_find *)user;
+    const size_t n = strlen(name), k = strlen(f->suffix);
+    char id[EW_APP_ID_MAX];
+
+    if (!is_dir || n <= k || n - k >= sizeof(id) || strcmp(name + n - k, f->suffix) != 0) {
+        return 0;
+    }
+    snprintf(id, sizeof(id), "%.*s", (int)(n - k), name);
+    if (!ew_app_id_ok(id)) {                 /* 不是我們放的（擁有者自己的資料夾）：不動 */
+        return 0;
+    }
+    if (f->skip > 0u) {
+        --f->skip;
+        return 0;
+    }
+    memcpy(f->id, id, sizeof(id));
+    return 1;
+}
+
+static void recover_one(ew_system *s, const ew_fs *fs, const char *id, const char *suffix)
+{
+    char base[PATHBUF], prev[PATHBUF], left[PATHBUF];
+    const char *did;
+    int rc;
+
+    app_path(base, sizeof(base), id, "");
+    app_path(prev, sizeof(prev), id, ".prev");
+    app_path(left, sizeof(left), id, suffix);
+    if (strcmp(suffix, ".swap") == 0) {
+        did = "undid or finished the rollback of";
+        rc = !exists(fs, base) ? fs->rename(fs->ctx, left, base) : !exists(fs, prev) ? fs->rename(fs->ctx, left, prev) : discard(s, fs, id, suffix);
+    } else if (strcmp(suffix, ".ready") == 0) {
+        did = "finished the install that was cut short of";
+        rc = put_in_place(s, fs, id);
+    } else if (strcmp(suffix, ".prev") == 0) {
+        if (exists(fs, base)) {
+            return;                          /* 上一版，本來就該在 */
+        }
+        did = "put back the previous version of";
+        rc = fs->rename(fs->ctx, left, base);
+    } else {
+        did = strcmp(suffix, ".new") == 0 ? "removed the unfinished install of" : "removed what was left of";
+        rc = rm_tree(fs, left, 0);
+    }
+    ew_logf(s, "install: %s%s %s (%s)", rc < 0 ? "FAILED: " : "", did, id, suffix);
 }
 
 static void recover_store(ew_system *s, const ew_fs *fs)
 {
-    name_batch b;
-    unsigned i;
-    char base[PATHBUF], p1[PATHBUF + 16], p2[PATHBUF + 16];
+    unsigned k;
 
-    b.c = 0;
-    if (fs->list(fs->ctx, "apps", batch_add, &b) != 0) {
-        return;
-    }
-    for (i = 0; i < b.c; ++i) {
-        const char *name = b.n[i];
-        size_t blen;
-        if (!has_suffix(name, ".swap") && !has_suffix(name, ".new")) {
-            continue;
-        }
-        blen = strlen(name) - (has_suffix(name, ".swap") ? 5u : 4u);
-        snprintf(base, sizeof(base), "apps/%.*s", (int)blen, name);
-        if (has_suffix(name, ".swap")) {
-            snprintf(p1, sizeof(p1), "%s.prev", base);
-            snprintf(p2, sizeof(p2), "apps/%s", name);
-            if (!exists(fs, base)) {
-                (void)fs->rename(fs->ctx, p2, base);
-            } else if (!exists(fs, p1)) {
-                (void)fs->rename(fs->ctx, p2, p1);
-            } else {
-                (void)rm_tree(fs, p2, 0);
+    for (k = 0; k < sizeof(k_left) / sizeof(k_left[0]); ++k) {
+        unsigned seen = 0;
+        for (;;) {                           /* 一次找一個：apps/ 裡有幾個 app、排在第幾個都一樣 */
+            left_find f;
+            char left[PATHBUF];
+            f.suffix = k_left[k];
+            f.skip = seen;
+            f.id[0] = '\0';
+            if (fs->list(fs->ctx, "apps", left_visit, &f) != 0 || f.id[0] == '\0') {
+                break;
             }
-            ew_logf(s, "install: recovered %s", name);
-        }
-    }
-    b.c = 0;
-    if (fs->list(fs->ctx, "apps", batch_add, &b) != 0) {
-        return;
-    }
-    for (i = 0; i < b.c; ++i) {
-        const char *name = b.n[i];
-        if (!has_suffix(name, ".new")) {
-            continue;
-        }
-        snprintf(base, sizeof(base), "apps/%.*s", (int)(strlen(name) - 4u), name);
-        snprintf(p2, sizeof(p2), "apps/%s", name);
-        snprintf(p1, sizeof(p1), "%s.prev", base);
-        if (!exists(fs, base)) {
-            char man[PATHBUF + 32];
-            snprintf(man, sizeof(man), "%s/app.cbor", p2);
-            if (exists(fs, man) && fs->rename(fs->ctx, p2, base) == 0) {
-                ew_logf(s, "install: finished the install of %s that was cut short", name);
-                continue;
-            }
-            if (exists(fs, p1) && fs->rename(fs->ctx, p1, base) == 0) {
-                ew_logf(s, "install: put back the previous version of %s", name);
+            recover_one(s, fs, f.id, k_left[k]);
+            app_path(left, sizeof(left), f.id, k_left[k]);
+            if (exists(fs, left)) {
+                ++seen;
             }
         }
-        (void)rm_tree(fs, p2, 0);
-        ew_logf(s, "install: removed the unfinished %s", name);
     }
 }
 
@@ -214,16 +278,33 @@ static const ew_fs *store_fs(const ew_system *s, int st)
     return fs != NULL && fs->present != NULL && fs->present(fs->ctx) ? fs : NULL;
 }
 
-/* 暫存丟掉（呼叫時不能持有鎖） */
-static void drop_staging(ew_system *s)
+/* 暫存丟掉（呼叫時不能持有鎖）。id 與儲存由呼叫的人在鎖裡抄下來：放開鎖之後 s->inst 可能已經是下一個動作的了 */
+static void drop_staging(ew_system *s, int store, const char *id)
 {
-    const ew_fs *fs = store_fs(s, s->inst.store);
+    const ew_fs *fs = store_fs(s, store);
     char p[PATHBUF];
 
-    if (fs != NULL && s->inst.id[0] != '\0') {
-        staging_path(s, p, sizeof(p), NULL);
+    if (fs != NULL && id[0] != '\0') {
+        app_path(p, sizeof(p), id, ".new");
         (void)rm_tree(fs, p, 0);
     }
+}
+
+/* 有安裝正在收、排著或在換（持有鎖時呼叫）。收到一半（或收齊了沒有 commit）卻很久沒有動靜的不算：送的人不見了，誰來都可以接手 */
+static int inst_busy_locked(const ew_system *s, uint32_t now)
+{
+    const int st = s->inst.state;
+
+    return st == INST_QUEUED || st == INST_RUNNING || ((st == INST_STAGING || st == INST_READY) && (uint32_t)(now - s->inst.last_ms) < EW_INST_IDLE_MS);
+}
+
+/* 接手之前抄下被丟下的暫存是誰的（持有鎖時呼叫）；沒有就是空字串 */
+static int take_stale_locked(const ew_system *s, char id[EW_APP_ID_MAX])
+{
+    const int left = s->inst.state == INST_STAGING || s->inst.state == INST_READY;
+
+    snprintf(id, EW_APP_ID_MAX, "%s", left ? s->inst.id : "");
+    return s->inst.store;
 }
 
 static void set_failed_locked(ew_system *s, const char *op, const char *why)
@@ -236,10 +317,14 @@ static void set_failed_locked(ew_system *s, const char *op, const char *why)
 
 static void fail_staging(ew_system *s, const char *why)
 {
+    char id[EW_APP_ID_MAX];
+    int store;
+
     ew_lock(s);
+    store = take_stale_locked(s, id);
     set_failed_locked(s, "install", why);
     ew_unlock(s);
-    drop_staging(s);
+    drop_staging(s, store, id);
 }
 
 /* 跳過大小是 0 的檔案、把剛收滿的檔案收尾：建空檔、驗 sha256、換下一個。回 0＝正常，-1＝sha256 不對（why 填原因） */
@@ -292,7 +377,8 @@ static int m_begin(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
 {
     ew_pkg_begin *a;
     char why[96] = "";
-    int st, fallback = 0;
+    char old_id[EW_APP_ID_MAX];
+    int st, fallback = 0, old_store;
     const ew_fs *fs;
     uint32_t now = s->p.now_ms(s->p.ctx);
 
@@ -318,17 +404,12 @@ static int m_begin(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
         return reply_error(out, cap, out_len, "no_storage: no storage to install to");
     }
     ew_lock(s);
-    if (s->inst.state == INST_QUEUED || s->inst.state == INST_RUNNING ||
-        (s->inst.state == INST_STAGING && (uint32_t)(now - s->inst.last_ms) < EW_INST_IDLE_MS)) {
+    if (s->inst.state != INST_READY && inst_busy_locked(s, now)) {      /* 收齊了沒有 commit 又來一次 begin：送的人自己重來 */
         ew_unlock(s);
         ew_free(s, a);
         return reply_error(out, cap, out_len, "busy: another install is in progress");
     }
-    ew_unlock(s);
-    if (s->inst.state == INST_STAGING || s->inst.state == INST_READY) {
-        drop_staging(s);                         /* 上一次沒做完、閒置太久的暫存 */
-    }
-    ew_lock(s);
+    old_store = take_stale_locked(s, old_id);    /* 上一次沒做完、閒置太久的暫存 */
     memset(&s->inst.files, 0, sizeof(s->inst.files));
     memcpy(s->inst.files, a->files, sizeof(a->files));
     s->inst.nfiles = a->nfiles;
@@ -346,6 +427,7 @@ static int m_begin(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
     node_sha256_init(&s->inst.sha);
     ew_unlock(s);
     ew_free(s, a);
+    drop_staging(s, old_store, old_id);
     {
         char p[PATHBUF];
         staging_path(s, p, sizeof(p), NULL);
@@ -495,6 +577,7 @@ static int m_commit(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
         ew_unlock(s);
         return reply_error(out, cap, out_len, staging ? "incomplete: not every byte arrived" : "not_started: begin first");
     }
+    s->inst.last_ms = s->p.now_ms(s->p.ctx);
     ew_unlock(s);
     fs = store_fs(s, s->inst.store);
     if (fs == NULL) {
@@ -504,6 +587,15 @@ static int m_commit(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
     if (manifest_matches(s, fs, why, sizeof(why)) != 0) {
         fail_staging(s, why);
         return reply_error(out, cap, out_len, why);
+    }
+    {
+        char neu[PATHBUF], ready[PATHBUF];
+        staging_path(s, neu, sizeof(neu), NULL);
+        app_path(ready, sizeof(ready), s->inst.id, ".ready");
+        if (discard(s, fs, s->inst.id, ".ready") < 0 || fs->rename(fs->ctx, neu, ready) != 0) {      /* 最後一步：從這裡起它是確認過的，斷電也會在下次開機換上 */
+            fail_staging(s, "write_failed: cannot confirm the install");
+            return reply_error(out, cap, out_len, "write_failed: cannot confirm the install");
+        }
     }
     ew_lock(s);
     s->inst.op = OP_INSTALL;
@@ -526,15 +618,16 @@ static int m_commit(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
 static int m_abort(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
 {
     ncbor_w w;
+    char id[EW_APP_ID_MAX];
+    int store;
 
     ew_lock(s);
-    if (s->inst.state == INST_STAGING || s->inst.state == INST_READY) {
+    store = take_stale_locked(s, id);                  /* 排好或正在換上的不能中途取消 */
+    if (id[0] != '\0') {
         s->inst.state = INST_IDLE;
-        ew_unlock(s);
-        drop_staging(s);
-    } else {
-        ew_unlock(s);                                  /* 排好或正在換上的不能中途取消 */
     }
+    ew_unlock(s);
+    drop_staging(s, store, id);
     put_map_begin(&w, out, cap, 1);
     ncbor_w_text(&w, "ok");
     ncbor_w_bool(&w, 1);
@@ -564,7 +657,8 @@ static int find_external(ew_system *s, const char *id, int *src, int *has_prev)
  * 內建 app 不能移除、沒有上一版不能退回、有別的安裝在進行回 busy；排上之後由 ui task 做（ew_install_step）。 */
 int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t err_cap)
 {
-    int src = 0, has_prev = 0;
+    char old_id[EW_APP_ID_MAX];
+    int src = 0, has_prev = 0, old_store;
 
     err[0] = '\0';
     if (!ew_app_id_ok(id)) {
@@ -580,16 +674,18 @@ int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t e
         return -1;
     }
     ew_lock(s);
-    if (s->inst.state == INST_QUEUED || s->inst.state == INST_RUNNING || s->inst.state == INST_STAGING) {
+    if (inst_busy_locked(s, s->p.now_ms(s->p.ctx))) {
         ew_unlock(s);
         snprintf(err, err_cap, "busy: another install is in progress");
         return -1;
     }
+    old_store = take_stale_locked(s, old_id);
     snprintf(s->inst.id, sizeof(s->inst.id), "%s", id);
     s->inst.op = (uint8_t)op;
     s->inst.state = INST_QUEUED;
     s->inst.error[0] = '\0';
     ew_unlock(s);
+    drop_staging(s, old_store, old_id);
     if (s->p.wake != NULL) {
         s->p.wake(s->p.ctx);
     }
@@ -719,53 +815,39 @@ int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_
 
 /* ---- ui task：真正動 app 目錄的三件事 */
 
-static void note(ew_system *s, const char *what, const char *name, const char *version)
+static void note(ew_system *s, const char *what, const char *name, const char *text)
 {
     char title[80], detail[120];
 
     snprintf(title, sizeof(title), "%s %s", what, name);
-    snprintf(detail, sizeof(detail), "%s", version != NULL && version[0] != '\0' ? version : "");
+    snprintf(detail, sizeof(detail), "%s", text != NULL ? text : "");
     ew_system_notify_post(s, "info", title, detail);
 }
 
 static int do_install(ew_system *s, char *why, size_t wc, int *was_update)
 {
     ew_inst *in = &s->inst;
-    char base[PATHBUF], prev[PATHBUF], neu[PATHBUF];
     const ew_fs *fs = store_fs(s, in->store);
     unsigned st;
-    int had;
 
     if (fs == NULL) {
         snprintf(why, wc, "no_storage: the storage went away");
         return -1;
     }
-    snprintf(base, sizeof(base), "apps/%s", in->id);
-    snprintf(prev, sizeof(prev), "apps/%s.prev", in->id);
-    snprintf(neu, sizeof(neu), "apps/%s.new", in->id);
     {
         int src = 0, hp = 0;
         *was_update = find_external(s, in->id, &src, &hp) == 0;
     }
-    had = exists(fs, base);
-    if (had) {
-        if (rm_tree(fs, prev, 0) != 0 || fs->rename(fs->ctx, base, prev) != 0) {
-            snprintf(why, wc, "write_failed: cannot keep the old version");
-            return -1;
-        }
-    }
-    if (fs->rename(fs->ctx, neu, base) != 0) {
-        if (had) {
-            (void)fs->rename(fs->ctx, prev, base);          /* 換不上：原本的放回去 */
-        }
+    if (put_in_place(s, fs, in->id) != 0) {
+        (void)discard(s, fs, in->id, ".ready");              /* 說了失敗就不能在下次開機又裝上 */
         snprintf(why, wc, "write_failed: cannot put the new version in place");
         return -1;
     }
-    for (st = 0; st < EW_STORE_COUNT; ++st) {                /* 一個 app 只住一處：另一個儲存上的複本移掉 */
+    for (st = 0; st < EW_STORE_COUNT; ++st) {                /* 一個 app 只住一處：另一個儲存上的複本移掉（移不掉或在這裡斷電：兩份都是完整的，目錄選版本新的） */
         const ew_fs *other = (int)st != in->store ? store_fs(s, (int)st) : NULL;
         if (other != NULL) {
-            (void)rm_tree(other, prev, 0);
-            (void)rm_tree(other, base, 0);
+            (void)discard(s, other, in->id, ".prev");
+            (void)discard(s, other, in->id, "");
         }
     }
     return 0;
@@ -798,27 +880,31 @@ static int do_rollback(ew_system *s, char *why, size_t wc, int store)
     return 0;
 }
 
-static void do_remove(ew_system *s)
+/* 0＝移除了（*left：有檔案沒刪掉，下次開機再刪），-1＝至少一個儲存上的它還在 */
+static int do_remove(ew_system *s, char *why, size_t wc, int *left)
 {
     unsigned st;
-    char base[PATHBUF], prev[PATHBUF];
 
-    snprintf(base, sizeof(base), "apps/%s", s->inst.id);
-    snprintf(prev, sizeof(prev), "apps/%s.prev", s->inst.id);
     for (st = 0; st < EW_STORE_COUNT; ++st) {
         const ew_fs *fs = store_fs(s, (int)st);
         if (fs != NULL) {
-            (void)rm_tree(fs, prev, 0);                       /* 先刪上一版：中途斷電留下的是還在的 app，不是半個被復原的 */
-            (void)rm_tree(fs, base, 0);
+            const int prev = discard(s, fs, s->inst.id, ".prev");      /* 先丟上一版：中途斷電留下的是還在的 app，不是被放回來的上一版 */
+            const int base = prev >= 0 ? discard(s, fs, s->inst.id, "") : -1;
+            if (base < 0) {
+                snprintf(why, wc, "write_failed: cannot remove the app from the %s storage", k_store_name[st]);
+                return -1;
+            }
+            *left |= prev > 0 || base > 0;
         }
     }
+    return 0;
 }
 
 void ew_install_step(ew_system *s)
 {
     ew_inst *in = &s->inst;
     char why[96] = "", name[40] = "", version[24] = "";
-    int rc = 0, was_update = 0, src = 0, has_prev = 0, was_front = 0;
+    int rc = 0, was_update = 0, src = 0, has_prev = 0, was_front = 0, left = 0;
     int op;
     const ew_app_def *d;
 
@@ -844,10 +930,14 @@ void ew_install_step(ew_system *s)
             snprintf(why, sizeof(why), "not_installed: no such app");
         }
     } else {
-        do_remove(s);
+        rc = do_remove(s, why, sizeof(why), &left);
     }
     if (rc != 0) {
         ew_logf(s, "install: %s %s failed: %s", k_op_name[op], in->id, why);
+        ew_appcat_rescan(s);                               /* 做到一半失敗的也動過資料夾（上一版可能已經丟了）：目錄照現在的樣子 */
+        if (op == OP_REMOVE) {
+            note(s, "沒有移除", name[0] != '\0' ? name : in->id, "儲存寫不進去，它還在");
+        }
         ew_lock(s);
         in->state = INST_FAILED;
         snprintf(in->res_op, sizeof(in->res_op), "%s", k_op_name[op]);
@@ -855,9 +945,6 @@ void ew_install_step(ew_system *s)
         snprintf(in->error, sizeof(in->error), "%s", why);
         in->res_store = -1;
         ew_unlock(s);
-        if (op == OP_INSTALL) {
-            drop_staging(s);
-        }
         ew_apps_notify_changed(s, k_op_name[op], in->id, 0);
         return;
     }
@@ -874,7 +961,7 @@ void ew_install_step(ew_system *s)
     }
     d = ew_app_find(s, in->id);
     if (op == OP_REMOVE) {
-        note(s, "已移除", name[0] != '\0' ? name : in->id, NULL);
+        note(s, "已移除", name[0] != '\0' ? name : in->id, left ? "有檔案沒刪掉，下次開機再刪" : NULL);
     } else if (d != NULL) {
         snprintf(version, sizeof(version), "%s", d->version);
         snprintf(name, sizeof(name), "%s", d->name);
@@ -885,7 +972,7 @@ void ew_install_step(ew_system *s)
                 if (in->perms[p] >= 0) {
                     if (ew_perm_set(s, d, (int)p, in->perms[p]) != 0) {   /* 不能吞掉：權限沒存好，owner 要看得到 */
                         ew_logf(s, "install: permission %s of %s FAILED to save", ew_perm_name((int)p), in->id);
-                        note(s, "權限沒存好", d->name, ew_perm_name((int)p));
+                        note(s, "權限沒存好", d->name, ew_perm_label((int)p));
                     } else {
                         ew_logf(s, "install: permission %s of %s saved", ew_perm_name((int)p), in->id);
                     }

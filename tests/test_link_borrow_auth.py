@@ -62,6 +62,10 @@ class Parse(unittest.TestCase):
             GET_LINE + ', extra="1"',
             "Proxy-Authorization: EdgeWeave " + PARAMS,                                            # parameters without a proof
             'Proxy-Authorization: EdgeWeave node="metalio-1", proof="' + GET_PROOF + '"',          # a probe with a proof
+            GET_LINE + "\n",                                                                       # nothing after the proof, not even a line feed
+            A.probe_line("metalio-1") + "\n",
+            A.probe_line("metalio-1") + ' ',
+            A.probe_line("metalio-1").replace("node=", " node="),
             "X-Other: 1",
             "",
         ]

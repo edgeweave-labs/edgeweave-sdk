@@ -75,6 +75,8 @@ typedef struct {
     unsigned partial_area_pct;        /* 單次局部的改變外框最多佔整頁幾％（spec.partial_area_pct）；0＝預設 50；100 以上＝不限 */
     int clean_fast;                   /* 1＝清殘影的整頁用快速整頁（spec.clean_fast；板子的 display_present_ex 看 node_present.fast） */
     const char *sdk_version;          /* Manifest.sdk_version：編譯這塊板子標頭時的 SDK 版別（gen_board 從 SDK git 短雜湊讀；NULL＝不送）；Hub 只記錄不用於門禁，能力以 caps 宣告為準 */
+    int keeps_picture;                /* 1 = the picture of the panel is kept in flash (the store "fb" and its marker). Decided in one place, board_build.py picture_bytes, which also gives the board the partition for it
+                                       * (EW_HAS_FBSTORE): a screen that lights itself is dark after a restart, so nothing is kept for it, and nothing may be written where there is no room made */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */
@@ -307,10 +309,13 @@ typedef struct {
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
     int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */
     /* 傳輸層一個 frame 的 payload 上限（BLE 這種小 MTU 用）：回 0 就用預設 NODE_MY_MAX_RX。
-     * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）。回傳值不得小於 14（契約下限）。 */
+     * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）；宣告的還會切到 net_recv 一次收得下一整筆（NODE_IN_BYTES）為止。回傳值不得小於 14（契約下限）。 */
     uint16_t (*transport_max_frame)(void *ctx);                                     /* 可為 NULL */
     /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
     void (*deep_sleep)(void *ctx, uint32_t seconds);
+    /* Wait without sleeping: the RAM stays, returns after ms (it may return earlier). Only a node that sleeps (config.deep) and can be updated needs it: between two rounds of an image that is on trial (node_config.trial_awake_s).
+     * NULL = the platform cannot wait: those rounds follow each other at once and there are only a few of them (NODE_TRIAL_ROUNDS). */
+    void (*wait_ms)(void *ctx, uint32_t ms);
     void (*log)(void *ctx, const char *line);                                         /* 可為 NULL。不要把金鑰或密碼寫進去 */
     /* 有線待命（A，可為 NULL）：USB 接著時不深睡，改在 wired_wait 裡等喚醒。
      * wired_present：1＝USB host 在（供電與列舉都在）。wired_wait：等 timeout_ms，
@@ -447,6 +452,9 @@ typedef struct {
     const uint8_t *key;               /* 每個節點一把的金鑰（HMAC 模式）；NULL＝用明文 token（只給本機 Hub） */
     size_t key_len;
     const char *token;
+    int trust_unproven_hub;           /* A node without a key has a peer that proved nothing: whoever answers at the Hub's address. It is not told about, and not given, the methods that write firmware or
+                                       * belong to Debug Mode (sys.firmware begin/chunk/finish/abort/restart/rescue; sys.debug all but status); the device itself still calls them (a local call).
+                                       * 1 = give them to that peer all the same: a simulation or a test on this machine, which says so here. Without meaning on a node with a key. Default 0. */
     int deep;                         /* node.sleep 的 deep：1＝真的會睡、由「醒了」驅動 */
     int awake_forever;                /* 1＝不睡、也不發「醒了」，連著等指令（Linux 版當 C 版模擬節點用）；連線結束才返回 */
     uint32_t wait_ms;                 /* 醒來後等 app 回 show／hint 的時間（預設 20000） */
@@ -474,6 +482,10 @@ typedef struct {
      * 證據在 trial_windows 個不同的同步窗口（net_window）出現就做一次計畫內的重開機（plat.restart，會經過試開機 log 的收尾），bootloader 就退回舊版；不看時間，也不數輪數。
      * trial_windows＝0 （預設）＝不退回，行為和以前一樣。平台沒有 ota_info／ota_mark_valid（沒有回滾機制）也不會生效。 */
     uint32_t trial_windows;
+    /* An image on trial does not sleep (a node that sleeps, config.deep): the wake is a restart, and the bootloader answers it with the old image, so one round that failed, for whatever reason, would decide about it. It stays
+     * awake and tries again every backoff_base_s, for at most this many seconds of the trial (default 600: what it costs the battery), or until trial_windows said so. Then it goes back by a planned restart, with the reason in
+     * the log (NODE_TRIAL_BACK_TAG). 0 = after the first round that failed. */
+    uint32_t trial_awake_s;
 } node_config;
 
 void node_config_defaults(node_config *cfg);
@@ -507,10 +519,12 @@ typedef struct {
 #endif
 #define NODE_STATE_LEN 12u               /* the state blob (store "state") */
 #define NODE_MY_MAX_RX 1024u
+#define NODE_IN_BYTES 512u               /* what net_recv is given at most. A carriage of whole records (transport_max_frame) needs room for its largest record in it, so the payload the node announces there is at most
+                                          * NODE_IN_BYTES - 6 (session_start): 506, exactly what an ATT_MTU of 512 carries. A byte stream does not care. */
 #define NODE_TONE_HZ_MIN 20
 #define NODE_TONE_HZ_MAX 20000
 #define NODE_TONE_MS_MAX 2000            /* 阻塞的：連線上的其他事要等它，所以不讓一次響太久 */
-#define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和 sim/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
+#define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和平台 hostnode/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
 #define NODE_LOG_TEXT_BYTES 2400u        /* 一次回覆的文字量上限（BLE 上每 ~500 bytes 一個 indication，別放太大） */
 #ifndef NODE_FB_MAX
 #define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */
@@ -556,7 +570,7 @@ struct node {
     uint8_t rx[NODE_MY_MAX_RX + 3u];
     uint16_t pending[NODE_MSG_WINDOW];
     bl_msg_client client;
-    uint8_t in[512];
+    uint8_t in[NODE_IN_BYTES];
     size_t in_len, in_off;
     int opened, finished;
     int peer_ok;                          /* this session's peer may command the node: it proved the key (do_auth), or the node has none (cfg.key == NULL, the token mode of a local Hub).
@@ -628,6 +642,8 @@ struct node {
     uint32_t trial_bad;                               /* 這一次開機、映像還在試用的期間，出現證據的同步窗口數（RAM；開機歸零） */
     uint32_t trial_window;                            /* the window the last counted evidence was in (net_window) */
     int trial_why;                                    /* what the last counted evidence was about (NODE_TRIAL_WHY_*): the reason the log carries when the image goes back */
+    uint32_t trial_t0;                                /* when the trial began (node_init): what trial_awake_s counts from */
+    uint32_t trial_rounds;                            /* rounds of a sleeping node on trial that did not reach the Hub */
     uint32_t trial_seq;                               /* without net_window every round is its own window: a number that is different each time */
     int fw_pending;                                  /* 跑的是剛更新來的映像、還沒標成有效（node_init 從 ota_info 讀一次，ota_mark_valid 之後清掉）：node_ota_view.pending_verify */
     char ota_to[32];                  /* 這一次推送的目標版本（begin 帶的 version） */
@@ -658,7 +674,7 @@ struct node {
 
 /* How many bytes the framebuffer of this board needs: width*height (one byte per pixel), plus the room of the panel picture in RAM: the packed frame the next present is compared with (1, 2, 4 or
  * 8 bits per pixel by the size of the palette) and the staging copy a flush writes to the store (the same frame and the ghost ledger). Without the extra bytes there is no baseline (every present
- * is a full refresh) and the picture does not survive a sleep. A platform normally puts this block in PSRAM. */
+ * is a full refresh) and the picture does not survive a sleep. A board that keeps no picture (keeps_picture = 0) needs width*height only. A platform normally puts this block in PSRAM. */
 size_t node_fb_needed(const node_board *board);
 
 /* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX；自己發光的螢幕加上 plat.display_rows 可以只給幾列）。沒有螢幕的板子（screen_cap_id 是 NULL）給 NULL、0。
@@ -706,6 +722,8 @@ uint32_t node_rounds_ok(node *n);
 /* The owner's answer to "the new image has not been to the Hub yet" (the system layer's sys.update.accept and revert): accept marks the image valid now (plat.ota_mark_valid) and it is no longer on trial; revert restarts at
  * once (plat.restart, through the trial boot log) so the bootloader goes back to the old image. Both return 0, or -1 (nothing done) when the image is not on trial or the platform has no way to do it. Called from the ui task. */
 int node_trial_accept(node *n);
+/* 1 while the running image is on trial (new, not marked valid): any restart sends it back, and waking from a deep sleep is one. For the power policy (ew_power_input.trial). Any task may call it. */
+int node_on_trial(node *n);
 int node_trial_revert(node *n);
 /* Why the image that was on trial went back, as the old image reads it after the rollback. The new image writes one line before its planned restart ("trial: back why=<word> ...": NODE_TRIAL_BACK_TAG); this reads the
  * trial boot log (plat.trial_read: whatever the Hub has not acknowledged yet) and returns that word: 1 with the word in why (a short NUL-ended string, cap at least 8) and the trial's id (the log's, to remember that this

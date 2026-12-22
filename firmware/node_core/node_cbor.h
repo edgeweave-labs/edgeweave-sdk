@@ -20,6 +20,8 @@ void ncbor_w_textn(ncbor_w *w, const char *s, size_t n);
 /* Bytes that are meant to be text but were not made here: a line of a log out of a ring buffer, out of flash, out of a record a crash left. A CBOR text is UTF-8, and a reader that checks it refuses the whole
  * message for one byte that is not. Every byte that is not part of a well-formed UTF-8 sequence is written as '?'; the length stays n. */
 void ncbor_w_text_lossy(ncbor_w *w, const char *s, size_t n);
+/* How many bytes of a text of n bytes to keep when only max fit: never a part of a character. */
+size_t ncbor_text_cut(const char *s, size_t n, size_t max);
 void ncbor_w_bytes(ncbor_w *w, const uint8_t *b, size_t n);
 /* 只寫 bytes 的標頭（內容由呼叫端另外送出） */
 void ncbor_w_bytes_head(ncbor_w *w, size_t n);

@@ -7,7 +7,7 @@
  *   down, up           the input task: the rescue key goes down or up, at the time the clock says
  *   other              the input task: another key goes down
  *   step               the ui task looks at the hold (ew_rescue_step), now
- *   late <ms>          the ui task looks at the hold as its step does: the step began <ms> ago and was busy since (it took the time when it began)
+ *   late <ms>          the same at the end of a step that was busy for <ms> (it is given nothing of the time at which the step began)
  *   quit
  * Every line: how often the factory image was asked for, whether a hold is being counted, and how long the ui task would wait.
  */
@@ -59,9 +59,9 @@ int main(void)
         } else if (!strcmp(cmd, "other")) {
             ew_rescue_key(&S, KEY - 1, EW_KEY_DOWN, clock_ms);
         } else if (!strcmp(cmd, "step")) {
-            ew_rescue_step(&S, clock_ms);
+            ew_rescue_step(&S);
         } else if (!strcmp(cmd, "late")) {
-            ew_rescue_step(&S, clock_ms - (uint32_t)v);
+            ew_rescue_step(&S);
         } else {
             break;
         }

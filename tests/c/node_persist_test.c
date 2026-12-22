@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 /*
  * node-persist-test: how node_core keeps the picture of the panel (RAM baseline, deferred store, marker) on a fake platform.
- * The board is the SDK's own fixture (tests/fixtures/boards/test-epaper-mono.toml), nothing is connected. The flash store (key -> bytes) lives
+ * The board is the SDK's own fixture (tests/fixtures/boards/test-epaper-mono.toml; node-persist-lit-test: test-solo.toml, a screen that lights itself), nothing is connected. The flash store (key -> bytes) lives
  * outside the node, so a "boot" command makes a new node on top of the same store, the way a reboot does.
  * Reads commands from stdin, prints one JSON line per command (and one per store write, panel refresh and log line) for tests/test_node_persist.py:
  *   boot                    a new node on the current store (a reboot)
@@ -18,6 +18,8 @@
  *   hook_show <hex>         when the next write of "fb" starts, a show happens (a present racing the flush)
  *   step <ms>               the fake clock advances this much on every read
  *   no_room                 the next boot gives the node only width*height bytes
+ *   deep <0|1>              the next boot is a node that sleeps between two rounds (1), its RAM gone afterwards, or one that stays awake (0, the default)
+ *   px <x> <y>              one pixel of the framebuffer
  *   quit
  */
 #include <stdio.h>
@@ -39,7 +41,7 @@ static node N;
 static uint8_t *FB;
 static size_t fb_bytes;
 static entry STORE[MAXKEYS], AT_PRESENT[MAXKEYS];
-static int have_at_present, lock_depth, fail_fb, no_room, in_hook;
+static int deep, have_at_present, lock_depth, fail_fb, no_room, in_hook;
 static uint32_t clock_ms, step_ms = 1u;
 static int gets_fb, puts_fb, puts_state, puts_mark, presents;
 static char hook_hex[8192];
@@ -185,7 +187,8 @@ static void boot(void)
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "persist-test";
     cfg.token = "";
-    cfg.awake_forever = 1;
+    cfg.deep = deep;
+    cfg.awake_forever = !deep;
     cfg.fw_version = "persist-test";
     memset(&plat, 0, sizeof(plat));
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
@@ -208,7 +211,7 @@ static size_t packed_bytes(void)
 {
     size_t px = (size_t)EDGEWEAVE_BOARD.scene.width * (size_t)EDGEWEAVE_BOARD.scene.height;
 
-    return (px + 7u) / 8u;             /* the fixture is 1 bit per pixel */
+    return (px * bpp_of(&EDGEWEAVE_BOARD) + 7u) / 8u;
 }
 
 int main(void)
@@ -258,6 +261,13 @@ int main(void)
             int rc = node_run_cycle(&N);
 
             jbegin("cycle"); printf(",\"rc\":%d", rc); jend();
+        } else if (sscanf(line, "deep %d", &deep) == 1) {
+            jbegin("deep"); jend();
+        } else if (strncmp(line, "px ", 3) == 0) {
+            int x = 0, y = 0;
+
+            (void)sscanf(line + 3, "%d %d", &x, &y);
+            jbegin("px"); printf(",\"v\":%d", FB[y * EDGEWEAVE_BOARD.scene.width + x]); jend();
         } else if (strcmp(line, "compare") == 0) {
             entry *fb = find(STORE, "fb", 0);
             size_t pk = packed_bytes(), led = node_ghost_bytes(&N.ghost);
@@ -276,7 +286,7 @@ int main(void)
             jbegin("store");
             printf(",\"fb_len\":%d,\"mark\":%d,\"gets_fb\":%d,\"puts_fb\":%d,\"puts_state\":%d,\"puts_mark\":%d,\"presents\":%d,\"pending\":%d,\"stale\":%d,\"panel_unsure\":%d",
                    fb != NULL ? fb->len : -1, mk != NULL ? mk->data[0] : -1, gets_fb, puts_fb, puts_state, puts_mark, presents, N.persist_dirty, N.store_stale, N.panel_unsure);
-            printf(",\"packed\":%u", (unsigned)packed_bytes());
+            printf(",\"packed\":%u,\"needed\":%u", (unsigned)packed_bytes(), (unsigned)node_fb_needed(&EDGEWEAVE_BOARD));
             jend();
         } else if (strncmp(line, "fail_fb ", 8) == 0) {
             fail_fb = atoi(line + 8);

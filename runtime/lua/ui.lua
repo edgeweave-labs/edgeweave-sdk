@@ -795,12 +795,14 @@ function U.load_widgets(widget)
   return out
 end
 
--- 小工具的「更新時間」小字：超過 30 分鐘沒更新才標（at 是 Unix 秒）；遠端而主機離線一律標。回傳字串或 nil。
+-- 小工具的「更新時間」小字：超過 30 分鐘沒更新才標（at 是 Unix 秒）；遠端而主機離線一律標。不是今天的（或不知道今天是哪天）就帶日期：昨晚的「23:40」不能看起來像今天的。回傳字串或 nil。
 function U.stamp_text(entry, now, tz_min, hub_up)
   if not entry.at or entry.at <= 0 then return nil end
   local stale = now and (now - entry.at) > 1800
   if not stale and not (entry.remote and not hub_up) then return nil end
-  local t = (entry.at + (tz_min or 0) * 60) % 86400
+  local off = (tz_min or 0) * 60
+  if not now or (now + off) // 86400 ~= (entry.at + off) // 86400 then return U.stamp(entry.at, tz_min or 0) .. " 的資料" end
+  local t = (entry.at + off) % 86400
   return string.format("%d:%02d 的資料", t // 3600, (t % 3600) // 60)
 end
 

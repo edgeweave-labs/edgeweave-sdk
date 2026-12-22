@@ -97,6 +97,16 @@ int ew_usb_calling(const ew_system *s)
     return s->usb != NULL && s->usb->calling;
 }
 
+int ew_usb_set_calling(ew_system *s, int calling)
+{
+    const int was = ew_usb_calling(s);
+
+    if (s->usb != NULL) {
+        s->usb->calling = calling;
+    }
+    return was;
+}
+
 static int allowed(const ew_system *s)
 {
     return s->p.debug != NULL && s->p.debug->state(s->p.ctx) == EW_DBG_USB;
@@ -716,9 +726,9 @@ static void run_job(ew_system *s, struct ew_usb *u)
         u->rep_cap = u->rep != NULL ? need : 0u;
     }
     if (u->rep != NULL) {
-        u->calling = 1;
+        (void)ew_usb_set_calling(s, 1);
         n = run_call(s, u, &err);
-        u->calling = 0;
+        (void)ew_usb_set_calling(s, 0);
     }
     if (n > 0u) {
         put_head(u->rep);

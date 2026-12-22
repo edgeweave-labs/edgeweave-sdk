@@ -77,7 +77,7 @@ int ew_system_start(ew_system *s)
 {
     const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
     ew_res_start(s);                       /* 24 小時電源帳：讀回上次存的 */
-    ew_install_recover(s);                 /* 上次安裝、退回中斷留下的 .new、.swap：先收拾，掃描才看得到一致的樣子 */
+    ew_install_recover(s);                 /* 上次安裝、退回、移除中斷留下的資料夾（install.c）：先收拾，掃描才看得到一致的樣子 */
     ew_appcat_scan(s);                     /* 內建的、SD 卡的、內建儲存的 app：同一支解析器、同一張目錄 */
     if (ew_app_find(s, home) == NULL) {
         return -1;
@@ -941,7 +941,7 @@ void ew_system_step(ew_system *s)
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
         handle_event_measured(s, &e);
     }
-    ew_rescue_step(s, now);
+    ew_rescue_step(s);
     ew_camera_step(s);                      /* a camera shot: ask the driver how it goes and tell the app when it ended (only a board with a camera) */
     ew_mic_step(s);                         /* a recording: take the samples that came and tell the app (only a board with a microphone) */
     ew_speaker_step(s);                     /* a playback: when it ended, tell the app and let its bytes go (only a board with a speaker) */
@@ -954,6 +954,7 @@ void ew_system_step(ew_system *s)
     ew_wifi_run(s);                         /* net.wifi：排著的掃描或加入在這裡做（阻塞到平台回來） */
     ew_app_minute_tick(s);                  /* 整分鐘：minute 事件與狀態列 */
     ew_settings_note_boot(s, now);
+    ew_store_flush(s, 0);                   /* weave.store 上次沒存成的：到了再試的時間就在這裡試（沒有事件也會試） */
     ew_update_step(s);                      /* 更新的進度記下來、結果還沒給人看就帶出來 */
     ew_res_step(s, now);                    /* 電源取樣（至多每 5 分鐘）與背景量測（有人要資料、而且沒鎖定時，一輪一項） */
     if (s->fg_kind == EW_FG_APP && ew_apphost_subscribed(s, "sense.battery") &&
@@ -997,6 +998,7 @@ int ew_system_wait_ms(ew_system *s)
         w = min_wait(w, rt_timeout_ms(s->rt));
     }
     w = min_wait(w, ew_settings_boot_wait_ms(s, now));
+    w = min_wait(w, ew_store_wait_ms(s, now));
     w = min_wait(w, ew_res_wait_ms(s));
     w = min_wait(w, ew_res_power_wait_ms(s));
     w = min_wait(w, ew_app_minute_wait_ms(s));

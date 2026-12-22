@@ -7,6 +7,7 @@
  *   call <method> <hex>  sys.install as the Hub calls it: the answer, as hex
  *   remote               a picture from the Hub: is it drawn
  *   info | log | screen  what the host says; the log lines since the last time; the rows of the last picture (one digit per pixel) and how many pictures were sent
+ *   full 0|1             1 = the store of the node refuses to write
  *   reboot               power off and on: memory gone, flash and store kept
  * The app's task has a stack of its own of STACK bytes with nothing behind it: running over the end is a crash, as on the device.
  *   cut <n>              the power fails at the n-th flash operation from now (that one and all after it do nothing) */
@@ -90,10 +91,14 @@ static int p_get(void *c, const char *key, void *b, size_t cap)
     }
     return -1;
 }
+static int store_full;
+static unsigned store_tries;
 static int p_put(void *c, const char *key, const void *b, size_t n)
 {
     unsigned i;
     (void)c;
+    ++store_tries;
+    if (store_full) { return -1; }
     for (i = 0; i < 8; ++i) {
         if (kv[i].key[0] == '\0' || strcmp(kv[i].key, key) == 0) { snprintf(kv[i].key, sizeof(kv[i].key), "%s", key); memcpy(kv[i].v, b, n); kv[i].n = n; return 0; }
     }
@@ -297,6 +302,9 @@ int main(int argc, char **argv)
             printf("{\"pictures\":%u,\"px\":\"", pictures);
             for (i = 0; i < W * H; ++i) { putchar('0' + screen[i]); }
             printf("\"}\n");
+        } else if (strcmp(cmd, "full") == 0) {
+            store_full = atoi(a);
+            printf("{\"tries\": %u}\n", store_tries);
         } else if (strcmp(cmd, "reboot") == 0) {
             S = NULL;
             mem_used = 0;                                            /* what was allocated is lost with the power (leaked here on purpose) */

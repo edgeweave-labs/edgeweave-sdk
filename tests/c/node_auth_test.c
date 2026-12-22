@@ -7,7 +7,11 @@
  *   noack      does not know the key: does not even ACK the hello, and sends the requests instead
  *   badproof   does not know the key: ACKs the hello, sends the requests and then a challenge with a wrong proof
  *   nokey      the node has no key (the token mode of a local Hub): the requests come after the manifest was accepted
+ *   nokey_open the same, and the node was told to let a peer without a proof write firmware and use Debug Mode (node_config.trust_unproven_hub: a simulation, a test)
  * The requests: sys.debug.enable, sys.firmware.begin, sys.log.tail, sys.install.begin (the system layer's), a reply to a call the node never made, and a data point.
+ * With several modes (argv[2], ...) the same node runs one round after the other, each with its own peer, all of them with or without a key as the first one says; what is counted is the last round.
+ * records=N (argv[1] before the mode): the link is a carriage of whole records like Bluetooth's: it says it carries payloads of N bytes, hands out one record a receive, and ends when one does not fit;
+ * and the data point is one of 1500 bytes, so the largest frames do come.
  * Prints one JSON line for tests/test_node_auth.py: what the round ended as, how often the platform was asked to do each thing, and how many replies the peer got.
  */
 #include <stdio.h>
@@ -18,7 +22,7 @@
 
 #include BOARD_HEADER
 
-enum { GOOD, NOPROOF, NOACK, BADPROOF, NOKEY };
+enum { GOOD, NOPROOF, NOACK, BADPROOF, NOKEY, NOKEY_OPEN };
 
 static node N;
 static int MODE;
@@ -34,7 +38,11 @@ static uint8_t H_rxbuf[4096], H_msg[1u << 15];
 static size_t H_msg_len;
 static uint16_t H_seq, H_node_max_rx, H_next_id;
 static int H_closed, H_said_hello, H_sent;
+static uint16_t H_carries;
+static size_t H_largest;
 static unsigned replies, debug_enables, ota_begins, log_tails, ext_calls, data_points;
+static uint8_t manifest[4096];
+static size_t manifest_len;
 
 static void h_frame(uint8_t ch, uint8_t opcode, const uint8_t *p, size_t n)
 {
@@ -124,6 +132,14 @@ static void h_requests(void)
     ncbor_w_text(&w, "id"); ncbor_w_uint(&w, 1);
     ncbor_w_text(&w, "ok"); ncbor_w_bool(&w, 1);
     h_deliver(WEAVE_TOPIC_RPC_REPLY, a, w.len);
+    if (H_carries != 0u) {
+        static uint8_t big[1500], pad[1480];
+
+        ncbor_w_init(&w, big, sizeof(big)); ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "pad"); ncbor_w_bytes(&w, pad, sizeof(pad));
+        h_deliver(WEAVE_TOPIC_DATA_FIRST, big, w.len);
+        return;
+    }
     h_deliver(WEAVE_TOPIC_DATA_FIRST, EMPTY, sizeof(EMPTY));       /* a data point of some other node */
 }
 
@@ -169,6 +185,7 @@ static void h_on_message(void)
         return;
     }
     h_ack(h.id);
+    if (h.topic == WEAVE_TOPIC_MANIFEST && pl <= sizeof(manifest)) { memcpy(manifest, p, pl); manifest_len = pl; }
     if (h.topic == WEAVE_TOPIC_MANIFEST && !H_sent) { h_requests(); }   /* a peer that was let in (good, nokey) */
 }
 
@@ -232,12 +249,18 @@ static int p_recv(void *c, uint8_t *b, size_t cap, int t)
         return H_closed ? 0 : NODE_RECV_TIMEOUT;
     }
     n = H_out_len - H_out_off;
+    if (H_carries != 0u) {
+        n = 3u + (((size_t)H_out[H_out_off + 1u] << 8) | H_out[H_out_off + 2u]);
+        if (n > cap) { return -1; }
+        if (n > H_largest) { H_largest = n; }
+    }
     if (n > cap) { n = cap; }
     memcpy(b, H_out + H_out_off, n);
     H_out_off += n;
     return (int)n;
 }
 
+static uint16_t p_carries(void *c) { (void)c; return H_carries; }
 static void p_close(void *c) { (void)c; }
 static uint32_t p_now(void *c) { (void)c; clock_ms += 1u; return clock_ms; }
 static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); return 0; }
@@ -278,21 +301,33 @@ static int p_ext(void *c, const char *kind, const char *method, const uint8_t *a
 
 static void p_remote_data(void *c, uint64_t source, uint16_t topic, const uint8_t *cbor, size_t len) { (void)c; (void)source; (void)topic; (void)cbor; (void)len; ++data_points; }
 
+static int mode_of(const char *name)
+{
+    static const char *const NAMES[] = {"good", "noproof", "noack", "badproof", "nokey", "nokey_open"};
+    int i;
+
+    for (i = 0; i < 6; ++i) {
+        if (strcmp(name, NAMES[i]) == 0) { return i; }
+    }
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
-    static const char *const NAMES[] = {"good", "noproof", "noack", "badproof", "nokey"};
     const size_t need = node_fb_needed(&EDGEWEAVE_BOARD);
     uint8_t *fb = (uint8_t *)calloc(1, need);
     node_config cfg;
     node_platform plat;
     int i, rc;
 
-    MODE = -1;
-    for (i = 0; i < 5; ++i) {
-        if (argc > 1 && strcmp(argv[1], NAMES[i]) == 0) { MODE = i; }
+    if (argc > 1 && strncmp(argv[1], "records=", 8) == 0) {
+        H_carries = (uint16_t)atoi(argv[1] + 8);
+        --argc;
+        ++argv;
     }
+    MODE = mode_of(argc > 1 ? argv[1] : "");
     if (MODE < 0 || fb == NULL) {
-        fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey\n", argv[0]);
+        fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey|nokey_open\n", argv[0]);
         return 2;
     }
     memset(&plat, 0, sizeof(plat));
@@ -301,23 +336,33 @@ int main(int argc, char **argv)
     plat.ota_begin = p_ota_begin; plat.ota_write = p_ota_write; plat.ota_finish = p_ota_finish; plat.ota_abort = p_ota_abort; plat.ota_info = p_ota_info;
     plat.log_tail = p_log_tail; plat.debug_status = p_dbg_status; plat.debug_enable = p_dbg_enable; plat.debug_disable = p_dbg_disable;
     plat.ext_call = p_ext; plat.remote_data = p_remote_data;
+    if (H_carries != 0u) { plat.transport_max_frame = p_carries; }
     node_config_defaults(&cfg);
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "auth-test";
     cfg.token = "";
     cfg.fw_version = "auth-test";
     cfg.deep = 1;
-    if (MODE != NOKEY) {
+    if (MODE != NOKEY && MODE != NOKEY_OPEN) {
         cfg.key = KEY;
         cfg.key_len = sizeof(KEY);
     }
+    cfg.trust_unproven_hub = MODE == NOKEY_OPEN;
     if (node_init(&N, &cfg, &plat, fb, need) != 0) {
         fprintf(stderr, "init failed\n");
         return 4;
     }
     rc = node_run_cycle(&N);
-    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u}\n",
-           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points);
+    for (i = 2; i < argc; ++i) {
+        MODE = mode_of(argv[i]);
+        replies = debug_enables = ota_begins = log_tails = ext_calls = data_points = 0u;
+        manifest_len = 0u;
+        rc = node_run_cycle(&N);
+    }
+    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"largest\":%u,\"max_rx\":%u,\"manifest\":\"",
+           rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points, (unsigned)H_largest, (unsigned)H_node_max_rx);
+    for (i = 0; i < (int)manifest_len; ++i) { printf("%02x", manifest[i]); }
+    printf("\"}\n");
     free(fb);
     return 0;
 }

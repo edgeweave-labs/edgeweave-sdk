@@ -9,7 +9,13 @@
 // A write without encryption is answered INSUFFICIENT_AUTHENTICATION (the central, BlueZ, encrypts and retries). Indications are only sent on an encrypted link.
 //
 // Threads: NimBLE runs its own task; the callbacks only put frames in a queue and record state. The real sending and receiving is done in the application's task (ew_ble_send_stream, ew_ble_recv_stream
-// and their pump); shared state goes through a mutex. RELIABLE only (Control + Reliable Data); the Realtime characteristic is not opened.
+// and their pump). What describes the link (g_conn, the subscriptions, g_link_gen) and the two queues change together, under g_lock: the callbacks of the link's life (connect, disconnect, subscribe) take it,
+// and whoever sends or receives does it in the same hold in which it looked at the link. g_staging and g_session_gen are the application's task's alone.
+// The one callback that must never take g_lock is NOTIFY_TX (see there). The others may: NimBLE calls them without its own lock, and nobody holds g_lock while waiting.
+//
+// A session belongs to the link it began on (g_session_gen, set by its first send or receive). NimBLE's task sees at once that a central went and another one came; the application finds out at its next
+// call. That call fails, and so does every one after it until ew_ble_reset_stream ends the session: what was agreed on with the first central (the session, the proof of the key) never meets the second,
+// also when there was no moment without a connection. tests/test_ble_gatt.py runs the change at every place where it can come in. RELIABLE only (Control + Reliable Data); the Realtime characteristic is not opened.
 #include "ew_ble_gatt.h"
 
 #include <cstdio>
@@ -54,7 +60,7 @@ static const ble_uuid128_t kRelUuid =
 
 constexpr const char *kTag = "ew_ble";
 constexpr uint16_t kNoConn = 0xffff;
-constexpr size_t kMaxFrame = 512 + 16;  // ATT 上限 512 的餘裕；實際以連線 MTU 為準
+constexpr size_t kMaxFrame = EW_BLE_RECORD_MAX - 3;  // ATT 上限 512 的餘裕；實際以連線 MTU 為準
 // 接收佇列要裝得下 Hub 一次送來的量：一塊 OTA 是 8 個 frame（hub/firmware.py FRAMES_PER_CHUNK），app 的 show 再 3–4 個，
 // 主迴圈忙的時候（flash 寫入、畫面渲染、送出佇列塞車）這些會一起堆在這裡。8 格時 2026-11-19 的 OTA 兩次都溢位掉 frame
 // （write-without-response 沒有任何錯誤回報），Reliable session 看到 seq 斷號就 RESET。每格 ~530 bytes，24 格約 12.7 KB。
@@ -70,19 +76,21 @@ constexpr uint16_t kDefaultSupervision = 400;  // 4 s
 struct Frame {
   uint8_t channel;
   uint16_t len;
-  uint8_t bytes[512 + 16];
+  uint8_t bytes[kMaxFrame];
 };
 
 ew_ble_mem g_mem = {};          // the numbers of the last start (ew_ble_mem_report)
 ew_ble_cfg g_cfg = {};          // what the board asked for (a copy; the name string is the board's and must stay valid)
 bool g_up = false;              // NimBLE is running
 volatile bool g_host_left_run = true;  // the host task is out of nimble_port_run and is deleting itself (NimBLE task writes, ew_ble_deinit reads)
-uint16_t g_conn = kNoConn;
+volatile uint16_t g_conn = kNoConn;
 bool g_sub_ctrl = false;
 bool g_sub_rel = false;
 volatile bool g_indicate_busy = false;  // NimBLE task 與主迴圈都會碰：只做單純讀寫，不拿鎖
 bool g_adv_wanted = false;
-uint32_t g_link_gen = 0;         // 每次 central 連上就加一：待命時用來分辨「是不是一條新的 link」       // 想不想被連：ensure_adv／開機設 true，shutdown 設 false；斷線後照它決定要不要重開廣播
+                                 // 想不想被連：ensure_adv／開機設 true，shutdown 設 false；斷線後照它決定要不要重開廣播
+volatile uint32_t g_link_gen = 0;  // 每次 central 連上就加一：分辨「是不是一條新的 link」；0＝還沒有人連過
+uint32_t g_session_gen = 0;      // 應用端這個 session 用的是哪一條 link（g_link_gen）；0＝還沒開始
 uint16_t g_ctrl_val = 0;
 uint16_t g_rel_val = 0;
 volatile uint32_t g_rx_lost = 0;      // 接收佇列滿了、被拒收的 frame 累計（只增不減；NimBLE task 寫、node task 讀）
@@ -116,6 +124,23 @@ bool link_encrypted(uint16_t conn) {
 }
 
 bool link_encrypted_locked() { return link_encrypted(g_conn); }
+
+// The link of the running session is still there. The first call of a session takes the link that is there now.
+bool session_link_locked() {
+  if (g_conn == kNoConn) {
+    return false;
+  }
+  if (g_session_gen == 0) {
+    g_session_gen = g_link_gen;
+  }
+  return g_session_gen == g_link_gen;
+}
+
+// The application's side of a session is over: half a record is dropped and the next call takes whatever link there is then.
+void end_session() {
+  g_staging_len = 0;
+  g_session_gen = 0;
+}
 
 void pump_tx_locked() {
   if (g_indicate_busy || g_conn == kNoConn) {
@@ -171,30 +196,36 @@ int gap_event(struct ble_gap_event *event, void *) {
   switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
       if (event->connect.status == 0) {
+        xSemaphoreTake(g_lock, portMAX_DELAY);
         g_conn = event->connect.conn_handle;
-        g_link_gen++;
+        g_link_gen = g_link_gen + 1 != 0 ? g_link_gen + 1 : 1;
+        xSemaphoreGive(g_lock);
         ESP_LOGI(kTag, "central connected");
-        request_fast_interval(g_conn);
+        request_fast_interval(event->connect.conn_handle);
       } else {
         readvertise_if_wanted();
       }
       return 0;
     case BLE_GAP_EVENT_DISCONNECT:
+      xSemaphoreTake(g_lock, portMAX_DELAY);
       g_conn = kNoConn;
       g_sub_ctrl = g_sub_rel = false;
       g_indicate_busy = false;
-      g_staging_len = 0;
       xQueueReset(g_rx);
       xQueueReset(g_tx);
+      xSemaphoreGive(g_lock);
+      xSemaphoreGive(g_wake);                   // whoever waits for a frame or for room does not wait for the rest of its time
       ESP_LOGI(kTag, "disconnected, reason=%d", event->disconnect.reason);
       readvertise_if_wanted();
       return 0;
     case BLE_GAP_EVENT_SUBSCRIBE:
+      xSemaphoreTake(g_lock, portMAX_DELAY);
       if (event->subscribe.attr_handle == g_ctrl_val) {
         g_sub_ctrl = event->subscribe.cur_indicate != 0;
       } else if (event->subscribe.attr_handle == g_rel_val) {
         g_sub_rel = event->subscribe.cur_indicate != 0;
       }
+      xSemaphoreGive(g_lock);
       return 0;
     case BLE_GAP_EVENT_NOTIFY_TX:
       // 這裡絕對不能拿 g_lock：ble_gatts_indicate_custom 會在「呼叫它的 task」裡同步發一次 NOTIFY_TX
@@ -463,7 +494,7 @@ bool ew_ble_init(const ew_ble_cfg *cfg) {
   g_conn = kNoConn;
   g_sub_ctrl = g_sub_rel = false;
   g_indicate_busy = false;
-  g_staging_len = 0;
+  end_session();
   g_adv_wanted = false;
   if (nimble_port_init() != ESP_OK) {          // the controller's own allocations fail with an error, not an abort: nothing is left running
     return fail(EW_BLE_ERR_STACK, "nimble_port_init failed");
@@ -570,6 +601,30 @@ bool ew_ble_wait_link(int timeout_ms) {
   return false;
 }
 
+// 送一個 frame 進送出佇列；塞車就等一下再塞（放開 mutex 讓 NimBLE 的確認回來清出空間，最多等 2 秒）。0＝進去了，-1＝link 沒了、換人了或真的塞爆（呼叫端當作傳輸錯誤，核心會 RESET／重試）。
+// 看 link 和放進佇列在同一次持鎖裡：放進去的一定是這個 session 的 link，link 沒了佇列由 DISCONNECT 清掉。
+static int queue_frame(const Frame &f) {
+  for (int waited_ms = 0;; waited_ms += 20) {
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    const bool mine = session_link_locked();
+    bool in = false;
+    if (mine) {
+      if (waited_ms > 0) {
+        pump_tx_locked();  // 回呼不推（會死鎖），這裡不推的話佇列永遠清不出來，大的回覆（例如讀回畫面）一定逾時
+      }
+      in = xQueueSend(g_tx, &f, 0) == pdTRUE;
+    }
+    xSemaphoreGive(g_lock);
+    if (!mine || in) {
+      return mine ? 0 : -1;
+    }
+    if (waited_ms >= 2000) {
+      return -1;
+    }
+    xSemaphoreTake(g_wake, pdMS_TO_TICKS(20));  // 等確認回來，最多 20ms
+  }
+}
+
 int ew_ble_send_stream(const uint8_t *bytes, size_t n) {
   // stream 碎片在這裡組回完整 frame（channel 1 byte＋len 2 bytes big-endian＋內容）。
   if (g_staging_len + n > sizeof(g_staging)) {
@@ -578,22 +633,15 @@ int ew_ble_send_stream(const uint8_t *bytes, size_t n) {
   }
   memcpy(g_staging + g_staging_len, bytes, n);
   g_staging_len += n;
-  xSemaphoreTake(g_lock, portMAX_DELAY);
   while (g_staging_len >= 3) {
     uint8_t channel = g_staging[0];
     size_t flen = (static_cast<size_t>(g_staging[1]) << 8) | g_staging[2];
-    if (flen > sizeof(Frame::bytes)) {
-      g_staging_len = 0;
-      xSemaphoreGive(g_lock);
+    if (flen > sizeof(Frame::bytes) || channel > 1) {
+      g_staging_len = 0;  // v1 只有 Control(0)／Reliable(1)
       return -1;
     }
     if (g_staging_len < 3u + flen) {
       break;  // 還沒收齊，等下一批
-    }
-    if (channel > 1) {
-      g_staging_len = 0;  // v1 只有 Control(0)／Reliable(1)
-      xSemaphoreGive(g_lock);
-      return -1;
     }
     Frame f = {};
     f.channel = channel;
@@ -601,68 +649,51 @@ int ew_ble_send_stream(const uint8_t *bytes, size_t n) {
     memcpy(f.bytes, g_staging + 3, flen);
     memmove(g_staging, g_staging + 3 + flen, g_staging_len - 3 - flen);
     g_staging_len -= 3 + flen;
-    // 塞車就等一下再塞（放開 mutex 讓 NimBLE 的確認回來清出空間，最多等 2 秒）。
-    // 真的塞爆才回 -1（呼叫端當作傳輸錯誤，核心會 RESET／重試）。
-    int waited_ms = 0;
-    while (xQueueSend(g_tx, &f, 0) != pdTRUE) {
-      xSemaphoreGive(g_lock);
-      if (waited_ms >= 2000) {
-        return -1;
-      }
-      // 等確認回來（g_wake），最多 20ms；回來後自己推下一幀——回呼不再推（會死鎖），
-      // 這裡不推的話佇列永遠清不出來，大的回覆（例如讀回畫面）一定逾時。
-      xSemaphoreTake(g_wake, pdMS_TO_TICKS(20));
-      waited_ms += 20;
-      xSemaphoreTake(g_lock, portMAX_DELAY);
-      if (g_conn == kNoConn) {
-        xSemaphoreGive(g_lock);
-        return -1;
-      }
-      pump_tx_locked();
+    if (queue_frame(f) != 0) {
+      return -1;
     }
   }
-  pump_tx_locked();
+  xSemaphoreTake(g_lock, portMAX_DELAY);
+  const bool mine = session_link_locked();
+  if (mine) {
+    pump_tx_locked();
+  }
   xSemaphoreGive(g_lock);
-  return 0;
+  return mine ? 0 : -1;
 }
 
 int ew_ble_recv_stream(uint8_t *buf, size_t cap, int timeout_ms) {
-  // 收一或多個完整 frame（每個都帶 channel＋len）。0＝逾時，<0＝斷線。
+  // 收一個完整 frame（帶 channel＋len）。0＝逾時，<0＝斷線，或已經不是這個 session 的那條 link。
   Frame f;
-  size_t off = 0;
   int waited = 0;
   for (;;) {
-    if (g_conn == kNoConn) {
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    const bool mine = session_link_locked();
+    const bool got = mine && xQueueReceive(g_rx, &f, 0) == pdTRUE;     // 看 link 和拿 frame 在同一次持鎖裡：拿到的一定是這條 link 上收的
+    if (mine && !got) {
+      pump_tx_locked();  // 讀的空檔也推一把發送（單 task 兩邊都要動）
+    }
+    xSemaphoreGive(g_lock);
+    if (!mine) {
       return -1;
     }
-    if (xQueueReceive(g_rx, &f, 0) == pdTRUE) {
-      size_t need = 3u + f.len;
-      if (off + need > cap) {
-        // 這一批放不下：先交出去，剩下的下次再拿（frame 本身是完整的）。
-        break;
+    if (got) {
+      if (3u + f.len > cap) {
+        ESP_LOGE(kTag, "a frame of %u bytes does not fit the caller's %u: the session ends", (unsigned)f.len + 3u, (unsigned)cap);
+        return -1;  // 呼叫端給的空間連一個 frame 都裝不下：這個 frame 已經拿出來了，session 接不下去
       }
-      buf[off] = f.channel;
-      buf[off + 1] = static_cast<uint8_t>(f.len >> 8);
-      buf[off + 2] = static_cast<uint8_t>(f.len & 0xff);
-      memcpy(buf + off + 3, f.bytes, f.len);
-      off += need;
-      if (off > 0) {
-        break;  // 一次交一批，剩下的下次
-      }
-    }
-    if (off > 0) {
-      break;
+      buf[0] = f.channel;
+      buf[1] = static_cast<uint8_t>(f.len >> 8);
+      buf[2] = static_cast<uint8_t>(f.len & 0xff);
+      memcpy(buf + 3, f.bytes, f.len);
+      return static_cast<int>(3u + f.len);
     }
     if (timeout_ms >= 0 && waited >= timeout_ms) {
       return 0;
     }
     xSemaphoreTake(g_wake, pdMS_TO_TICKS(20));  // 確認回來或收到一幀就醒，否則最多 20ms
     waited += 20;
-    xSemaphoreTake(g_lock, portMAX_DELAY);
-    pump_tx_locked();  // 讀的空檔也推一把發送（單 task 兩邊都要動）
-    xSemaphoreGive(g_lock);
   }
-  return static_cast<int>(off);
 }
 
 bool ew_ble_connected() { return g_conn != kNoConn; }
@@ -690,11 +721,7 @@ void ew_ble_ensure_adv() {
   }
 }
 
-void ew_ble_reset_stream() {
-  xSemaphoreTake(g_lock, portMAX_DELAY);
-  g_staging_len = 0;
-  xSemaphoreGive(g_lock);
-}
+void ew_ble_reset_stream() { end_session(); }
 
 uint32_t ew_ble_rx_lost() { return g_rx_lost; }
 
@@ -704,37 +731,40 @@ uint32_t ew_ble_rx_lost() { return g_rx_lost; }
 // 做法：一直丟到「連續 quiet_ms 沒有新 frame」為止（在途的都落地了），最多等 max_ms。回傳丟掉幾個 frame。
 int ew_ble_flush_stale(int quiet_ms, int max_ms) {
   int dropped = 0;
+  end_session();
+  const uint32_t gen = g_link_gen;             // only what came over this link: the first frames of another central are the next session's
   const uint32_t start = now_ms();
   uint32_t quiet_from = start;
   for (;;) {
     Frame f;
     bool got = false;
-    while (xQueueReceive(g_rx, &f, 0) == pdTRUE) {
+    xSemaphoreTake(g_lock, portMAX_DELAY);
+    const bool same = g_conn != kNoConn && g_link_gen == gen;
+    while (same && xQueueReceive(g_rx, &f, 0) == pdTRUE) {
       ++dropped;
       got = true;
     }
+    xSemaphoreGive(g_lock);
     const uint32_t t = now_ms();
     if (got) {
       quiet_from = t;
     } else if (g_last_rx_ms != 0 && static_cast<int32_t>(g_last_rx_ms - quiet_from) > 0) {
       quiet_from = g_last_rx_ms;   // 剛有 frame 進來又被我們拿走之前的空檔：安靜從最後一個 frame 起算
     }
-    if (static_cast<int>(t - quiet_from) >= quiet_ms || static_cast<int>(t - start) >= max_ms || g_conn == kNoConn) {
+    if (static_cast<int>(t - quiet_from) >= quiet_ms || static_cast<int>(t - start) >= max_ms || !same) {
       break;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
   }
-  xSemaphoreTake(g_lock, portMAX_DELAY);
-  g_staging_len = 0;
-  xSemaphoreGive(g_lock);
   return dropped;
 }
 
 uint16_t ew_ble_max_frame() {
-  if (g_conn == kNoConn) {
+  const uint16_t conn = g_conn;
+  if (conn == kNoConn) {
     return 0;
   }
-  uint16_t mtu = ble_att_mtu(g_conn);
+  uint16_t mtu = ble_att_mtu(conn);
   if (mtu < 3u + 3u + 14u) {  // ATT 頭＋frame 頭＋契約最小 payload
     return 0;
   }

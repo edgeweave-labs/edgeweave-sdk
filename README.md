@@ -19,7 +19,7 @@ There is no release yet and interfaces still change, so pin a commit.
 
 ## Quick start on a PC
 
-You need Linux, `git`, `gcc`, `make`, Python 3.11 or newer and Pillow. On Debian or Ubuntu:
+You need Linux, `git`, `gcc`, `g++`, `make`, Python 3.11 or newer and Pillow. On Debian or Ubuntu:
 
 ```sh
 sudo apt install build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation

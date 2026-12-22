@@ -11,6 +11,9 @@
  * Threads: NimBLE runs its own task; its callbacks only queue frames and record state. The sends and receives are called from one task of the application (node_core's, or the ui task
  * of the system layer while it holds the link); shared state goes through a mutex. The functions are not otherwise thread-safe.
  *
+ * A session stays on the link it began on: its first send or receive after ew_ble_reset_stream() (or ew_ble_flush_stale()) takes the link that is there, and when that link goes, every send and receive
+ * fails until the next ew_ble_reset_stream(), also when another central has connected meanwhile. So whoever closes a session has to call it, on every way out.
+ *
  * Everything that differs between boards is ew_ble_cfg. Required sdkconfig (the board's sdkconfig.defaults): CONFIG_BT_ENABLED, CONFIG_BT_NIMBLE_ENABLED, peripheral role only,
  * CONFIG_BT_NIMBLE_NVS_PERSIST (the bond must survive a reboot), CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=512, CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING (INFO prints a line on every indicate).
  * Memory: CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL puts the host's pools in PSRAM (the controller's heap stays in internal RAM); a board with PSRAM and a busy internal heap should use it. */
@@ -69,9 +72,11 @@ int ew_ble_bond_count(void);
 /* Waits until a central is connected and has subscribed to Control and Reliable Data (seconds' worth of timeout). true = the link is ready. */
 bool ew_ble_wait_link(int timeout_ms);
 
-/* Stream bytes in (any cut: the records of the stream binding are put back together here); every frame goes out as one indication, one in flight at a time, the rest queued. 0 = ok, < 0 = the link is gone or jammed. */
+/* Stream bytes in (any cut: the records of the stream binding are put back together here); every frame goes out as one indication, one in flight at a time, the rest queued. 0 = ok, < 0 = the session's link is gone or jammed. */
 int ew_ble_send_stream(const uint8_t *bytes, size_t n);
-/* Received frames out, each with its channel and length prepended (one or more whole records). > 0 = bytes, 0 = timeout, < 0 = disconnected. */
+/* One received frame out, with its channel and length prepended (a whole record: it is never cut). > 0 = bytes, 0 = timeout, < 0 = the session's link is gone, or cap is too small for the frame (the session cannot
+ * go on without it; the log says so). cap has to be at least the largest record of the session: the payload it announced plus 6, so ew_ble_max_frame() + 6 when it announced that. EW_BLE_RECORD_MAX is always enough. */
+#define EW_BLE_RECORD_MAX 531
 int ew_ble_recv_stream(uint8_t *buf, size_t cap, int timeout_ms);
 
 bool ew_ble_connected(void);              /* a central is connected (subscribed or not) */
@@ -83,7 +88,7 @@ uint32_t ew_ble_link_gen(void);           /* which link: it counts up every time
 void ew_ble_shutdown(void);
 void ew_ble_ensure_adv(void);
 
-void ew_ble_reset_stream(void);           /* a session is over: drop half a record, the next session starts from a clean stream */
+void ew_ble_reset_stream(void);           /* a session is over: drop half a record and let go of its link; the next one starts from a clean stream on the link that is there then */
 uint32_t ew_ble_rx_lost(void);            /* frames refused because the receive queue was full (0 = it never overflowed) */
 /* Before a new session: throw away what the previous one left (the Hub may still have replies on the way when a node gives a session up; a late frame in the next session makes the node RESET, and that
  * makes the Hub send one round more). Drops until quiet_ms pass with no new frame, at most max_ms. Returns the number of frames dropped. */

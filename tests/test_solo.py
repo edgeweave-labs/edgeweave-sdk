@@ -349,6 +349,20 @@ class Install(unittest.TestCase):
         d.run()
         self.assertIn("app t: none", d.log())
 
+    def test_what_could_not_be_stored_is_tried_again_after_a_while(self):
+        lua = "weave.log(weave.store.get('n') or 'none') weave.store.set('n', 7)"
+        d = Device(self, flash=FLASH)
+        d.install(app(lua))
+        tries = d.do("full", 1)["tries"]
+        d.run(5000)
+        self.assertEqual(d.do("full", 0)["tries"], tries + 1)          # not at every turn
+        self.assertIn("app t: could not save its store, trying again later", d.log())
+        d.run(6000)
+        self.assertEqual(d.do("full", 0)["tries"], tries + 2)
+        d.do("reboot")
+        d.run()
+        self.assertIn("app t: 7", d.log())
+
     def test_another_app_waits_until_this_one_is_removed(self):
         d = Device(self, flash=FLASH)
         d.install(self.A())

@@ -181,6 +181,10 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         L.ew_power_ota_allowed.argtypes = [PP, ctypes.c_int, ctypes.c_int]
         L.ew_power_cpu_mhz.restype = ctypes.c_int
         L.ew_power_cpu_mhz.argtypes = [PP, ctypes.c_int, ctypes.c_int]
+        L.ew_power_ms_to_sync.restype = ctypes.c_uint32
+        L.ew_power_ms_to_sync.argtypes = [PP, ctypes.c_int, ctypes.c_uint32]
+        L.ew_power_elapsed_ms.restype = ctypes.c_uint32
+        L.ew_power_elapsed_ms.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
         L.ew_power_persist_due.restype = ctypes.c_int
         L.ew_power_persist_due.argtypes = [PP, ctypes.c_int, ctypes.c_int, ctypes.c_uint32, ctypes.c_int]
         L.ew_power_low_battery.restype = ctypes.c_int
@@ -247,6 +251,37 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         self.assertEqual(self.decide(in_standby=1, standby_ms=2 * 3600000 - 1500, sync_mode=2), (self.LIGHT_SLEEP, 1500))   # 最後一覺睡到 deep_idle_ms
         self.assertEqual(self.decide(in_standby=1, sync_mode=0)[0], self.MODEM_SLEEP)
 
+    def test_an_image_on_trial_never_goes_into_deep_sleep(self):
+        """Waking is a restart, and a restart sends an image that nobody has marked valid back. It lives from one sync window to the next instead, with the clock paused; no other input decides otherwise."""
+        w = dict(in_standby=1, since_wake_ms=800, idle_ms=99 * 3600000, ms_to_minute=41000, since_sync_ms=100000)
+        for low in (dict(battery_pct=39), dict(battery_pct=0), dict(standby_ms=2 * 3600000), dict(standby_ms=0xFFFFFFFF)):
+            self.assertEqual(self.decide(trial=1, **low, **w)[0], self.PAUSE_CLOCK)
+            self.assertEqual(self.decide(trial=1, clock_paused=1, **low, **w), (self.LIGHT_SLEEP, 200000))      # to the next window (5 minutes), not to the minute
+            self.assertEqual(self.decide(trial=0, clock_paused=1, **low, **w)[0], self.DEEP_SLEEP)              # and when it is valid, at the next look
+            for sync_mode in range(3):
+                for wake in range(3):
+                    for window in (0, 1):
+                        for redrawn in (0, 1):
+                            for paused in (0, 1):
+                                a = self.decide(trial=1, **low, **dict(w, sync_mode=sync_mode, wake=wake, sync_window=window, lock_redrawn=redrawn, clock_paused=paused))
+                                self.assertNotEqual(a[0], self.DEEP_SLEEP)
+
+    def test_the_window_of_an_image_on_trial_is_not_cut_short(self):
+        """With a deep sleep due the window did not wait for the Hub: that wait is what the image is awake for."""
+        w = dict(in_standby=1, idle_ms=99 * 3600000, sync_window=1, wake=0, battery_pct=20, clock_paused=1)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=4999, **w)[0], self.STAY)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=5000, **w)[0], self.END_SYNC)
+        self.assertEqual(self.decide(trial=1, since_wake_ms=5000, lock_redrawn=1, since_sync_ms=5000, **w), (self.LIGHT_SLEEP, 295000))
+
+    def test_the_sleeps_of_a_trial_do_not_end_at_the_time_of_a_deep_sleep_that_is_not_coming(self):
+        w = dict(in_standby=1, sync_mode=2, trial=1, since_wake_ms=800, idle_ms=99 * 3600000)
+        self.assertEqual(self.decide(standby_ms=2 * 3600000 - 1500, **w), (self.LIGHT_SLEEP, 1200000))
+        self.assertEqual(self.decide(standby_ms=3 * 3600000, clock_paused=1, **w), (self.LIGHT_SLEEP, 1200000))
+
+    def test_the_battery_wins_over_a_trial(self):
+        """The shutdown that protects the cell is asked with the voltage alone: there is nothing about a trial in it."""
+        self.assertEqual(self.L.ew_power_low_battery(ctypes.byref(self.P), 3499, 1, 0), 1)
+
     def test_sync_cap_touch_idle_and_boot_lock(self):
         w = dict(in_standby=1, sync_window=1, wake=0, idle_ms=99 * self.MIN)
         self.assertEqual(self.decide(since_wake_ms=4999, **w)[0], self.STAY)
@@ -257,6 +292,37 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         b = dict(in_standby=1, wake=2)
         self.assertEqual(self.decide(since_wake_ms=1999, idle_ms=1999, **b)[0], self.STAY)
         self.assertEqual(self.decide(since_wake_ms=2000, idle_ms=2000, **b)[0], self.LIGHT_SLEEP)
+
+    def test_a_sleep_is_never_too_short_to_be_one(self):
+        """A timer of 1 ms ends before the chip is asleep. Whatever is due already, no sleep is shorter than the margin this profile gives the minute timer (7 ms)."""
+        self.assertEqual([self.L.ew_power_ms_to_sync(ctypes.byref(self.P), 1, t) for t in (0, 299992, 299993, 299999, 300000, 0xFFFFFFFF)], [300000, 8, 7, 7, 7, 7])
+        for left in (0, 1, 6, 7):                                  # to the window; to the deep sleep of a long lock
+            self.assertEqual(self.decide(in_standby=1, lock_static=1, since_sync_ms=300000 - left), (self.LIGHT_SLEEP, 7))
+            if left:
+                self.assertEqual(self.decide(in_standby=1, standby_ms=2 * 3600000 - left), (self.LIGHT_SLEEP, 7))
+        self.assertEqual(self.decide(in_standby=1, ms_to_minute=1), (self.LIGHT_SLEEP, 7))
+
+    def test_the_time_since_something_goes_on_after_24_days(self):
+        """It was 0 from 2^31 ms on, as if the last input had just been: a device that stands on its charger counted its weeks as nothing."""
+        e, day, newer = self.L.ew_power_elapsed_ms, 24 * 3600000, 2 ** 20
+        for now in (0, 5, 123456789, 0xFFFFFFFF):
+            for d in (0, 1, 24 * day, 25 * day, 49 * day, 2 ** 32 - newer - 1):
+                self.assertEqual(e(now, (now - d) % 2 ** 32), d)
+            for ahead in (1, 3, 250, newer):                       # another task wrote the time after `now` was read
+                self.assertEqual(e(now, (now + ahead) % 2 ** 32), 0)
+
+    def test_a_touch_does_not_end_the_sync_window(self):
+        """Somebody touches the screen while the radio is up and goes away again: the window goes on until the Hub has nothing more or the cap is reached. It was cut off at the touch's idle time, and the
+        next one is a whole period later."""
+        for wake in (0, 1):                                        # the touch comes after the timer wake; a caller that notes it as the user's wake gets the same
+            w = dict(in_standby=1, sync_window=1, wake=wake)
+            self.assertEqual(self.decide(since_wake_ms=2000, idle_ms=999, hub_settled=1, **w)[0], self.STAY)            # the finger is still there: the Hub marker does not count
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, **w)[0], self.STAY)                          # gone, and the Hub still has something
+            self.assertEqual(self.decide(since_wake_ms=4999, idle_ms=3998, **w)[0], self.STAY)
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, hub_settled=1, **w)[0], self.END_SYNC)       # what it brought is drawn
+            self.assertEqual(self.decide(since_wake_ms=5000, idle_ms=3999, **w)[0], self.END_SYNC)
+            self.assertEqual(self.decide(since_wake_ms=5100, idle_ms=4100, lock_redrawn=1, **w)[0], self.LIGHT_SLEEP)
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, battery_pct=20, **w)[0], self.PAUSE_CLOCK)   # a battery that has to go to sleep now does not wait for the Hub, touched or not
 
     def test_pure_functions_read_the_profile(self):
         p = ctypes.byref(self.P)

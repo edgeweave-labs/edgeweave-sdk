@@ -301,7 +301,8 @@ static void apply_sys(ew_system *s)
     node_set_ghost_scale(s->node, k_ghost_scale_pct[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u]);
 }
 
-static int save_sys(ew_system *s)
+/* 存一組系統設定（還沒有套用的）：0＝存好了 */
+static int save_sys(ew_system *s, const uint8_t set[EW_SYSSET_COUNT])
 {
     uint8_t buf[96];
     ncbor_w w;
@@ -311,7 +312,7 @@ static int save_sys(ew_system *s)
     ncbor_w_map(&w, EW_SYSSET_COUNT);
     for (i = 0; i < EW_SYSSET_COUNT; ++i) {
         ncbor_w_text(&w, k_sys[i].key);
-        ncbor_w_uint(&w, s->sysset[i]);
+        ncbor_w_uint(&w, set[i]);
     }
     return w.overflow ? -1 : kv_write(s, NS_SYS, KEY_SET, buf, w.len);
 }
@@ -696,52 +697,26 @@ static size_t sys_set(ew_system *s, const sargs *a)
     if (j >= k_sys[i].nopts) {
         return fail(s, "不是這一項的選項");
     }
-    s->sysset[i] = (uint8_t)j;
-    apply_sys(s);
-    if (save_sys(s) != 0) {
-        return fail(s, "這台裝置存不了設定（重開機會回到原來的值）");
-    }
-    return ok_result(s);
-}
-
-/* App 的權限（唯讀；Hub 之後管「先問我」）：由它需要的能力種類推出來 */
-static void perm_flags(const ew_system *s, const ew_app_def *def, int *net, int *notify, int *control, int *overlay)
-{
-    unsigned i, j;
-
-    *net = *notify = *control = *overlay = 0;
-    for (i = 0; i < def->nneeds; ++i) {
-        const char *kind = def->needs[i].kind;
-        const char *perm = "read";
-        int local = 0;
-        for (j = 0; j < ew_catalog_count; ++j) {
-            if (strcmp(ew_catalog[j].kind, kind) == 0) {
-                perm = ew_catalog[j].permission;
-            }
+    {
+        uint8_t set[EW_SYSSET_COUNT];
+        int saved;
+        memcpy(set, s->sysset, sizeof(set));
+        set[i] = (uint8_t)j;
+        saved = save_sys(s, set) == 0;
+        if (!saved && s->p.kv_put != NULL) {     /* 先存好才套用：存不下就什麼都沒變，畫面、行為和重開機之後是同一個值 */
+            return fail(s, "沒有改：存不下這個設定（儲存空間有問題或已滿）");
         }
-        for (j = 0; j < s->nlcaps; ++j) {
-            if (strcmp(s->lcaps[j].kind, kind) == 0) {
-                local = 1;
-            }
-        }
-        if (strcmp(perm, "network") == 0) {
-            *net = 1;
-        }
-        if (strcmp(kind, "sys.notify") == 0) {
-            *notify = 1;
-        }
-        if (strcmp(perm, "control") == 0 && !local) {      /* 控制「別的裝置」：本機沒有、要向主機借的 control 能力 */
-            *control = 1;
-        }
-        if (strcmp(perm, "overlay") == 0) {                /* 疊在畫面上、看畫面（sys.overlay、sys.inspect、sys.capture）：只有用得到的 App 才有這一列 */
-            *overlay = 1;
-        }
+        s->sysset[i] = (uint8_t)j;
+        apply_sys(s);
+        return saved ? ok_result(s) : fail(s, "這台裝置存不了設定（重開機會回到原來的值）");       /* 沒有持久的儲存：只活到重開機 */
     }
 }
 
 /* 一項權限：內建的系統 app 一律「自動」（唯讀）；其他 app 用得到的才能改（key、options 給 app_perm 用）；用不到的就是「用不到」 */
-static void put_perm(ncbor_w *w, ew_system *s, const ew_app_def *def, const char *label, int used, int perm)
+static void put_perm(ncbor_w *w, ew_system *s, const ew_app_def *def, int used, int perm)
 {
+    const char *label = ew_perm_label(perm);
+
     if (!used || def->system) {
         ncbor_w_map(w, 2);
         ncbor_w_text(w, "label");
@@ -785,7 +760,12 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
     }
     perm = ew_perm_key(a->key, a->keyn);
     if (perm < 0) {
-        return fail(s, "bad_args: key 要是 net、notify、control 或 overlay");
+        char err[96];
+        size_t at = (size_t)snprintf(err, sizeof(err), "bad_args: key 要是其中一個：");
+        for (perm = 0; perm < EW_PERM_COUNT && at < sizeof(err); ++perm) {
+            at += (size_t)snprintf(err + at, sizeof(err) - at, "%s%s", perm > 0 ? "、" : "", ew_perm_name(perm));
+        }
+        return fail(s, err);
     }
     for (state = 0; state <= EW_PERM_DENY; ++state) {
         const char *l = ew_perm_state_label(state);
@@ -797,7 +777,7 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
         return fail(s, "bad_args: value 要是 自動、先問我 或 不允許");
     }
     if (ew_perm_set(s, def, perm, state) != 0) {
-        return fail(s, "這台裝置存不了權限");
+        return fail(s, s->p.kv_put == NULL ? "這台裝置存不了權限" : "沒有改：存不下這項權限（儲存空間有問題或已滿）");
     }
     return ok_result(s);
 }
@@ -808,8 +788,7 @@ static size_t sys_app(ew_system *s, const sargs *a)
     uint8_t blob[EW_KV_MAX];
     size_t bn;
     ncbor_w w;
-    unsigned i, j, n_out;
-    int net, notify, control, overlay;
+    unsigned i, j, n_out, used, show, rows = 0u;
     int home = -1;                                   /* 放在首頁：-1＝這個 app 沒有小工具 */
 
     if (!a->has_id) {
@@ -826,7 +805,8 @@ static size_t sys_app(ew_system *s, const sargs *a)
     if (def->widget_sizes != 0) {
         home = ew_widget_shown(s, def->id);          /* T8 的 ui.widget 版面：放上首頁與否 */
     }
-    perm_flags(s, def, &net, &notify, &control, &overlay);
+    used = ew_perm_used(s, def);
+    show = used | 1u << EW_PERM_NET | 1u << EW_PERM_NOTIFY | 1u << EW_PERM_CONTROL;    /* 這三列一直都有（用不到的寫「用不到」）；其他的只有用得到的 App 才有 */
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
     n_out = 6u + (home >= 0 ? 1u : 0u);
     ncbor_w_map(&w, n_out);
@@ -884,12 +864,14 @@ static size_t sys_app(ew_system *s, const sargs *a)
         ncbor_w_bool(&w, home != 0);
     }
     ncbor_w_text(&w, "perms");
-    ncbor_w_array(&w, overlay ? 4u : 3u);
-    put_perm(&w, s, def, "連網路", net, EW_PERM_NET);
-    put_perm(&w, s, def, "發通知", notify, EW_PERM_NOTIFY);
-    put_perm(&w, s, def, "控制其他裝置", control, EW_PERM_CONTROL);
-    if (overlay) {
-        put_perm(&w, s, def, "疊在畫面上、看畫面", overlay, EW_PERM_OVERLAY);
+    for (i = 0; i < EW_PERM_COUNT; ++i) {
+        rows += (show >> i) & 1u;
+    }
+    ncbor_w_array(&w, rows);
+    for (i = 0; i < EW_PERM_COUNT; ++i) {
+        if ((show >> i) & 1u) {
+            put_perm(&w, s, def, (int)((used >> i) & 1u), (int)i);
+        }
     }
     return w.overflow ? fail(s, "too_large: result does not fit") : w.len;
 }
@@ -914,11 +896,18 @@ static size_t commit_app(ew_system *s, const ew_app_def *def, const uint8_t *blo
     if (deleting) {
         if (s->p.kv_del != NULL) {
             char full[64];
+            uint8_t left[EW_KV_MAX];
+            size_t ln = 0;
             kv_full(full, sizeof(full), NS_APP, def->id);
-            (void)s->p.kv_del(s->p.ctx, full);
+            (void)s->p.kv_del(s->p.ctx, full);       /* 本來就沒有的鍵，平台可能回錯：刪了沒有看讀不讀得到 */
+            if (kv_read(s, NS_APP, def->id, left, sizeof(left), &ln) == 0) {
+                return fail(s, "沒有改：清不掉存著的設定（儲存空間有問題）");
+            }
         } else {
             static const uint8_t empty_map[] = {0xa0};
-            (void)kv_write(s, NS_APP, def->id, empty_map, sizeof(empty_map));
+            if (kv_write(s, NS_APP, def->id, empty_map, sizeof(empty_map)) != 0) {
+                return fail(s, "沒有改：清不掉存著的設定（儲存空間有問題）");
+            }
         }
     } else if (kv_write(s, NS_APP, def->id, blob, bn) != 0) {
         return fail(s, "存不下這個設定（儲存空間有問題或已滿）");
@@ -1015,8 +1004,10 @@ static size_t sys_app_home(ew_system *s, const sargs *a)
         return fail(s, "這個 App 沒有小工具，不能放在首頁");
     }
     snprintf(id, sizeof(id), "%s", def->id);
-    if (ew_widget_set_shown(s, id, a->shown) != 0) {
-        return fail(s, "首頁還沒有這個 App 的位置");
+    switch (ew_widget_set_shown(s, id, a->shown)) {
+    case 0: break;
+    case -1: return fail(s, "首頁還沒有這個 App 的位置");
+    default: return fail(s, "沒有改：存不下首頁的安排（儲存空間有問題或已滿）");
     }
     return ok_result(s);
 }

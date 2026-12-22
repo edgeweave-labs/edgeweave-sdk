@@ -11,8 +11,8 @@
 #include "node_sha256.h"
 
 #define MAX_NEXT_WAKE_S (30u * 86400u)
-#define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（sim/node.py 同一個數字） */
-#define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（sim/node.py 同一組數字） */
+#define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（平台的 tests/fake_device/node.py 同一個數字） */
+#define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（平台的 tests/fake_device/node.py 同一組數字） */
 #define HEX "0123456789abcdef"
 
 /* ------------------------------------------------------------ 小工具 */
@@ -45,6 +45,7 @@ void node_config_defaults(node_config *c)
     c->max_hold_s = 600u;
     c->ota_idle_ms = 180000u;
     c->standby_checkin_s = 300u;
+    c->trial_awake_s = 600u;
     c->battery_idle_cap_s = NODE_BATTERY_IDLE_CAP_S;
     c->present_settle_ms = NODE_PRESENT_SETTLE_MS;
 }
@@ -241,7 +242,7 @@ static size_t store_bytes(const node_board *b)
 
 size_t node_fb_needed(const node_board *b)
 {
-    return (size_t)b->scene.width * (size_t)b->scene.height + packed_size(b) + store_bytes(b);
+    return (size_t)b->scene.width * (size_t)b->scene.height + (b->keeps_picture ? packed_size(b) + store_bytes(b) : 0u);
 }
 
 /* ------------------------------------------------------------ The picture of the panel in RAM, and its persistence
@@ -257,7 +258,7 @@ size_t node_fb_needed(const node_board *b)
  * The flush copies base and the ledger into n->stage while it holds the lock and writes from stage without it: the slow flash erase and write never run under the node lock and never delay a present. */
 
 /* The persistence area is carved from the spare bytes behind the framebuffer (node_fb_needed): base (the packed frame) and stage (frame + ledger as stored). Without room there is no baseline and no
- * saving: every present is a full refresh and the picture does not survive a sleep (the same as a board that never had a scratch area). */
+ * saving: every present is a full refresh and the picture does not survive a sleep (the same as a board that never had a scratch area). A board that keeps no picture (keeps_picture) has neither. */
 static void persist_setup(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -265,7 +266,7 @@ static void persist_setup(node *n)
 
     n->base = NULL;
     n->stage = NULL;
-    if (has_picture(n) && n->fb_spare >= pk + sz) {
+    if (has_picture(n) && b->keeps_picture && n->fb_spare >= pk + sz) {
         n->base = n->fb + n->fb_size;
         n->stage = n->base + pk;
     }
@@ -358,7 +359,7 @@ static void fb_restore(node *n)
         return;
     }
     have = fb_load(n);
-    if (n->stage == NULL && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
+    if (n->stage == NULL && b->keeps_picture && !n->fb_scratch_warned) {   /* once per boot: a board that does not keep a picture should not fill the remote log on every show */
         n->fb_scratch_warned = 1;
         logf_(n, "fb: no room for the baseline (%u spare bytes; node_fb_needed() gives enough): every refresh is a full one and the picture will not survive sleep", (unsigned)n->fb_spare);
     }
@@ -802,6 +803,30 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
 
 int node_can(const node *n, const node_cap_desc *cap, const char *method) { return method_declared(n, cap, method); }
 
+/* May the peer of this node have the method? The peer of a node without a key proved nothing (do_auth is not run: whoever answers at the Hub's address is "the Hub"), so the methods that replace
+ * what the device runs, or open it up, are not its: writing and switching firmware, and Debug Mode. What it reads stays (the version, the record of a crash, the trial log), and so does everything a Hub on
+ * the same machine needs. One rule for the two places that must agree: what the manifest announces (announced) and what a request from the network is given (dispatch_req). A local call is not asked. */
+static int peer_may(const node *n, const char *kind, const char *method)
+{
+    if (n->cfg.key != NULL || n->cfg.trust_unproven_hub) {
+        return 1;
+    }
+    if (strcmp(kind, "sys.firmware") == 0) {
+        return strcmp(method, "begin") != 0 && strcmp(method, "chunk") != 0 && strcmp(method, "finish") != 0 && strcmp(method, "abort") != 0 && strcmp(method, "restart") != 0 &&
+               strcmp(method, "rescue") != 0;
+    }
+    if (strcmp(kind, "sys.debug") == 0) {
+        return strcmp(method, "status") == 0;
+    }
+    return 1;
+}
+
+/* What the manifest says the Hub may call: what this boot can do (method_declared), less what this peer may not have. */
+static int announced(const node *n, const node_cap_desc *c, const char *method)
+{
+    return method_declared(n, c, method) && peer_may(n, c->kind, method);
+}
+
 /* How many methods of the capability are declared; in *yes whether the capability is: one that has methods and can do none of them on this boot is not.
  * It keeps its topics (node_init gives them by the board table), so the numbers of the others do not depend on which drivers are there. */
 static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
@@ -809,7 +834,7 @@ static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
     unsigned j, count = 0u;
 
     for (j = 0; j < c->nmethods; ++j) {
-        count += method_declared(n, c, c->methods[j]) ? 1u : 0u;
+        count += announced(n, c, c->methods[j]) ? 1u : 0u;
     }
     *yes = c->nmethods == 0u || count > 0u;
     return count;
@@ -906,7 +931,7 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
         ncbor_w_text(&w, "methods");
         ncbor_w_array(&w, declared);
         for (j = 0; j < c->nmethods; ++j) {
-            if (method_declared(n, c, c->methods[j])) {
+            if (announced(n, c, c->methods[j])) {
                 ncbor_w_text(&w, c->methods[j]);
             }
         }
@@ -1272,9 +1297,10 @@ typedef struct {
     size_t args_len;
 } rpc_req;
 
+/* The one way a text that came from outside gets into a field of a fixed size: what does not fit is left out, by whole characters, since the field goes out again as a text. */
 static void copy_trunc(char *dst, size_t cap, const char *s, size_t len)
 {
-    size_t k = len < cap - 1u ? len : cap - 1u;
+    const size_t k = ncbor_text_cut(s, len, cap - 1u);
     memcpy(dst, s, k);
     dst[k] = '\0';
 }
@@ -2218,16 +2244,6 @@ static int rpc_fw_ack_trial_log(node *n, const rpc_req *q)
 
 /* ------------------------------------------------------------ sys.debug（除錯模式） */
 
-static void dbg_copy_text(char *dst, size_t cap, const char *src, size_t len)
-{
-    size_t n = len < cap - 1u ? len : cap - 1u;
-
-    if (n > 0u) {
-        memcpy(dst, src, n);
-    }
-    dst[n] = '\0';
-}
-
 static int rpc_debug_status(node *n, const rpc_req *q)
 {
     ncbor_w w;
@@ -2262,7 +2278,7 @@ static int rpc_debug_status(node *n, const rpc_req *q)
     ncbor_w_uint(&w, s->budget_left_min);
     if (s->have_opener) {
         ncbor_w_text(&w, "by");
-        ncbor_w_text(&w, s->by);
+        ncbor_w_text_lossy(&w, s->by, strlen(s->by));      /* kept over a restart: a version before cut it inside a character */
         ncbor_w_text(&w, "from");
         ncbor_w_text(&w, s->from);
         ncbor_w_text(&w, "at");
@@ -2303,12 +2319,12 @@ static int dbg_parse_onoff(const rpc_req *q, int64_t *minutes, char *by, size_t 
         } else if (ncbor_text_is(key, kl, "by")) {
             const char *v; size_t vl;
             if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: by"; return -1; }
-            dbg_copy_text(by, by_cap, v, vl);
+            copy_trunc(by, by_cap, v, vl);
             have_by = 1;
         } else if (ncbor_text_is(key, kl, "from")) {
             const char *v; size_t vl;
             if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: from"; return -1; }
-            dbg_copy_text(from, from_cap, v, vl);
+            copy_trunc(from, from_cap, v, vl);
             have_from = 1;
         } else if (ncbor_r_skip(&r) != 0) {
             *err = "bad_args"; return -1;
@@ -3290,6 +3306,9 @@ static int dispatch_req(node *n, const rpc_req *q)
     {
         const node_cap_desc *fw_cap = cap_of_kind(n, "sys.firmware");
         if (fw_cap != NULL && strcmp(q->cap, fw_cap->id) == 0) {
+            if (n->call_origin == NODE_ORIGIN_REMOTE && !peer_may(n, fw_cap->kind, q->method)) {
+                return reply_error(n, q->id, "denied: this node has no key, its peer may not change the firmware");
+            }
             if (strcmp(q->method, "status") == 0) { return rpc_fw_status(n, q); }
             if (strcmp(q->method, "begin") == 0) { return rpc_fw_begin(n, q); }
             if (strcmp(q->method, "chunk") == 0) { return rpc_fw_chunk(n, q); }
@@ -3306,6 +3325,9 @@ static int dispatch_req(node *n, const rpc_req *q)
     {
         const node_cap_desc *dbg_cap = cap_of_kind(n, "sys.debug");
         if (dbg_cap != NULL && strcmp(q->cap, dbg_cap->id) == 0) {
+            if (n->call_origin == NODE_ORIGIN_REMOTE && !peer_may(n, dbg_cap->kind, q->method)) {
+                return reply_error(n, q->id, "denied: this node has no key, its peer may not use Debug Mode");
+            }
             if (strcmp(q->method, "status") == 0) { return rpc_debug_status(n, q); }
             if (strcmp(q->method, "enable") == 0) { return rpc_debug_enable(n, q); }
             if (strcmp(q->method, "disable") == 0) { return rpc_debug_disable(n, q); }
@@ -3995,6 +4017,8 @@ int node_persist_flush(node *n)
  * The trial state has one owner here: node_core is the only place that marks an image valid (ota_mark_valid, after the Hub accepted the first announcement), so it is also the only place that can say
  * "this image has not managed to, for long enough". The platform gives the numbers (node_config.trial_*) and the clock and the permission to restart; it does not decide.
  */
+#define NODE_TRIAL_ROUNDS 3u             /* the rounds of a trial on a sleeping platform that cannot wait between them (plat.wait_ms NULL) */
+
 /* Is a failed round evidence that THIS IMAGE cannot do what the old one did? Only when the network was there: the round got as far as joining a known access point that the scan saw, getting an IP, the session, the
  * authentication or the announcement. A wrong password is the environment's (the old image fails the same); nothing in range (scan), a host that is off or unreachable (hub_connect), a link that dropped later, and a
  * round whose step nobody said are not evidence. */
@@ -4022,17 +4046,24 @@ static int trial_why_of(int step)
     return (step == WEAVE_FAILSTEP_JOIN || step == WEAVE_FAILSTEP_IP) ? NODE_TRIAL_WHY_AP : NODE_TRIAL_WHY_HOST;
 }
 
+/* Between two rounds this node sleeps, and a sleep is a restart: what is in RAM is gone. The other nodes only wait. */
+static int sleeps(const node *n)
+{
+    return n->cfg.deep && !n->cfg.awake_forever;
+}
+
 static const char *trial_why_word(int why)
 {
     return why == NODE_TRIAL_WHY_AP ? NODE_TRIAL_WHY_AP_WORD : NODE_TRIAL_WHY_HOST_WORD;      /* nothing counted (the owner's own answer) is "the host": the image had not been to it */
 }
 
-/* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). */
+/* A round failed while the image is on trial: if it is evidence, its window counts once (the first evidence of each window; more rounds of the same window are the same window). Noted whatever trial_windows says: the reason
+ * is told however the trial ends. */
 static void trial_note(node *n, int code, int step)
 {
     uint32_t window;
 
-    if (!n->fw_pending || n->cfg.trial_windows == 0u || !trial_evidence(code, step)) {
+    if (!n->fw_pending || !trial_evidence(code, step)) {
         return;
     }
     window = n->plat.net_window != NULL ? n->plat.net_window(n->plat.ctx) : ++n->trial_seq;
@@ -4082,6 +4113,48 @@ static void trial_check(node *n)
     unlock_(n);
     (void)node_persist_flush(n);             /* the picture must reach the store before the reboot (the old image restores it) */
     n->plat.restart(n->plat.ctx);            /* planned: the trial boot log writes what is left (plat.restart is wrapped by it); does not return on a device */
+}
+
+int node_on_trial(node *n)
+{
+    int v;
+
+    lock_(n);
+    v = n->fw_pending;
+    unlock_(n);
+    return v;
+}
+
+/* A sleeping node whose image is still on trial after a round: 1 = another round follows in this boot (after a pause), 0 = it may sleep. When the trial has cost trial_awake_s it goes back here, by a planned restart: the
+ * sleep would send it back as well, but without a word. What the evidence says decides about the reason only; without any, "the host" is what the image has not been to. */
+static int trial_stays_awake(node *n)
+{
+    const uint32_t awake = (uint32_t)(now(n) - n->trial_t0) / 1000u;
+    uint32_t left, pause;
+
+    if (!sleeps(n) || !n->fw_pending || n->plat.ota_mark_valid == NULL || n->plat.restart == NULL) {
+        return 0;
+    }
+    ++n->trial_rounds;
+    if (awake >= n->cfg.trial_awake_s || (n->plat.wait_ms == NULL && n->trial_rounds >= NODE_TRIAL_ROUNDS)) {
+        lock_(n);
+        logf_(n, NODE_TRIAL_BACK_TAG "%s %u rounds in %u s did not reach the Hub", trial_why_word(n->trial_why), (unsigned)n->trial_rounds, (unsigned)awake);
+        state_save(n);
+        unlock_(n);
+        (void)node_persist_flush(n);
+        n->plat.restart(n->plat.ctx);        /* does not return on a device */
+        return 0;
+    }
+    left = n->cfg.trial_awake_s - awake;
+    pause = n->cfg.backoff_base_s < left ? n->cfg.backoff_base_s : left;
+    logf_(n, "trial: not at the Hub yet, staying awake (a sleep would send this image back), again in %u s", (unsigned)(n->plat.wait_ms != NULL ? pause : 0u));
+    if (n->plat.wait_ms != NULL) {
+        const uint32_t t0 = now(n);
+        while ((uint32_t)(now(n) - t0) < pause * 1000u) {
+            n->plat.wait_ms(n->plat.ctx, pause * 1000u - (uint32_t)(now(n) - t0));
+        }
+    }
+    return 1;
 }
 
 int node_trial_accept(node *n)
@@ -4237,6 +4310,11 @@ static int session_start(node *n)
     dc.session.max_rx_payload = NODE_MY_MAX_RX;
     if (n->plat.transport_max_frame != NULL) {              /* BLE：MTU 小，兩邊都照小 frame 切 */
         uint16_t cap = n->plat.transport_max_frame(n->plat.ctx);
+        const uint16_t fits = (uint16_t)(sizeof(n->in) - BORROWLINK_BINDING_HEADER_SIZE - BORROWLINK_FRAME_HEADER_SIZE);     /* one whole record in one net_recv */
+
+        if (cap > fits) {
+            cap = fits;
+        }
         if (cap != 0u && cap < dc.session.max_rx_payload) {
             dc.session.max_rx_payload = cap < 15u ? 15u : cap;   /* tx 暫存至少要裝下 HELLO（15＋3） */
         }
@@ -4284,7 +4362,7 @@ static int holding(node *n)
  * 電池與 USB 的差別只剩閒置永不（0）在電池上封頂（node_idle_effective_s）。 */
 static int screen_hold_active(const node *n)
 {
-    return n->cfg.battery_mode && n->cfg.deep && !n->cfg.awake_forever && n->plat.screen_is_on != NULL &&
+    return n->cfg.battery_mode && sleeps(n) && n->plat.screen_is_on != NULL &&
            n->plat.screen_is_on(n->plat.ctx);
 }
 
@@ -4380,6 +4458,8 @@ int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_
         n->trial_bad = 0u;                         /* a trial image counts the windows that showed evidence from this boot */
         n->trial_window = 0u;
         n->trial_seq = 0u;
+        n->trial_t0 = now(n);
+        n->trial_rounds = 0u;
         n->trial_why = NODE_TRIAL_WHY_NONE;
         n->fail_n = 0u;
         n->fail_code = WEAVE_FAILCODE_OTHER;
@@ -4477,7 +4557,7 @@ static int node_cycle_once(node *n)
         unlock_(n);
     }
     lock_(n);
-    if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
+    if (sleeps(n) && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
         n->fail_code = WEAVE_FAILCODE_LINK_LOST;
         n->fail_step = WEAVE_FAILSTEP_LINK;
         unlock_(n);
@@ -4675,7 +4755,7 @@ sleep_now:
     n->result.offline = n->offline;
     /* 有線待命（A）：USB 接著就不要深睡——深睡時原生 USB 消失，host 無從喚醒。
      * 改在這裡等序列魔術字／按鈕；USB 離開才照原本的間隔深睡。 */
-    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
+    if (sleeps(n) && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
         n->plat.wired_present(n->plat.ctx)) {
         logf_(n, "wired standby: usb present, not deep sleeping");
         /* SOF 暫時消失（最常見：host 把閒置序列埠 suspend）不要立刻深睡，否則桌上插著線
@@ -4724,7 +4804,7 @@ sleep_now:
     /* 螢幕待命：這一輪結束了（連線中途斷了、連不上），但螢幕還亮著——使用者正看著，不能就這樣深睡把螢幕關掉（USB 的 SOF 掉了也一樣）。
      * 留在這裡等：觸控、按鈕、新的 BLE link 叫醒就再跑一輪；定時 check-in 到了也自己再跑一輪（重連；失敗照退避，不緊密迴圈）；
      * 螢幕滅了（閒置到時，平台在 wired_wait 裡顧）才睡。 */
-    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_wait != NULL && screen_hold_active(n)) {
+    if (sleeps(n) && n->plat.wired_wait != NULL && screen_hold_active(n)) {
         const uint32_t standby_start = now(n);
         const uint32_t due_s = standby_due_s(n);
 
@@ -4744,9 +4824,17 @@ sleep_now:
         }
         logf_(n, "screen standby: screen is off, deep sleeping");
     }
+    if (trial_stays_awake(n)) {
+        n->wired_again = 1;
+        return 0;
+    }
     (void)node_persist_flush(n);             /* RAM does not survive a deep sleep: the picture and its ledger go to the store first */
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
-    n->fb_live = 0;                          /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原 */
+    if (sleeps(n)) {
+        lock_(n);
+        n->fb_live = 0;                      /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原。不睡的節點只是等了一下，RAM 裡的還是面板上的畫面 */
+        unlock_(n);
+    }
     return 0;
 }
 

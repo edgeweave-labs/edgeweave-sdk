@@ -73,6 +73,7 @@ rt *ew_runtime_new(const ew_rt_app_source *src, size_t heap_limit, uint64_t inst
     p.send = idf_send;
     p.load = idf_load;
     p.unload = idf_unload;
+    p.cpu = NULL;
     p.raw_alloc = idf_alloc;
     lim.mem_limit = heap_limit;
     lim.instr_limit = instr_limit;

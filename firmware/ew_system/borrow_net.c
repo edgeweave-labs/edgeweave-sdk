@@ -25,6 +25,8 @@ typedef struct {
     int has_nonce;
     uint8_t nonce[16];
 } outcome;
+_Static_assert(EW_BORROW_RECORD(0) == BORROWLINK_BINDING_HEADER_SIZE + BORROWLINK_FRAME_HEADER_SIZE, "borrow_net.h says how much a record is larger than its payload");
+
 enum { X_DONE = 0, X_RESET, X_NO_LINK, X_LINK_LOST, X_TIMEOUT, X_CANCEL, X_BAD_REQUEST, X_NO_MEMORY, X_PROTOCOL };
 
 typedef struct {
@@ -34,8 +36,8 @@ typedef struct {
     bl_driver drv;
     bl_http_rx hrx;
     /* buffers */
-    uint8_t *b_tx, *b_wire, *b_rx, *head, *scratch, *hblock;
-    size_t b_tx_n, b_wire_n, b_rx_n, head_n, scratch_n, hblock_cap;
+    uint8_t *b_tx, *b_wire, *b_rx, *b_in, *head, *scratch, *hblock;
+    size_t b_tx_n, b_wire_n, b_rx_n, b_in_n, head_n, scratch_n, hblock_cap;
     /* what to send */
     int probe;
     const uint8_t *rest;                /* the app's headers in CRLF form (the part after the first line) */
@@ -432,10 +434,11 @@ static void release(xch *x)
     unmem(x->env, x->b_tx);
     unmem(x->env, x->b_wire);
     unmem(x->env, x->b_rx);
+    unmem(x->env, x->b_in);
     unmem(x->env, x->head);
     unmem(x->env, x->scratch);
     unmem(x->env, x->hblock);
-    x->b_tx = x->b_wire = x->b_rx = x->head = x->scratch = x->hblock = NULL;
+    x->b_tx = x->b_wire = x->b_rx = x->b_in = x->head = x->scratch = x->hblock = NULL;
 }
 
 /* One HELLO-to-end exchange. probe: the smallest request that earns a nonce; else the real request with `nonce`. A real answer's headers, body and flags go into rs. */
@@ -481,16 +484,18 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     x.b_tx_n = (size_t)frame + 3u;
     x.b_wire_n = x.b_tx_n + 3u;
     x.b_rx_n = (size_t)frame + 3u;
+    x.b_in_n = EW_BORROW_RECORD(frame);
     x.head_n = BORROWLINK_HTTP_RESPONSE_FIXED_SIZE + EW_BORROW_RESP_HEADERS_MAX;
     x.hblock_cap = 1024u + 2u + AUTH_LINE_MAX;
     x.scratch_n = BORROWLINK_HTTP_REQUEST_FIXED_SIZE + 512u + x.hblock_cap;
     x.b_tx = (uint8_t *)mem(env, x.b_tx_n);
     x.b_wire = (uint8_t *)mem(env, x.b_wire_n);
     x.b_rx = (uint8_t *)mem(env, x.b_rx_n);
+    x.b_in = (uint8_t *)mem(env, x.b_in_n);
     x.head = (uint8_t *)mem(env, x.head_n);
     x.scratch = (uint8_t *)mem(env, x.scratch_n);
     x.hblock = (uint8_t *)mem(env, x.hblock_cap);
-    if (x.b_tx == NULL || x.b_wire == NULL || x.b_rx == NULL || x.head == NULL || x.scratch == NULL || x.hblock == NULL) {
+    if (x.b_tx == NULL || x.b_wire == NULL || x.b_rx == NULL || x.b_in == NULL || x.head == NULL || x.scratch == NULL || x.hblock == NULL) {
         release(&x);
         o.kind = X_NO_MEMORY;
         cfg->link->close(cfg->link->ctx);
@@ -534,7 +539,6 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
     (void)bl_driver_start(&x.drv, xid, env->now_ms(env->ctx));
 
     for (;;) {
-        uint8_t buf[256];
         int n;
 
         if (x.opened && !x.sent) {
@@ -561,7 +565,7 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
             (void)bl_driver_reset(&x.drv, BORROWLINK_RESET_REJECTED);
             break;
         }
-        n = cfg->link->recv(cfg->link->ctx, buf, sizeof(buf), SLICE_MS);
+        n = cfg->link->recv(cfg->link->ctx, x.b_in, x.b_in_n, SLICE_MS);
         if (n == EW_BORROW_RECV_TIMEOUT) {
             (void)bl_driver_tick(&x.drv, env->now_ms(env->ctx));
             continue;
@@ -576,7 +580,7 @@ static outcome session(const ew_borrow_cfg *cfg, const ew_borrow_env *env, const
             lost = 1;
             break;
         }
-        (void)bl_driver_feed(&x.drv, buf, (size_t)n);     /* a protocol fault becomes a RESET and an on_end inside the driver; the parser says what it was */
+        (void)bl_driver_feed(&x.drv, x.b_in, (size_t)n);     /* a protocol fault becomes a RESET and an on_end inside the driver; the parser says what it was */
         (void)bl_driver_tick(&x.drv, env->now_ms(env->ctx));
     }
 

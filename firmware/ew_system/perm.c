@@ -1,9 +1,9 @@
-/* App 的權限：連網路（net）、發通知（notify）、控制其他裝置（control）、疊在畫面上並看畫面（overlay；sys.overlay、sys.inspect、sys.capture）、麥克風（mic，預留，還沒有提供者）；每項 自動／先問我／不允許。
+/* App 的權限：每一類（EW_PERM_*；鍵、給人看的名稱、對應契約的哪一類，都在 app_package.c 的那一張表）自動／先問我／不允許。
  *
  * 規則：內建的系統 app（app.toml 的 system＝true）一律自動、不能改；其他 app（SD 卡、Hub 推來的）預設「先問我」。
  * 「先問我」的 app 第一次用到那一類能力時，呼叫回 ask 錯誤、同時系統排好詢問頁（系統 app ask）：答案寫回這裡，之後照答案走（自動或不允許）。
  * 因為裝置同一時間只有一個前景 app，詢問頁會取代它；答完詢問頁把那個 app 重新啟動，它再試一次就過了（文件：docs/reference/app-api.md）。
- * 存放：平台的 kv，鍵 perm.<app id>，內容是 CBOR map { net, notify, control, overlay, mic }（只存改過的）；app 被移除時一起刪（ew_system_app_removed）。 */
+ * 存放：平台的 kv，鍵 perm.<app id>，內容是 CBOR map，每一類一個鍵；app 被移除時一起刪（ew_system_app_removed）。 */
 #include <stdio.h>
 #include <string.h>
 
@@ -137,9 +137,27 @@ static int has_local_kind(const ew_system *s, const char *kind)
     return 0;
 }
 
+/* The class a declared need asks for, -1 = none. control is the class of what the Hub lends: driving a thing of the device's own (its screen, its frame) asks for nothing. */
+static int need_class(const ew_system *s, const char *kind)
+{
+    const int cls = strcmp(kind, "sys.notify") == 0 ? EW_PERM_NOTIFY : ew_perm_of_kind(kind);
+
+    return cls == EW_PERM_CONTROL && has_local_kind(s, kind) ? -1 : cls;
+}
+
+unsigned ew_perm_used(const ew_system *s, const ew_app_def *def)
+{
+    unsigned used = 0u, i;
+
+    for (i = 0; i < def->nneeds; ++i) {
+        const int cls = need_class(s, def->needs[i].kind);
+        used |= cls >= 0 ? 1u << cls : 0u;
+    }
+    return used;
+}
+
 /* The classes one question covers: the one that was just refused, and every other class that the app's declared needs will ask for and that still says "ask" (so the owner answers once, not once per class).
- * Which needs count: overlay, mic and speaker are classes of the device's own providers (the need counts when the device has the kind), control is the class of what the Hub lends (the need counts when the kind is not
- * a local one: drawing on the device's own screen asks for nothing), network counts either way. */
+ * overlay, mic, speaker and camera are classes of the device's own providers: such a need counts here when the device has the kind. A notification does not: an app that only reads the list is not asked about. */
 static unsigned ask_mask(ew_system *s, int first)
 {
     const ew_app_def *def = s->fg_def;
@@ -147,12 +165,9 @@ static unsigned ask_mask(ew_system *s, int first)
 
     for (i = 0; def != NULL && i < def->nneeds; ++i) {
         const char *kind = def->needs[i].kind;
-        const int cls = ew_perm_of_kind(kind), local = has_local_kind(s, kind);
+        const int cls = need_class(s, kind);
 
-        if (cls < 0 || cls == first || ew_perm_state(s, def, cls) != EW_PERM_ASK) {
-            continue;
-        }
-        if (((cls == EW_PERM_OVERLAY || cls == EW_PERM_MIC || cls == EW_PERM_SPEAKER || cls == EW_PERM_CAMERA) && local) || (cls == EW_PERM_CONTROL && !local) || cls == EW_PERM_NET) {
+        if (cls >= 0 && cls != EW_PERM_NOTIFY && (cls == EW_PERM_NET || cls == EW_PERM_CONTROL || has_local_kind(s, kind)) && ew_perm_state(s, def, cls) == EW_PERM_ASK) {
             mask |= 1u << cls;
         }
     }

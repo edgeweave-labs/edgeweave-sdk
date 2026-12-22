@@ -58,6 +58,9 @@ static struct {
     size_t probe_len;
     uint8_t out[1024];
     size_t out_len;
+    uint16_t max_frame;         /* what the link says it carries; 0 = 100 */
+    int gatt;                   /* a carriage of whole records (firmware/idf/common/ew_ble_gatt): one record a receive, and one that does not fit ends the link */
+    size_t largest;             /* the largest record it handed out */
 } W;
 
 static void *t_alloc(void *c, void *p, size_t n)
@@ -82,9 +85,9 @@ static void respond(const step *s)
 {
     uint8_t head[600];
     size_t hl = 0;
-    uint8_t all[2400];
+    static uint8_t all[8192];
     size_t n, off = 0;
-    const size_t chunk = s->chunk > 0 ? (size_t)s->chunk : W.host.accept_max_rx;
+    const size_t chunk = s->chunk > 0 ? (size_t)s->chunk : W.host.hello.max_rx_payload;
     char h[600];
 
     if (s->status == 0) {
@@ -93,6 +96,7 @@ static void respond(const step *s)
     }
     snprintf(h, sizeof(h), "%s", s->headers != NULL ? s->headers : "");
     assert(bl_http_encode_response(head, sizeof(head), &hl, (uint16_t)s->status, h, strlen(h)) == BL_OK);
+    assert(hl + s->body_len <= sizeof(all));
     memcpy(all, head, hl);
     memcpy(all + hl, s->body, s->body_len);
     n = hl + s->body_len;
@@ -180,6 +184,14 @@ static int l_recv(void *c, uint8_t *buf, size_t cap, int timeout_ms)
         W.now += (uint32_t)timeout_ms;
         return EW_BORROW_RECV_TIMEOUT;
     }
+    if (W.gatt) {
+        n = 3u + (((size_t)W.host.out[1] << 8) | W.host.out[2]);
+        if (n > cap) {
+            return -1;
+        }
+        W.largest = n > W.largest ? n : W.largest;
+        return (int)fh_take(&W.host, buf, n);
+    }
     n = fh_take(&W.host, buf, cap < 37u ? cap : 37u);       /* awkward pieces: records straddle the reads */
     return (int)n;
 }
@@ -193,7 +205,7 @@ static void l_close(void *c)
 static uint16_t l_max_frame(void *c)
 {
     (void)c;
-    return 100u;
+    return W.max_frame != 0u ? W.max_frame : 100u;
 }
 
 static int l_random(void *c, void *b, size_t n)
@@ -548,6 +560,55 @@ static void test_link_failures_cancel_and_timeout(void)
     }
 }
 
+/* The Bluetooth carriage hands out whole records, and a frame may be as large as the link says it carries: every size of answer around the largest frame, and answers of many frames, on every size of link. */
+static void test_an_answer_of_any_size_on_a_link_that_carries_whole_records(void)
+{
+    static const uint16_t links[] = {17u, 100u, 247u, 250u, 253u, 506u, 512u};       /* 506: ATT_MTU 512, 17: ATT_MTU 23 */
+    static uint8_t data[4000], body[8192];
+    size_t i, k, z;
+
+    for (i = 0; i < sizeof(data); ++i) {
+        data[i] = (uint8_t)(i * 7u + (i >> 8));
+    }
+    for (i = 0; i < sizeof(links) / sizeof(links[0]); ++i) {
+        static const char HEADERS[] = "Content-Type: text/plain\r\nProxy-Authentication-Info: nextnonce=\"" NONCE_B "\"";
+        const size_t f = links[i], head = BORROWLINK_HTTP_RESPONSE_FIXED_SIZE + sizeof(HEADERS) - 1u;
+        size_t sizes[16], n = 0;
+
+        for (k = 1; k <= 3u; ++k) {
+            for (z = 0; z < 3u; ++z) {
+                if (k * f + z > head) { sizes[n++] = k * f + z - 1u - head; }      /* the whole answer one byte below, exactly, and one byte above 1, 2 and 3 frames */
+            }
+        }
+        sizes[n++] = 0u;
+        sizes[n++] = 200u;
+        sizes[n++] = f < 100u ? 1000u : sizeof(data);
+        for (k = 0; k < n; ++k) {
+            ew_borrow_state st;
+            ew_http_req rq = request("GET", "Accept: */*", NULL, 0);
+            ew_http_resp rs;
+            step ok = {200, 0, HEADERS, data, 0, 0, 0, 0};
+
+            ok.body_len = sizes[k];
+            reset();
+            memset(&st, 0, sizeof(st));
+            memset(body, 0, sizeof(body));
+            W.gatt = 1;
+            W.max_frame = links[i];
+            W.steps[0] = CHALLENGE;
+            W.steps[1] = ok;
+            W.nsteps = 2;
+            if (ew_borrow_http(&CFG, &st, &ENV, &rq, body, &rs) != 0) {
+                fprintf(stderr, "frames of %u, a body of %u: %s\n", (unsigned)f, (unsigned)sizes[k], rs.err);
+                exit(1);
+            }
+            assert(rs.status == 200 && rs.body_len == sizes[k] && memcmp(body, data, sizes[k]) == 0 && !rs.truncated);
+            assert(W.host.hello.max_rx_payload == f);
+            assert(head + sizes[k] < f || W.largest == f + BORROWLINK_FRAME_HEADER_SIZE + BORROWLINK_BINDING_HEADER_SIZE);     /* the Host did use what it was told */
+        }
+    }
+}
+
 int main(void)
 {
     test_golden_line_cold_start();
@@ -561,6 +622,7 @@ int main(void)
     test_truncated_answer_and_the_limit();
     test_a_small_max_bytes_is_the_limit_in_the_proof();
     test_link_failures_cancel_and_timeout();
+    test_an_answer_of_any_size_on_a_link_that_carries_whole_records();
     puts("borrow_net_test ok");
     return 0;
 }
