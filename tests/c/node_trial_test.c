@@ -13,6 +13,7 @@
  *   manifest                   the methods the manifest declares for sys.firmware
  *   flash                      what the flash was asked to do so far (programs, erases, bytes) and a checksum of its content
  *   fail read|write|none       make the flash fail
+ *   tear <done>                the power went while the last page of the log was programmed: its first <done> bytes are there, of the next three one cell that was to become 0 still reads 1, the rest was not reached
  * The trial deadline and the reasons a round did not connect (tests/test_node_trial_deadline.py): the node's own settings and clocks are scripted here, the store is the real one.
  *   trialcfg <windows> <busy 0|1>   the settings of the next "boot" (node_config.trial_windows; the platform's trial_busy answer); the node's log goes into the remote log from now on
  *   busy <0|1>                 what trial_busy answers from now on (the owner is using the device)
@@ -47,6 +48,7 @@ static uint8_t out[4096], buf[NODE_RPC_MAX];
 
 static uint8_t FLASH[FLASH_BYTES];
 static unsigned programs, erases;
+static uint32_t last_off, last_n;                             /* the last program outside the first sector (the header of the store): a page of the log */
 static unsigned long program_bytes;
 static int fail_mode;                                         /* 0 none, 1 read, 2 write */
 static ew_tl TL;
@@ -140,6 +142,7 @@ static int f_write(void *c, uint32_t off, const void *b, size_t n)
         FLASH[off + i] = p[i];
     }
     page_programmed[off / EW_TL_PAGE] = 1;
+    if (off >= EW_TL_SECTOR) { last_off = off; last_n = (uint32_t)n; }
     ++programs;
     program_bytes += n;
     return 0;
@@ -371,6 +374,11 @@ int main(void)
             print_hex(m, len);
             printf("\"");
             jend();
+        } else if (sscanf(line, "tear %lu", &v) == 1) {
+            uint32_t k;
+
+            for (k = (uint32_t)v; k < last_n; ++k) { FLASH[last_off + k] = k < (uint32_t)v + 3u ? (uint8_t)(FLASH[last_off + k] | 0x80u) : 0xffu; }
+            jbegin("tear"); printf(",\"page\":%lu,\"bytes\":%lu", (unsigned long)last_off, (unsigned long)last_n); jend();
         } else if (strcmp(line, "flash") == 0) {
             unsigned long sum = 5381ul;
             size_t i;

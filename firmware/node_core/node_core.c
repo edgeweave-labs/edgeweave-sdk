@@ -2054,7 +2054,7 @@ static int rpc_fw_last_crash(node *n, const rpc_req *q)
     ncbor_w_array(&w, n->crash.count);
     for (k = 0; k < n->crash.count; ++k) {
         n->crash.lines[k][NODE_CRASH_LINE - 1u] = '\0';
-        ncbor_w_text(&w, n->crash.lines[k]);
+        ncbor_w_text_lossy(&w, n->crash.lines[k], strlen(n->crash.lines[k]));      /* what a crash left in memory that survives a reset */
     }
     if (w.overflow) {
         return reply_error(n, q->id, "internal: reply buffer");
@@ -2169,7 +2169,7 @@ static int rpc_fw_trial_log(node *n, const rpc_req *q)
     for (start = 0u, k = 0u; k < n->trial.len; ++k) {
         if (n->log_text[k] == '\n' || k + 1u == n->trial.len) {
             const uint32_t end = n->log_text[k] == '\n' ? k : k + 1u;
-            ncbor_w_textn(&w, n->log_text + start, end - start);
+            ncbor_w_text_lossy(&w, n->log_text + start, end - start);     /* out of flash: a page the power went out on holds what nobody wrote */
             start = k + 1u;
         }
     }
@@ -2432,7 +2432,7 @@ static int rpc_debug_log(node *n, const rpc_req *q)
     for (start = 0u, k = 0u; k < n->dbglog.len; ++k) {
         if (n->log_text[k] == '\n' || k + 1u == n->dbglog.len) {
             const uint32_t end = n->log_text[k] == '\n' ? k : k + 1u;
-            ncbor_w_textn(&w, n->log_text + start, end - start);
+            ncbor_w_text_lossy(&w, n->log_text + start, end - start);     /* out of flash: a page the power went out on holds what nobody wrote */
             start = k + 1u;
         }
     }
@@ -2526,7 +2526,7 @@ static int rpc_log_tail(node *n, const rpc_req *q)
         ncbor_w_text(&w, "seq");
         ncbor_w_uint(&w, n->log_lines[k].seq);
         ncbor_w_text(&w, "text");
-        ncbor_w_textn(&w, n->log_text + n->log_lines[k].off, n->log_lines[k].len);
+        ncbor_w_text_lossy(&w, n->log_text + n->log_lines[k].off, n->log_lines[k].len);     /* out of a ring of bytes: a line may begin or end inside a character */
     }
     ncbor_w_text(&w, "epoch");
     ncbor_w_uint(&w, res.epoch);
