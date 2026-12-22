@@ -335,7 +335,7 @@ static void open_sandbox_libs(lua_State *L)
 static int run_embedded(lua_State *L, const char *bc, size_t len, int nargs)
 {
     int base = lua_gettop(L) - nargs;
-    if (luaL_loadbufferx(L, bc, len, "=?", "b") != LUA_OK) {
+    if (luaL_loadbufferx(L, bc, len, "=?", "B") != LUA_OK) {
         return 0;
     }
     lua_insert(L, base + 1);
@@ -379,7 +379,7 @@ static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
 /* 呼叫一個內建檔：參數是 weave 表，回傳值丟掉。 */
 static void run_builtin(lua_State *L, const builtin_chunk *c)
 {
-    if (luaL_loadbufferx(L, c->bc, *c->len, "=?", "b") != LUA_OK) {
+    if (luaL_loadbufferx(L, c->bc, *c->len, "=?", "B") != LUA_OK) {
         lua_error(L);
     }
     lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
@@ -489,6 +489,11 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
     lua_pop(L, 1);
     lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
     return r;
+}
+
+void rt_set_stack_end(rt *r, const void *lowest)
+{
+    lua_setcstackend(r->L, lowest);
 }
 
 const char *rt_init_error(const rt *r)

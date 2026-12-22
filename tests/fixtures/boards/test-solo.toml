@@ -1,0 +1,59 @@
+# A small device without PSRAM: a self-lit 128x128 screen, two keys, an LED, a buzzer, a thermometer (tests/test_solo.py: one app on the device itself, firmware/ew_solo).
+id   = "test-solo"
+name = "Test device without PSRAM (128x128)"
+chip = "esp32c3"
+flash_mb = 4
+psram_mb = 0
+source = "SDK test fixture"
+
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 128
+  height = 128
+  palette = ["black", "white", "red", "green"]
+  font_tiers = ["small", "medium"]
+  max_elements = 32
+  max_mask_bytes = 512
+  refresh = "fast"
+  sleepy = false
+  emissive = true
+
+[[capability]]
+id   = "a"
+kind = "input.button"
+  [capability.spec]
+  label = "A"
+
+[[capability]]
+id   = "b"
+kind = "input.button"
+  [capability.spec]
+  label = "B"
+
+[[capability]]
+id   = "led"
+kind = "actuator.led"
+  [capability.spec]
+  colors = ["green"]
+
+[[capability]]
+id   = "buzzer"
+kind = "audio.tone"
+
+[[capability]]
+id   = "temperature"
+kind = "sense.temperature"
+
+[[capability]]
+id   = "clock"
+kind = "sys.clock"
+
+[[capability]]
+id   = "firmware"
+kind = "sys.firmware"
+
+[[capability]]
+id   = "install"
+kind = "sys.install"

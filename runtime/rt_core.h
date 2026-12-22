@@ -68,6 +68,9 @@ typedef struct {
  * virtual_clock：時間只在 Hub 送 advance 時前進（測試用，不等真的時間）。 */
 rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock);
 const char *rt_init_error(const rt *r);
+/* 跑這個實例的 task，C 堆疊最低可以用到的位址（要留幾 KB 給最後一次呼叫：log、CBOR 編碼）：遞迴太深的 app 得到 "C stack overflow" 錯誤，不是整台裝置當機。
+ * rt_new 之後、第一次 rt_deliver 之前呼叫；沒呼叫＝不檢查（只有 Lua 自己的 200 層上限，那要上百 KB 的堆疊）。 */
+void rt_set_stack_end(rt *r, const void *lowest);
 
 /* 處理一則 Hub→app 訊息（CBOR）。解不開回 -1（已經送出一則 error 給 Hub）。 */
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n);

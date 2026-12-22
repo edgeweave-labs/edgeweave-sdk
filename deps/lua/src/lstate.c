@@ -156,6 +156,23 @@ void luaE_shrinkCI (lua_State *L) {
 
 
 /*
+** edgeweave: LUAI_MAXCCALLS counts nested calls, not bytes, and 200 of them
+** do not fit in the stack of a task on a small chip. With the address where
+** that stack ends (less what a last call may take), the end itself is
+** checked. The stacks of all our platforms grow downwards.
+*/
+LUA_API void lua_setcstackend (lua_State *L, const void *end) {
+  G(L)->cstackend = end;
+}
+
+
+int luaE_cstackfull (lua_State *L) {
+  const void *end = G(L)->cstackend;
+  return end != NULL && (const char *)__builtin_frame_address(0) < (const char *)end;
+}
+
+
+/*
 ** Called when 'getCcalls(L)' larger or equal to LUAI_MAXCCALLS.
 ** If equal, raises an overflow error. If value is larger than
 ** LUAI_MAXCCALLS (which means it is handling an overflow) but
@@ -163,7 +180,7 @@ void luaE_shrinkCI (lua_State *L) {
 ** handling to work).
 */
 void luaE_checkcstack (lua_State *L) {
-  if (getCcalls(L) == LUAI_MAXCCALLS)
+  if (getCcalls(L) == LUAI_MAXCCALLS || luaE_cstackfull(L))  /* edgeweave: or the end of the task's stack is near */
     luaG_runerror(L, "C stack overflow");
   else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))
     luaD_errerr(L);  /* error while handling stack error */
@@ -172,7 +189,7 @@ void luaE_checkcstack (lua_State *L) {
 
 LUAI_FUNC void luaE_incCstack (lua_State *L) {
   L->nCcalls++;
-  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))
+  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || luaE_cstackfull(L)))
     luaE_checkcstack(L);
 }
 
@@ -386,6 +403,7 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   g->strt.hash = NULL;
   setnilvalue(&g->l_registry);
   g->panic = NULL;
+  g->cstackend = NULL;
   g->gcstate = GCSpause;
   g->gckind = KGC_INC;
   g->gcstopem = 0;

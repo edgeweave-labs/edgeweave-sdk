@@ -12,12 +12,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 # Portable pure functions of the generic device system layer (firmware/ew_system), each compiled to a .so for the tests: lib name:source base.
 # A file that a later revision of the layer moves to a product simply drops out of the list (the rule exists only when the source does).
-SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_debugmode:ew_debugmode ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
+SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_debugmode:ew_debugmode ew_usbdbg:ew_usbdbg ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
-.PHONY: all gen test clean check-clean check-docs matrix
+.PHONY: all gen test clean check-clean check-docs matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -35,6 +35,10 @@ check-clean:
 # Build the kit's example node for every ESP32 family (needs ESP-IDF in the environment: `. $$IDF_PATH/export.sh`); not part of `make test`
 matrix:
 	$(PY) firmware/tools/build_matrix.py
+
+# Run an app on an emulated ESP32-C3 and ESP32 without PSRAM, against a small Hub (needs ESP-IDF in the environment and Espressif's QEMU: `idf_tools.py install qemu-riscv32 qemu-xtensa`); not part of `make test`
+emulate:
+	$(PY) firmware/tools/emulate_app.py
 
 # Documentation check: every relative link in the Markdown documents resolves
 check-docs:
@@ -96,9 +100,9 @@ $(BUILD)/gen/board_testfull.h: tests/fixtures/boards/test-full.toml firmware/too
 SYS_TEST_HDR = $(BUILD)/gen/board_testfull.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h $(wildcard firmware/ew_system/*.h)
 SYS_TEST_FLAGS = -std=gnu11 -O2 -Wall -Wextra -Werror -DBOARD_HEADER='"board_testfull.h"' -DEW_CAPS_HEADER='"board_testfull_caps.h"' -Ifirmware/node_core -Ifirmware/ew_system -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen \
   -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include -Ideps/lua/src
-$(BUILD)/fw/node-caps-test: tests/c/node_caps_test.c $(FW_CORE_SRC) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) $(SYS_TEST_HDR)
+$(BUILD)/fw/node-caps-test: tests/c/node_caps_test.c $(FW_CORE_SRC) firmware/ew_system/apphost.c firmware/ew_system/app_msg.c scene/weave_scene.c scene/font_data.c $(BL_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
-	$(CC) $(SYS_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections tests/c/node_caps_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) firmware/ew_system/apphost.c scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+	$(CC) $(SYS_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections tests/c/node_caps_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) firmware/ew_system/apphost.c firmware/ew_system/app_msg.c scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c capture.c ew_cbor.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c node_scene.c) scene/weave_scene.c scene/font_data.c
 $(BUILD)/fw/blob-test: $(BLOB_TEST_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
@@ -115,6 +119,12 @@ $(BUILD)/fw/node-trial-test: tests/c/node_trial_test.c $(FW_CORE_SRC) scene/weav
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_trial_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# ---- What node_core does for Debug Mode (tests/test_node_debug.py): the origin of an enable, the reply the Hub gets, the mark in every picture
+$(BUILD)/fw/node-debug-test: tests/c/node_debug_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testfull.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testfull.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_debug_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 
 # ---- Borrowing the host's network (firmware/ew_system/borrow_net.c, portable C): the HTTP-profile client of net.http against BorrowLink's scripted fake host (tests/c/borrow_net_test.c),
 # and the proof as a .so so that tests (ctypes) compare it with link/borrow_auth.py. The system layer's other files are not needed: the client includes only ew_http.h.
@@ -161,7 +171,7 @@ LUA_OBJS = $(patsubst deps/lua/src/%.c,$(BUILD)/lua/%.o,$(LUA_SRCS))
 RT_LUA = $(sort $(wildcard runtime/lua/*.lua))
 RT_ICONS = $(sort $(wildcard runtime/icons/*.art))
 
-$(BUILD)/lua/%.o: deps/lua/src/%.c
+$(BUILD)/lua/%.o: deps/lua/src/%.c $(wildcard deps/lua/src/*.h)
 	@mkdir -p $(BUILD)/lua
 	$(CC) -std=gnu99 -O2 -DLUA_USE_POSIX -c $< -o $@
 
@@ -180,6 +190,22 @@ $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtim
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src -Iruntime runtime/rt_core.c runtime/rt_linux.c runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
 # ---- The small icons as each consumer sees them (the status bar's C arrays and weave.ui's Lua table), both made from runtime/icons/*.art (tests/test_icons_art.py)
+$(BUILD)/fw/lua-flash-test: tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# One app on a device without PSRAM: the host of one app (firmware/ew_solo) with the real node_core, runtime and package rules, on a model of the device (tests/test_solo.py)
+$(BUILD)/gen/board_testsolo.h: tests/fixtures/boards/test-solo.toml firmware/tools/gen_board.py firmware/ew_system/CAPGATE.toml $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/gen_board.py $< $@
+$(BUILD)/gen/solo_catalog.c: firmware/tools/embed_app.py runtime/embed_apps.py $(BUILD)/gen/contract_defs.py
+	$(PY) firmware/tools/embed_app.py - $@
+SOLO_SRC = $(wildcard firmware/ew_solo/*.c) $(addprefix firmware/ew_system/,app_msg.c app_package.c ew_cbor.c raster_text.c) firmware/ew_font/ew_font.c
+$(BUILD)/fw/solo-test: tests/c/solo_test.c $(SOLO_SRC) $(wildcard firmware/ew_solo/*.h) $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) runtime/rt_core.c runtime/rt_core.h runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) \
+  $(BUILD)/gen/solo_catalog.c $(BUILD)/gen/board_testsolo.h $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(subst board_testfull,board_testsolo,$(SYS_TEST_FLAGS)) -Ifirmware/ew_solo tests/c/solo_test.c $(SOLO_SRC) $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) runtime/rt_core.c runtime/wcbor.c $(BUILD)/rt_embed.c \
+	  $(BUILD)/gen/solo_catalog.c $(LUA_OBJS) -lm -o $@
+
 $(BUILD)/fw/icons-embed-test: tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src tests/c/icons_embed_test.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@

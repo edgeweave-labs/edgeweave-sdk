@@ -18,8 +18,13 @@ EXTRA = {
     "audio.mic": '\n[[capability]]\nid = "mic"\nkind = "audio.mic"\n',
     "audio.speaker": '\n[[capability]]\nid = "speaker"\nkind = "audio.speaker"\n',
     "camera.still": '\n[[capability]]\nid = "camera"\nkind = "camera.still"\n',
+    "sys.debug": '\n[[capability]]\nid = "debug"\nkind = "sys.debug"\n',
     "sense.motion": '\n[[capability]]\nid = "motion"\nkind = "sense.motion"\n',
 }
+
+
+# the node declares this kind to the Hub (the switch and its log): what is gated is only what the system layer adds on the device (CAPGATE.toml says it too)
+NODE_KINDS = {"sys.debug"}
 
 
 def profile(tmp, kinds):
@@ -33,7 +38,7 @@ class Registry(unittest.TestCase):
         reg = tomllib.loads((ROOT / "firmware" / "ew_system" / "CAPGATE.toml").read_text(encoding="utf-8"))["capability"]
         contract = tomllib.loads((ROOT / "contract" / "capabilities.toml").read_text(encoding="utf-8"))["capability"]
         for kind, v in reg.items():
-            self.assertTrue(contract[kind].get("local"), kind)
+            self.assertEqual(bool(contract[kind].get("local")), kind not in NODE_KINDS, kind)
             for f in v["sources"]:
                 self.assertTrue((ROOT / "firmware" / "ew_system" / f).is_file(), f)
 
@@ -56,10 +61,10 @@ class ContractShape(unittest.TestCase):
         self.assertIn("mic", self.c["permissions"])
         self.assertIn("speaker", self.c["permissions"])
         self.assertIn("camera", self.c["permissions"])
-        own = {"audio.mic": "mic", "audio.speaker": "speaker", "camera.still": "camera", "sense.motion": "read"}      # reading a measurement asks for nothing; the rest are the overlay family
+        own = {"audio.mic": "mic", "audio.speaker": "speaker", "camera.still": "camera", "sense.motion": "read", "sys.debug": "control"}      # reading a measurement asks for nothing; the rest are the overlay family
         for kind in GATED:
             self.assertEqual(self.c["capabilities"][kind]["permission"], own.get(kind, "overlay"), kind)
-            self.assertTrue(self.c["capabilities"][kind]["local"], kind)
+            self.assertEqual(bool(self.c["capabilities"][kind]["local"]), kind not in NODE_KINDS, kind)
 
     def test_the_methods_and_data_points_are_the_ones_the_spec_names(self):
         caps = self.c["capabilities"]

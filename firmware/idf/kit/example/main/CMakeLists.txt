@@ -1,5 +1,8 @@
 include("$ENV{EW_BOARD_BUILD}")
 set(priv edgeweave_node ew_node_idf log)
+if(EW_BOARD_APP)
+    list(APPEND priv ew_solo_idf)
+endif()
 if(NOT EW_BOARD_CHIP STREQUAL "esp32")
     list(APPEND priv esp_driver_tsens)
 endif()

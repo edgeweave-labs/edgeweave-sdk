@@ -13,7 +13,16 @@ static double idf_now(void *ctx)
     return (double)esp_timer_get_time() / 1e6;
 }
 
-/* Lua heap 與 rt 結構都配在 PSRAM（大東西不佔內部 RAM） */
+/* Lua heap 與 rt 結構都配在 PSRAM（大東西不佔內部 RAM）；沒有 PSRAM 的建置只有內部 RAM */
+#if defined(CONFIG_SPIRAM)
+#define HEAP_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define SELFTEST_HEAP (512u * 1024u)
+#define SELFTEST_BOMB (256u * 1024u)
+#else
+#define HEAP_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define SELFTEST_HEAP (48u * 1024u)
+#define SELFTEST_BOMB (48u * 1024u)
+#endif
 static void *idf_alloc(void *ctx, void *ptr, size_t n)
 {
     (void)ctx;
@@ -21,7 +30,7 @@ static void *idf_alloc(void *ctx, void *ptr, size_t n)
         heap_caps_free(ptr);
         return NULL;
     }
-    return heap_caps_realloc(ptr, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return heap_caps_realloc(ptr, n, HEAP_CAPS);
 }
 
 /* rt_platform 的 ctx 是 ew_rt_app_source：轉給呼叫端 */
@@ -195,7 +204,7 @@ int ew_runtime_selftest(ew_rt_selftest_report *out)
     }
 
     /* 1. 協程＋weave.sleep(0)＋算術與格式化。sleep 要靠 rt_tick 叫醒 */
-    r = st_new(&c, k_script_basic, "selftest-ok 2 20 3 3.0 0.1 100", 512u * 1024u, 5000000ull);
+    r = st_new(&c, k_script_basic, "selftest-ok 2 20 3 3.0 0.1 100", SELFTEST_HEAP, 5000000ull);
     if (r == NULL) {
         rep.failed = "basic: rt_new";
         goto done;
@@ -210,7 +219,7 @@ int ew_runtime_selftest(ew_rt_selftest_report *out)
     rt_free(r);
 
     /* 2. 純算術迴圈：量每秒指令數（只量送 init 的那一輪，main 在裡面跑完） */
-    r = st_new(&c, k_script_arith, "sum 500000500000", 512u * 1024u, 0);
+    r = st_new(&c, k_script_arith, "sum 500000500000", SELFTEST_HEAP, 0);
     if (r == NULL) {
         rep.failed = "arith: rt_new";
         goto done;
@@ -228,7 +237,7 @@ int ew_runtime_selftest(ew_rt_selftest_report *out)
     rt_free(r);
 
     /* 3. 無窮迴圈：1,000,000 條指令後被中止，之後這個 runtime 還能處理訊息 */
-    r = st_new(&c, k_script_loop, NULL, 512u * 1024u, 1000000ull);
+    r = st_new(&c, k_script_loop, NULL, SELFTEST_HEAP, 1000000ull);
     if (r == NULL) {
         rep.failed = "loop: rt_new";
         goto done;
@@ -245,8 +254,8 @@ int ew_runtime_selftest(ew_rt_selftest_report *out)
         goto done;
     }
 
-    /* 4. 記憶體炸彈：256 KB 上限；錯誤要說是記憶體，runtime 之後還活著 */
-    r = st_new(&c, k_script_bomb, NULL, 256u * 1024u, 0);
+    /* 4. 記憶體炸彈：上限 SELFTEST_BOMB；錯誤要說是記憶體，runtime 之後還活著 */
+    r = st_new(&c, k_script_bomb, NULL, SELFTEST_BOMB, 0);
     if (r == NULL) {
         rep.failed = "bomb: rt_new";
         goto done;

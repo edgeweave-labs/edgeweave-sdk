@@ -243,6 +243,7 @@
 # SDK 版本宣告（2026-12-20）：Manifest 加選用的 sdk_version（text?：這台韌體編譯時用的 SDK 版別，gen_board 當場讀 SDK repo 的 git 短雜湊；
 #     讀不到寫 "unknown"）。Hub 只記錄、不用於門禁（能力仍以宣告清單為準）；舊 Hub 看到較新的 contract_version 會容忍並略過此欄位（演進規則），
 #     所以 contract_version 加一（4 → 5）；沒有這條規則的舊 Hub 會拒絕帶新欄位的 manifest：先更新 Hub 再更新韌體。
+# USB 除錯控制（2026-12-22）：sys.debug.status 多選用的 usb（只在裝置本機的回覆裡，不送給 Hub），enable 的 from＝device 只有裝置自己能用（從網路來的回 denied）：Hub 看得到的形狀沒有變，所以 contract_version 不變。
 contract_version = 5
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
@@ -1087,13 +1088,14 @@ permission = "control"
   [capability."sys.debug".methods.status]
   summary = """enabled＝現在開著嗎。on_power＝裝置判定這台現在算不算接電源（偵測不到的一律 false，當成用電池——判錯只會提早關）。
 budget_left_min＝電池額度剩幾分鐘（接電源時是暫停的數字；沒開過是 0）。by／from／at＝上次打開的人、來源（cli／workbench／device）與時間（epoch 秒，時鐘不可信時是裝置的單調秒）；從沒打開過就省略。
-flash_used／flash_size＝除錯 log 區用量（位元組，讀不到就省略）。"""
+flash_used／flash_size＝除錯 log 區用量（位元組，讀不到就省略）。
+usb＝USB 線上的電腦現在可以控制這台（只有在裝置上打開的才會，從 Hub 打開的只有 log）：只有裝置本機的呼叫有這一欄，回給 Hub 的沒有（舊 Hub 的嚴格驗證不認識它）。"""
   args   = {}
-  result = { enabled = "bool", on_power = "bool", budget_left_min = "int", by = "text?", from = "text?", at = "int?", flash_used = "int?", flash_size = "int?" }
+  result = { enabled = "bool", on_power = "bool", budget_left_min = "int", by = "text?", from = "text?", at = "int?", flash_used = "int?", flash_size = "int?", usb = "bool?" }
 
   [capability."sys.debug".methods.enable]
   summary = """用電池分鐘額度打開（或覆蓋重開：重新給滿、紀錄改成這次的人）。minutes 省略或 ≤0 時用預設 30，超過 240 夾到 240。
-by 是誰（CLI 是主機使用者名、工作台先記來源位址、裝置本機記「裝置本機」）、from 是 cli／workbench／device。回 ok；不支援的節點回 error 以 not_supported 開頭。"""
+by 是誰（CLI 是主機使用者名、工作台先記來源位址、裝置本機記「裝置本機」）、from 是 cli／workbench／device。device＝有人在裝置上打開，連 USB 控制一起開；它只有裝置本機的系統 app 能用，從網路來的回 denied。回 ok；不支援的節點回 error 以 not_supported 開頭。"""
   args   = { minutes = "int?", by = "text", from = "text" }
   result = { ok = "bool", error = "text?", budget_left_min = "int?" }
 

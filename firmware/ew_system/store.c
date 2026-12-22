@@ -61,23 +61,10 @@ size_t ew_store_put_init(ew_system *s, ncbor_w *w)
     return s->store_len;
 }
 
-/* 這份 map 的第 i 個鍵值對：鍵的內容、值的範圍 */
-static int next_pair(ncbor_r *r, const char **k, size_t *kl, size_t *vstart)
-{
-    if (ew_r_str(r, k, kl) != 0) {
-        return -1;
-    }
-    *vstart = r->pos;
-    return ncbor_r_skip(r);
-}
-
 void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil)
 {
-    ncbor_r r;
-    ncbor_w w;
-    uint64_t pairs, i, keep = 0;
     uint8_t *tmp;
-    char kb[65];
+    size_t len = 0;
 
     if (s->store == NULL || s->fg_def == NULL || key_len == 0 || key_len > 64) {
         return;
@@ -86,49 +73,13 @@ void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *
     if (tmp == NULL) {
         return;
     }
-    ncbor_r_init(&r, s->store, s->store_len);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        ew_free(s, tmp);
-        return;
-    }
-    for (i = 0; i < pairs; ++i) {                    /* 先數：舊的、不是這個鍵的有幾個 */
-        const char *k;
-        size_t kl, vs;
-        if (next_pair(&r, &k, &kl, &vs) != 0) {
-            ew_free(s, tmp);
-            return;
-        }
-        keep += !(kl == key_len && memcmp(k, key, kl) == 0);
-    }
-    ncbor_w_init(&w, tmp, EW_STORE_MAX);
-    ncbor_w_map(&w, keep + (is_nil ? 0u : 1u));
-    ncbor_r_init(&r, s->store, s->store_len);
-    (void)ncbor_r_map(&r, &pairs);
-    for (i = 0; i < pairs; ++i) {
-        const char *k = "";
-        size_t kl = 0, vs = 0;
-        (void)next_pair(&r, &k, &kl, &vs);
-        if (kl == key_len && memcmp(k, key, kl) == 0) {
-            continue;
-        }
-        memcpy(kb, k, kl);
-        kb[kl] = '\0';
-        ncbor_w_text(&w, kb);
-        ncbor_w_raw(&w, s->store + vs, r.pos - vs);
-    }
-    if (!is_nil) {
-        memcpy(kb, key, key_len);
-        kb[key_len] = '\0';
-        ncbor_w_text(&w, kb);
-        ncbor_w_raw(&w, val, val_len);
-    }
-    if (w.overflow || w.len > EW_STORE_MAX) {
+    if (ew_cbor_map_set(s->store, s->store_len, key, key_len, is_nil ? NULL : val, val_len, tmp, EW_STORE_MAX, &len) != 0) {
         ew_logf(s, "app %s: store is full (%u bytes at most); the change was dropped", s->fg_def->id, (unsigned)EW_STORE_MAX);
         ew_free(s, tmp);
         return;
     }
-    memcpy(s->store, tmp, w.len);
-    s->store_len = w.len;
+    memcpy(s->store, tmp, len);
+    s->store_len = len;
     s->store_dirty = 1;
     ew_free(s, tmp);
 }

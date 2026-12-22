@@ -9,7 +9,8 @@
 #     project(edgeweave_${EW_BOARD_KEY})
 #
 # It generates what follows from the profile (gen_board.py --build), picks the chip, puts the generated sdkconfig before the project's own sdkconfig.defaults, and lists the components this board needs:
-# the radio, the picture store and the Bluetooth carriage are only compiled for a board that has them.
+# the radio, the picture store, the Bluetooth carriage and the runtime for an app are only compiled for a board that has them.
+# A board with `[firmware] apps = "one"` runs an app itself, without PSRAM (docs/design/small-devices.md): set(EW_APP_DIR <folder with app.toml and main.lua>) builds one into the firmware; without it the app comes from the Hub.
 # From outside (bin/weave device build gives all three): EW_GEN_DIR, the folder for generated files (its last part is "gen"); EW_CONFIG_DIR, the folder of edgeweave_config.h (Wi-Fi, Hub address, name and key of
 # the node: never in a repository); EW_BOARD_KEY, the <key> of board_<key>.h (default: the name of the profile's folder of generated files, see below).
 if(NOT EW_BOARD_PROFILE)
@@ -85,4 +86,22 @@ if("ble" IN_LIST EW_BOARD_LINKS)
 endif()
 if(EW_BOARD_PICTURE)
     list(APPEND COMPONENTS ew_fbstore)
+endif()
+if(EW_BOARD_APP)
+    list(APPEND COMPONENTS ew_solo_idf ew_runtime ew_font)
+    if(EW_APP_DIR)
+        get_filename_component(EW_APP_DIR "${EW_APP_DIR}" ABSOLUTE)
+        file(GLOB_RECURSE _app_files CONFIGURE_DEPENDS "${EW_APP_DIR}/*.lua" "${EW_APP_DIR}/app.toml")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_app_files})
+        ew_kit_run("${EW_SDK}/firmware/tools/embed_app.py" "${EW_APP_DIR}" "${EW_GEN_DIR}/solo_app.c")
+    else()
+        ew_kit_run("${EW_SDK}/firmware/tools/embed_app.py" - "${EW_GEN_DIR}/solo_app.c")
+    endif()
+    if(NOT EW_RT_EMBED_C)                                                  # the built-in Lua files as bytecode, made with the compiler of this computer
+        set(EW_RT_EMBED_C "${EW_GEN_PARENT}/rt_embed.c")
+        execute_process(COMMAND make -s -C "${EW_SDK}" "BUILD=${EW_GEN_PARENT}" "${EW_RT_EMBED_C}" RESULT_VARIABLE _rc ERROR_VARIABLE _err OUTPUT_QUIET)
+        if(NOT _rc EQUAL 0)
+            message(FATAL_ERROR "the built-in Lua files: ${_err}")
+        endif()
+    endif()
 endif()

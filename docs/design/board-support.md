@@ -20,6 +20,7 @@ The build follows from the first two: `firmware/tools/board_build.py` writes the
 | Level | What runs | What it needs |
 | --- | --- | --- |
 | `system` | Everything: the device system layer (home screen, settings, permissions, app installation, overlay, blobs) and Lua apps on the device. Includes `node`. | 2 MB of PSRAM or more |
+| `app` | One app at a time on the device itself, installed from the Hub or built into the firmware; no home screen, no second app, always awake ([small-devices.md](small-devices.md)). Includes `node`. | No PSRAM. A chip with 32 KB or more for an app, and a board that asks for it: `[firmware] apps = "one"` |
 | `node` | The board offers its capabilities to the Hub (screen, input, sensors, audio, firmware update, log, crash record). Apps run on the Hub and use the board as if it were local. | A link to the Hub |
 | `none` | Nothing: the chip has no link this SDK has a driver for. | |
 
@@ -28,8 +29,8 @@ The level is computed (`contract/chips.py`, `support()`), never declared. A prof
 ### Why the system layer needs PSRAM
 
 The state of a node with a 480x800 screen is about 170 KB, the system layer adds about 40 KB and its buffers, and an app may use up to 2 MB of Lua memory. The largest internal RAM of a chip here is
-768 KB (P4) and 512 KB for a chip with a radio, and the example node with Wi-Fi already has 135 to 195 KB of it in static use before the radio starts. What is left for Lua in internal RAM has not been measured on a device,
-so it is not promised.
+768 KB (P4) and 512 KB for a chip with a radio, and the example node with Wi-Fi already has 135 to 195 KB of it in static use before the radio starts. An app needs none of this: what does not fit is the system layer. A
+board without PSRAM therefore gets another host, made for one app ([small-devices.md](small-devices.md)).
 
 ## The chips
 
@@ -46,12 +47,12 @@ so it is not promised.
 | ESP32-C6 | `node` | Wi-Fi, Bluetooth | No PSRAM interface |
 | ESP32-H2 | `node` | Bluetooth, through a host's bridge | No Wi-Fi and no PSRAM interface; 4 KB of RTC memory, so half the log ring |
 
-- A board **without PSRAM** is a `node`, whatever its chip is.
+- A board **without PSRAM** is a `node`, whatever its chip is, or runs one app itself when its profile asks for it and the chip has the room (`app_kb` in `chips.toml`; the numbers are in [small-devices.md](small-devices.md)).
 - A board with **2 MB of flash** has one slot for the firmware: no update over the air. `sys.firmware` then does not offer the methods that write.
 - **Not covered:** ESP32-S31 and other chips that are not in ESP-IDF 5.5.3; Thread and Zigbee as a link to the Hub (the 802.15.4 radio of C5, C6 and H2 is recorded in the table and not used).
 
 How far each level is verified: every chip in the table is **built and linked** at the level `node` (`make matrix`). The system layer compiles for S3, P4, C5, ESP32 and S2, and has only run on an S3.
-The boards that exist are four with an S3 and one with a C3, each with a project of its own; nothing built with the kit has run on hardware yet. How much heap is left once Wi-Fi or Bluetooth is up is to be measured on the
+The level `app` has run on an emulated C3 and ESP32. The boards that exist are four with an S3 and one with a C3, each with a project of its own; nothing built with the kit has run on hardware yet. How much heap is left once Wi-Fi or Bluetooth is up is to be measured on the
 first board of each chip.
 
 ## What a board does not have, it does not announce
@@ -63,7 +64,7 @@ its name in the log.
 ## Adding a board
 
 1. **Profile.** Write `board.toml`. For a chip with one PSRAM mode, a flash of 4 MB or more and Wi-Fi, `chip`, `flash_mb`, `psram_mb`, the pins and the capabilities are all the build needs.
-   The table `[firmware]` is for what cannot be worked out: which links to build, quad or octal PSRAM on an S3, another console.
+   The table `[firmware]` is for what cannot be worked out: which links to build, quad or octal PSRAM on an S3, another console, an app on the device without PSRAM.
 2. **Project.** Copy `firmware/idf/kit/example/`: a `CMakeLists.txt` that names the profile and the board's own components, and an `app_main` that fills in the callbacks.
 3. **Drivers.** Put them in components of the board pack and hand them to `node_platform`: `display_present`, `read_sensor`, `play_pcm`, and so on.
 4. **Check.** `board_build.py check` for the sdkconfig, `stack_budget.py` for the callbacks, then the device.
@@ -83,9 +84,10 @@ example. A link, the picture store and Bluetooth are only compiled for a board t
 | Check | What it catches |
 | --- | --- |
 | `make test` | A profile the chip cannot carry out, a generated build that differs from the profile, a method that is announced and not there, wrong sizes of stack frames |
-| `make matrix` (needs ESP-IDF) | A chip or a variant that no longer builds, an image that does not fit its slot, a callback that does not fit its task's stack |
+| `make matrix` (needs ESP-IDF) | A chip or a variant that no longer builds, an image that does not fit its slot, a callback that does not fit its task's stack, less memory for an app than promised |
+| `make emulate` (needs ESP-IDF and QEMU) | An app on an emulated C3 or ESP32 that does not start, reach the Hub, install, or leave the device working after it went wrong |
 | `python3 tools/check_chips.py --idf $IDF_PATH` | A fact in `chips.toml` that ESP-IDF disagrees with |
 
-## Open decision
+## Apps without PSRAM
 
-Lua apps on a chip without PSRAM. Three ways: a small Lua in internal RAM (needs its own limits and screens, and a measurement on a device first), **a node whose apps run on the Hub** (what is implemented), or no support.
+A board chooses: its apps run on the Hub (level `node`, the default), or one app runs on the device (level `app`). Why there is a host of its own for that, and what was not done: [small-devices.md](small-devices.md#the-other-ways).

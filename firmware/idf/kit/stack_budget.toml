@@ -7,7 +7,7 @@ margin = 192
 stack = "CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE"
 base = ["esp_event_loop_run_task", "esp_event_loop_run"]
 callbacks = []
-optional = ["on_event"]                    # ew_link_wifi.c, ew_link_eth.c; a node that has only Bluetooth has neither
+optional = ["on_event", "on_ip"]           # ew_link_wifi.c, ew_link_eth.c; a node that has only Bluetooth has neither. on_ip: emulator/main/main.c
 
 [[edge]]                                   # ESP_LOGx writes through this pointer: the ring of ew_compat (Molt), which passes the line on
 via = "s_log_print_func"

@@ -224,6 +224,8 @@ def _chip_rules(data):
             out.append(no("firmware.links[%d]" % i, link))
     if fw.get("console") in ("usb_serial_jtag", "usb_otg") and fw["console"].replace("usb_", "", 1) not in c["usb"]:
         out.append(no("firmware.console", fw["console"]))
+    if fw.get("apps") == "one" and not c["app_kb"]:
+        out.append(no("firmware.apps", "memory for an app without PSRAM"))
     return out
 
 

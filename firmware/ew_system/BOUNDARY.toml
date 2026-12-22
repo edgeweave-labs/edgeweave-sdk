@@ -13,6 +13,8 @@
 
 [files]
 "firmware/ew_system/apphost.c" = "sdk"
+"firmware/ew_system/app_msg.c" = "sdk"          # the messages between an app and its host; pure, shared with firmware/ew_solo
+"firmware/ew_system/app_package.c" = "sdk"          # what an app package is: manifest, version, arguments of sys.install, permission classes; pure, shared with firmware/ew_solo
 "firmware/ew_system/appcat.c" = "sdk"          # the app catalogue (built-in, SD, internal storage); the mounts come from the platform (ew_fs), the SD pins stay in the board layer
 "firmware/ew_system/audio_mic.c" = "sdk"
 "firmware/ew_system/audio_speaker.c" = "sdk"
@@ -30,6 +32,10 @@
 "firmware/ew_system/ew_cbor.c" = "sdk"
 "firmware/ew_system/ew_debugmode.c" = "sdk"
 "firmware/ew_system/ew_debugmode.h" = "sdk"
+"firmware/ew_system/ew_usbdbg.c" = "sdk"         # the line protocol of the USB debug port, the device's side; pure (the host's side: link/usbdebug.py)
+"firmware/ew_system/ew_usbdbg.h" = "sdk"
+"firmware/ew_system/usb_remote.c" = "sdk"        # what the computer on the cable may do while Debug Mode was opened on the device (gated: CAPGATE.toml)
+"firmware/ew_system/debug_mark.c" = "sdk"        # the mark on every screen while Debug Mode is on (gated: CAPGATE.toml)
 "firmware/ew_system/ew_http.h" = "sdk"          # the request and the reply of net.http, shared by the Wi-Fi provider and the borrowed one
 "firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
 "firmware/ew_system/ew_inbox.h" = "sdk"
@@ -75,6 +81,7 @@
 "firmware/ew_system/prov_raster.c" = "sdk"
 "firmware/ew_system/prov_settings.c" = "sdk"
 "firmware/ew_system/prov_widget.c" = "sdk"
+"firmware/ew_system/raster_text.c" = "sdk"          # raster.text: arguments and reply; pure, shared with firmware/ew_solo
 "firmware/ew_system/remote.c" = "sdk"           # device apps use the Hub's capabilities (hub.bind); the link state comes from node_core
 "firmware/ew_system/rescue.c" = "sdk"
 "firmware/ew_system/resources.c" = "sdk"          # read-only system resources for apps: sizes measured in the background, the Lua peak; sizes and numbers of a storage come from the platform (ew_fs.space)

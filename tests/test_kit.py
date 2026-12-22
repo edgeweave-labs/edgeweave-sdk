@@ -7,11 +7,13 @@ import unittest
 from pathlib import Path
 
 from contract import boardprofile, chips
+from runtime import app_manifest
 from tests.support import ROOT
 
 sys.path.insert(0, str(ROOT / "firmware" / "tools"))
 import board_build  # noqa: E402
 import build_matrix  # noqa: E402
+import emulate_app  # noqa: E402
 
 KIT = ROOT / "firmware" / "idf" / "kit"
 
@@ -34,6 +36,25 @@ class Matrix(unittest.TestCase):
                     r = subprocess.run([sys.executable, str(ROOT / "firmware/tools/gen_board.py"), str(p), str(p.parent / "gen/board_x.h"), "--build"], capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual(board_build.check_sdkconfig(b, (p.parent / "gen/board_x_sdkconfig").read_text(encoding="utf-8")), [])
+
+
+class Emulator(unittest.TestCase):
+    """firmware/tools/emulate_app.py: what it and the project it builds have to agree on"""
+
+    def test_the_line_of_the_device_is_the_line_the_tool_reads(self):
+        main = (KIT / "emulator/main/main.c").read_text(encoding="utf-8")
+        line = main.split('printf("EMU ')[1].split("\\n")[0]
+        self.assertEqual(line.split(), ["%d" if x == "led" else "%u" for x in emulate_app.FIELDS] + ["%s", "%s"])
+
+    def test_the_port_goes_where_the_device_looks_for_it(self):
+        for chip in emulate_app.CHIPS:
+            b = tomllib.loads(build_matrix.profile("emu", (chip, 4, 0, {"apps": "one", "console": "uart"}, True)) + emulate_app.CAPS)
+            self.assertEqual(boardprofile.validate(b), [])
+            self.assertIn("phy_init, data, phy, 0x%x," % emulate_app.PHY_PARTITION, board_build.partitions(b))
+
+    def test_the_apps_it_installs_are_packages(self):
+        a = emulate_app.app("ui", emulate_app.UI, needs={"screen": "display.scene"})
+        self.assertTrue(app_manifest.manifest(a, a["files"], "r1"))
 
 
 class Sources(unittest.TestCase):

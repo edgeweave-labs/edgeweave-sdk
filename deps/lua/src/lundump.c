@@ -34,6 +34,8 @@ typedef struct {
   lua_State *L;
   ZIO *Z;
   const char *name;
+  size_t offset;  /* edgeweave: bytes read so far */
+  int fixed;  /* edgeweave: the buffer outlives the function */
 } LoadState;
 
 
@@ -52,6 +54,7 @@ static l_noret error (LoadState *S, const char *why) {
 static void loadBlock (LoadState *S, void *b, size_t size) {
   if (luaZ_read(S->Z, b, size) != 0)
     error(S, "truncated chunk");
+  S->offset += size;
 }
 
 
@@ -62,6 +65,7 @@ static lu_byte loadByte (LoadState *S) {
   int b = zgetc(S->Z);
   if (b == EOZ)
     error(S, "truncated chunk");
+  S->offset++;
   return cast_byte(b);
 }
 
@@ -143,6 +147,22 @@ static TString *loadString (LoadState *S, Proto *p) {
 
 static void loadCode (LoadState *S, Proto *f) {
   int n = loadInt(S);
+  while (S->offset % sizeof(Instruction) != 0)
+    loadByte(S);  /* edgeweave: the padding written by 'dumpCode' */
+  if (S->fixed) {  /* edgeweave: run the code from where it is */
+    size_t size = cast_sizet(n) * sizeof(Instruction);
+    if (cast_sizet(n) > MAX_SIZET / sizeof(Instruction) || S->Z->n < size)
+      error(S, "truncated chunk");
+    if (point2uint(S->Z->p) % sizeof(Instruction) != 0)
+      error(S, "misaligned chunk");
+    f->code = (Instruction *)S->Z->p;
+    f->sizecode = n;
+    f->fixedcode = 1;
+    S->Z->p += size;
+    S->Z->n -= size;
+    S->offset += size;
+    return;
+  }
   f->code = luaM_newvectorchecked(S->L, n, Instruction);
   f->sizecode = n;
   loadVector(S, f->code, n);
@@ -310,7 +330,7 @@ static void checkHeader (LoadState *S) {
 /*
 ** Load precompiled chunk.
 */
-LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name) {
+LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name, int fixed) {
   LoadState S;
   LClosure *cl;
   if (*name == '@' || *name == '=')
@@ -321,6 +341,8 @@ LClosure *luaU_undump(lua_State *L, ZIO *Z, const char *name) {
     S.name = name;
   S.L = L;
   S.Z = Z;
+  S.offset = 1;  /* the caller has read the first character */
+  S.fixed = fixed;
   checkHeader(&S);
   cl = luaF_newLclosure(L, loadByte(&S));
   setclLvalue2s(L, L->top.p, cl);

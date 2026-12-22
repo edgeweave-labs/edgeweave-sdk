@@ -6,11 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contract import chips
 from tests.support import ROOT
 
-FIELDS = {"name", "arch", "cores", "dram_kb", "rtc_kb", "psram", "radio", "ethernet", "usb", "peripherals", "bootloader_offset", "links"}
+FIELDS = {"name", "arch", "cores", "dram_kb", "rtc_kb", "psram", "app_kb", "radio", "ethernet", "usb", "peripherals", "bootloader_offset", "links"}
 FAMILIES = {"esp32", "esp32s2", "esp32s3", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32c61", "esp32h2", "esp32p4"}
 
 
@@ -38,6 +39,14 @@ class Support(unittest.TestCase):
         self.assertEqual(self.codes("esp32", 4), ("system", []))
         self.assertEqual(self.codes("esp32s3", 0), ("node", ["no_psram_board"]))         # the board could have had it
         self.assertEqual(self.codes("esp32c6", 0), ("node", ["no_psram_chip"]))          # no board with this chip can
+
+    def test_a_board_without_psram_that_asks_for_an_app_gets_one_where_there_is_room(self):
+        for chip, c in chips.load().items():
+            self.assertTrue(c["app_kb"] == 0 or c["app_kb"] >= chips.APP_KB_MIN, chip)
+            self.assertEqual(chips.support(chip, 0, apps=True)["level"], "app" if c["app_kb"] else "node", chip)
+        with mock.patch.dict(chips.load()["esp32c2"], app_kb=0):
+            self.assertEqual(self.codes("esp32c2", 0, apps=True), ("node", ["no_psram_chip", "no_app_room"]))
+        self.assertEqual(self.codes("esp32s3", 8, apps=True), ("system", []))            # it has more than that already
 
     def test_a_board_without_a_link_runs_nothing(self):
         self.assertEqual(self.codes("esp32p4", 32), ("system", []))
@@ -90,6 +99,17 @@ class Page(unittest.TestCase):
                 self.assertIn("PSRAM", rows[c["name"]][3], chip)
             if not c["rtc_kb"]:
                 self.assertIn("RTC memory", rows[c["name"]][3], chip)
+
+
+    def test_the_table_of_the_small_devices_is_the_one_the_build_checks(self):
+        rows = {}
+        for line in (Path(ROOT) / "docs/design/small-devices.md").read_text(encoding="utf-8").splitlines():
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) == 6 and cells[0].startswith("ESP32"):
+                rows[cells[0]] = cells
+        self.assertEqual({k: int(v[2]) for k, v in rows.items()}, {c["name"]: c["app_kb"] for c in chips.load().values()})
+        for name, cells in rows.items():
+            self.assertEqual([x == "yes" for x in cells[4:]], [int(cells[2]) >= 48, int(cells[2]) >= 80], name)
 
 
 class CheckChips(unittest.TestCase):

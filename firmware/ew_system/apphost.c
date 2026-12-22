@@ -14,6 +14,9 @@
 
 static const char *const M_SHOW[] = {"show"};
 static const char *const M_STATUS[] = {"status"};
+#if EW_CAP_SYS_DEBUG
+static const char *const M_DEBUG[] = {"status", "enable", "disable"};
+#endif
 static const char *const M_RENDER[] = {"render"};
 static const char *const M_APPS[] = {"list", "launch", "stop"};
 static const char *const M_GET[] = {"get"};
@@ -95,17 +98,6 @@ void ew_unlock(ew_system *s)
     }
 }
 
-static const ew_kind_def *find_kind(const char *kind)
-{
-    unsigned i;
-    for (i = 0; i < ew_catalog_count; ++i) {
-        if (strcmp(ew_catalog[i].kind, kind) == 0) {
-            return &ew_catalog[i];
-        }
-    }
-    return NULL;
-}
-
 static int role_of_id(const char *id)
 {
     if (strcmp(id, "prev") == 0) {
@@ -139,7 +131,7 @@ static void add_cap(ew_system *s, const char *id, const char *kind, const uint8_
     c->kind = kind;
     c->spec = spec;
     c->spec_len = spec_len;
-    c->def = find_kind(kind);
+    c->def = ew_kind_find(kind);
     c->provider = provider;
     c->role = role;
     c->methods = methods;
@@ -167,6 +159,10 @@ void ew_apphost_build_caps(ew_system *s)
             add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_NOW, 1);   /* 唯讀的時鐘（T4）：系統 app 的狀態列用 */
         } else if (strcmp(d->kind, "sys.firmware") == 0) {
             add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_STATUS, 1);   /* 只讀 status：寫入與重開機不給 app */
+#if EW_CAP_SYS_DEBUG
+        } else if (strcmp(d->kind, "sys.debug") == 0 && s->node->plat.debug_status != NULL) {
+            add_cap(s, d->id, d->kind, d->spec, d->spec_len, EW_PROV_NODE, EW_ROLE_NONE, M_DEBUG, 3);     /* the switch on the settings page: this device's own, with or without a Hub */
+#endif
         }
     }
     add_cap(s, "text", "raster.text", k_empty_spec, sizeof(k_empty_spec), EW_PROV_RASTER, EW_ROLE_NONE, M_RENDER, 1);
@@ -281,7 +277,7 @@ ew_rcap *ew_apphost_add_remote(ew_system *s, unsigned need, const char *kind)
     c->kind = rc->kind;
     c->spec = rc->spec;
     c->spec_len = rc->spec_len;
-    c->def = find_kind(kind);
+    c->def = ew_kind_find(kind);
     c->provider = EW_PROV_REMOTE;
     c->role = EW_ROLE_NONE;
     c->rid = (int)s->nrinfo;
@@ -331,7 +327,7 @@ int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_c
     }
     for (i = 0; i < def->nneeds; ++i) {
         s->need_local[i] = (uint8_t)local_matches(s, &def->needs[i], NULL);
-        ask = ask || wants_hub(find_kind(def->needs[i].kind), &def->needs[i], s->need_local[i]);
+        ask = ask || wants_hub(ew_kind_find(def->needs[i].kind), &def->needs[i], s->need_local[i]);
     }
     if (ask && s->hub && s->p.sleep_ms != NULL) {
         const int rc = ew_remote_bind(s, def, why, why_cap);
@@ -346,7 +342,7 @@ int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_c
     }
     for (i = 0; i < def->nneeds; ++i) {
         const ew_app_need *nd = &def->needs[i];
-        const ew_kind_def *d = find_kind(nd->kind);
+        const ew_kind_def *d = ew_kind_find(nd->kind);
 
         s->need_first[i] = (uint8_t)s->nhandles;
         s->need_count[i] = 0;
@@ -380,42 +376,13 @@ int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_c
 static void put_cap(ncbor_w *w, ew_system *s, unsigned hi)
 {
     const ew_cap *c = s->handles[hi].cap;
-    const ew_kind_def *d = c->def;
-    unsigned m, a;
 
-    ncbor_w_map(w, 8);
-    ncbor_w_text(w, "handle");
-    ncbor_w_uint(w, hi + 1u);
-    ncbor_w_text(w, "online");                    /* 向 Hub 借的能力在 Hub 沒連上時一開始就是離線：app 的 main 一跑就看得到，不是等後來的 lost */
-    ncbor_w_bool(w, s->handles[hi].online);
-    ncbor_w_text(w, "node");
-    ncbor_w_text(w, c->provider == EW_PROV_REMOTE ? s->rinfo[c->rid].node : (s->node->cfg.name != NULL ? s->node->cfg.name : ""));
-    ncbor_w_text(w, "id");
-    ncbor_w_text(w, c->id);
-    ncbor_w_text(w, "kind");
-    ncbor_w_text(w, c->kind);
-    ncbor_w_text(w, "spec");
-    ncbor_w_raw(w, c->spec, c->spec_len);
-    ncbor_w_text(w, "data");
-    ncbor_w_array(w, d != NULL ? d->ndata : 0);
-    for (a = 0; d != NULL && a < d->ndata; ++a) {
-        ncbor_w_text(w, d->data[a]);
-    }
-    ncbor_w_text(w, "methods");
-    /* 和 Hub 一樣把契約裡這個能力種類的全部方法都給 weave.lua；本機不提供（或不准 app 用）的方法，呼叫時回 not_supported，不當機 */
-    ncbor_w_map(w, d != NULL ? d->nmethods : 0);
-    for (m = 0; d != NULL && m < d->nmethods; ++m) {
-        ncbor_w_text(w, d->methods[m].name);
-        ncbor_w_array(w, d->methods[m].nargs);
-        for (a = 0; a < d->methods[m].nargs; ++a) {
-            ncbor_w_text(w, d->methods[m].args[a]);
-        }
-    }
+    /* 向 Hub 借的能力在 Hub 沒連上時一開始就是離線：app 的 main 一跑就看得到，不是等後來的 lost */
+    ew_msg_put_cap(w, hi + 1u, s->handles[hi].online, c->provider == EW_PROV_REMOTE ? s->rinfo[c->rid].node : (s->node->cfg.name != NULL ? s->node->cfg.name : ""), c->id, c->kind, c->spec, c->spec_len, c->def);
 }
 
 size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *notice)
 {
-    static const char *const tiers[] = {"small", "medium", "large"};
     ncbor_w w;
     unsigned i, k;
     size_t slen;
@@ -502,30 +469,12 @@ size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *noti
     ncbor_w_text(&w, "needs");
     ncbor_w_map(&w, def->nneeds);
     for (i = 0; i < def->nneeds; ++i) {
-        ncbor_w_text(&w, def->needs[i].name);
-        ncbor_w_map(&w, 3);
-        ncbor_w_text(&w, "count");
-        ncbor_w_text(&w, def->needs[i].all ? "all" : "one");
-        ncbor_w_text(&w, "optional");
-        ncbor_w_bool(&w, def->needs[i].optional);
-        ncbor_w_text(&w, "caps");
-        ncbor_w_array(&w, s->need_count[i]);
+        ew_msg_put_need(&w, &def->needs[i], s->need_count[i]);
         for (k = 0; k < s->need_count[i]; ++k) {
             put_cap(&w, s, (unsigned)s->need_first[i] + k);
         }
     }
-    ncbor_w_text(&w, "metrics");
-    ncbor_w_map(&w, 3);
-    for (i = 0; i < 3; ++i) {
-        int32_t cw = 0, ch = 0;
-        (void)weave_tier_metrics(tiers[i], &cw, &ch);
-        ncbor_w_text(&w, tiers[i]);
-        ncbor_w_map(&w, 2);
-        ncbor_w_text(&w, "w");
-        ncbor_w_int(&w, cw);
-        ncbor_w_text(&w, "h");
-        ncbor_w_int(&w, ch);
-    }
+    ew_msg_put_metrics(&w);
     ncbor_w_text(&w, "settings");
     ncbor_w_raw(&w, sbytes, slen);
     ncbor_w_text(&w, "store");
@@ -582,117 +531,49 @@ static void set_fail(ew_system *s, const char *msg, size_t len)
 int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n)
 {
     ew_system *s = (ew_system *)ctx;
-    ncbor_r r;
-    uint64_t pairs, i;
-    char op[16] = "";
-    int64_t id = 0, handle = 0;
-    char method[40] = "", name[16] = "";
-    const char *msg = "";
-    size_t msg_len = 0;
-    const uint8_t *args = NULL, *value = NULL;
-    size_t args_len = 0, value_len = 0;
-    const char *skey = "";
-    size_t skey_len = 0;
+    ew_app_msg m;
 
-    ncbor_r_init(&r, cbor, n);
-    if (ncbor_r_map(&r, &pairs) != 0) {
+    if (ew_msg_parse(cbor, n, &m) != 0) {
         return -1;
     }
-    for (i = 0; i < pairs; ++i) {
-        const char *k;
-        size_t kl, st;
-        if (ew_r_str(&r, &k, &kl) != 0) {
-            return -1;
-        }
-        st = r.pos;
-        if (kl == 2 && memcmp(k, "op", 2) == 0) {
-            const char *v;
-            size_t vl;
-            if (ew_r_str(&r, &v, &vl) != 0) {
-                return -1;
-            }
-            snprintf(op, sizeof(op), "%.*s", (int)vl, v);
-        } else if (kl == 2 && memcmp(k, "id", 2) == 0) {
-            if (ncbor_r_int(&r, &id) != 0) {
-                return -1;
-            }
-        } else if (kl == 6 && memcmp(k, "handle", 6) == 0) {
-            if (ncbor_r_int(&r, &handle) != 0) {
-                return -1;
-            }
-        } else if ((kl == 6 && memcmp(k, "method", 6) == 0) || (kl == 4 && memcmp(k, "name", 4) == 0)) {
-            const char *v;
-            size_t vl;
-            if (ew_r_str(&r, &v, &vl) != 0) {
-                return -1;
-            }
-            if (k[0] == 'm') {
-                snprintf(method, sizeof(method), "%.*s", (int)vl, v);
-            } else {
-                snprintf(name, sizeof(name), "%.*s", (int)vl, v);
-            }
-        } else if (kl == 3 && memcmp(k, "msg", 3) == 0) {
-            if (ew_r_str(&r, &msg, &msg_len) != 0) {
-                return -1;
-            }
-        } else if (kl == 3 && memcmp(k, "key", 3) == 0) {
-            if (ew_r_str(&r, &skey, &skey_len) != 0) {
-                return -1;
-            }
-        } else if (kl == 5 && memcmp(k, "value", 5) == 0) {
-            if (ncbor_r_skip(&r) != 0) {
-                return -1;
-            }
-            value = cbor + st;
-            value_len = r.pos - st;
-        } else if (kl == 4 && memcmp(k, "args", 4) == 0) {
-            if (ncbor_r_skip(&r) != 0) {
-                return -1;
-            }
-            args = cbor + st;
-            args_len = r.pos - st;
-        } else if (ncbor_r_skip(&r) != 0) {
-            return -1;
-        }
-    }
-    if (strcmp(op, "log") == 0) {
-        ew_logf(s, "app %s: %.*s", s->fg_def != NULL ? s->fg_def->id : "?", (int)(msg_len > 120 ? 120 : msg_len), msg);
-    } else if (strcmp(op, "error") == 0) {
-        set_fail(s, msg, msg_len);
-    } else if (strcmp(op, "subscribe") == 0) {
-        if (handle >= 1 && (uint64_t)handle <= s->nhandles && s->nsubs < EW_MAX_SUBS) {
+    if (strcmp(m.op, "log") == 0) {
+        ew_logf(s, "app %s: %.*s", s->fg_def != NULL ? s->fg_def->id : "?", (int)(m.msg_len > 120 ? 120 : m.msg_len), m.msg);
+    } else if (strcmp(m.op, "error") == 0) {
+        set_fail(s, m.msg, m.msg_len);
+    } else if (strcmp(m.op, "subscribe") == 0) {
+        if (m.handle >= 1 && (uint64_t)m.handle <= s->nhandles && s->nsubs < EW_MAX_SUBS) {
             ew_sub *sb = &s->subs[s->nsubs++];
-            sb->handle = (int)handle;
-            snprintf(sb->name, sizeof(sb->name), "%s", name);
-            if (strcmp(s->handles[handle - 1].cap->kind, "sense.battery") == 0) {
+            sb->handle = (int)m.handle;
+            snprintf(sb->name, sizeof(sb->name), "%s", m.name);
+            if (strcmp(s->handles[m.handle - 1].cap->kind, "sense.battery") == 0) {
                 s->sample_req = 1;
             }
-            if (s->handles[handle - 1].remote) {
-                ew_remote_subscribe(s, (unsigned)handle - 1u, name);        /* 別的節點或 Hub 的數據點：向 Hub 訂閱 */
+            if (s->handles[m.handle - 1].remote) {
+                ew_remote_subscribe(s, (unsigned)m.handle - 1u, m.name);        /* 別的節點或 Hub 的數據點：向 Hub 訂閱 */
             }
         }
-    } else if (strcmp(op, "call") == 0) {
+    } else if (strcmp(m.op, "call") == 0) {
         if (s->npend >= EW_MAX_PENDING) {
             set_fail(s, "同時等待的呼叫太多", strlen("同時等待的呼叫太多"));
         } else {
             ew_pending *p = &s->pend[s->npend];
-            uint8_t *copy = args_len > 0 ? (uint8_t *)ew_alloc(s, args_len) : NULL;
-            if (args_len > 0 && copy == NULL) {
+            uint8_t *copy = m.args_len > 0 ? (uint8_t *)ew_alloc(s, m.args_len) : NULL;
+            if (m.args_len > 0 && copy == NULL) {
                 set_fail(s, "記憶體不足", strlen("記憶體不足"));
                 return 0;
             }
             if (copy != NULL) {
-                memcpy(copy, args, args_len);
+                memcpy(copy, m.args, m.args_len);
             }
-            p->id = id;
-            p->handle = (int)handle;
-            snprintf(p->method, sizeof(p->method), "%s", method);
+            p->id = m.id;
+            p->handle = (int)m.handle;
+            snprintf(p->method, sizeof(p->method), "%s", m.method);
             p->args = copy;
-            p->args_len = args_len;
+            p->args_len = m.args_len;
             ++s->npend;
         }
-    } else if (strcmp(op, "store_set") == 0) {
-        ew_store_set(s, skey, skey_len, value, value_len, value == NULL || (value_len == 1 && value[0] == 0xf6));   /* nil＝刪掉這個鍵 */
+    } else if (strcmp(m.op, "store_set") == 0) {
+        ew_store_set(s, m.key, m.key_len, m.value, m.value_len, m.value == NULL || (m.value_len == 1 && m.value[0] == 0xf6));   /* nil＝刪掉這個鍵 */
     }
     return 0;
 }
@@ -708,37 +589,12 @@ static void send_msg(ew_system *s, size_t len)
 
 static void reply_result(ew_system *s, int64_t id, size_t rlen)
 {
-    ncbor_w w;
-    ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-    ncbor_w_map(&w, 4);
-    ncbor_w_text(&w, "op");
-    ncbor_w_text(&w, "reply");
-    ncbor_w_text(&w, "id");
-    ncbor_w_int(&w, id);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 1);
-    ncbor_w_text(&w, "result");
-    ncbor_w_raw(&w, s->outbuf, rlen);
-    if (w.overflow) {
-        return;
-    }
-    send_msg(s, w.len);
+    send_msg(s, ew_msg_reply(s->msgbuf, EW_MSG_MAX, id, s->outbuf, rlen, NULL));
 }
 
 static void reply_error(ew_system *s, int64_t id, const char *error)
 {
-    ncbor_w w;
-    ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-    ncbor_w_map(&w, 4);
-    ncbor_w_text(&w, "op");
-    ncbor_w_text(&w, "reply");
-    ncbor_w_text(&w, "id");
-    ncbor_w_int(&w, id);
-    ncbor_w_text(&w, "ok");
-    ncbor_w_bool(&w, 0);
-    ncbor_w_text(&w, "error");
-    ncbor_w_text(&w, error);
-    send_msg(s, w.len);
+    send_msg(s, ew_msg_reply(s->msgbuf, EW_MSG_MAX, id, NULL, 0, error));
 }
 
 void ew_apphost_reply_error(ew_system *s, int64_t id, const char *error)
@@ -804,6 +660,13 @@ static int do_call(ew_system *s, ew_pending *c)
             rlen = ew_result_not_supported(s, cap->kind, c->method);
             break;
         }
+#if EW_CAP_SYS_DEBUG
+        if (strcmp(cap->kind, "sys.debug") == 0 && strcmp(c->method, "status") != 0 && !ew_caller_is_system(s)) {
+            /* 開關除錯模式是人在裝置上做的事（設定頁）：一個 app 不能替他開，開了 USB 線上的電腦就能控制這台 */
+            reply_error(s, c->id, "denied: sys.debug: 只有設定頁可以開關除錯模式");
+            return 0;
+        }
+#endif
         if (c->args_len == 0) {
             memcpy(s->argbuf, empty_map, 1);
             alen = 1;
@@ -974,23 +837,10 @@ void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, 
 
     for (i = 0; i < s->nsubs && s->rt != NULL; ++i) {
         const ew_sub *sb = &s->subs[i];
-        ncbor_w w;
         if (s->handles[sb->handle - 1].cap != cap || strcmp(sb->name, name) != 0) {
             continue;
         }
-        ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-        ncbor_w_map(&w, 4);
-        ncbor_w_text(&w, "op");
-        ncbor_w_text(&w, "data");
-        ncbor_w_text(&w, "handle");
-        ncbor_w_int(&w, sb->handle);
-        ncbor_w_text(&w, "name");
-        ncbor_w_text(&w, name);
-        ncbor_w_text(&w, "value");
-        ncbor_w_raw(&w, cbor, len);
-        if (!w.overflow) {
-            send_msg(s, w.len);
-        }
+        send_msg(s, ew_msg_data(s->msgbuf, EW_MSG_MAX, sb->handle, name, cbor, len));
         if (s->fail[0] != '\0') {
             break;
         }

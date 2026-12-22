@@ -7,6 +7,8 @@
  *   outputs - [callback]...      the same for a board of an LED and a buzzer (that fixture has neither)
  *   backlight - [callback]...    the same for a board of a backlight alone
  *   show <remote|local> <n>      display.scene.show of a scene of n rectangles on a node that renders 10 elements more than its screen tells apps (board.toml system_elements): the reply, as hex
+ *   bands <rows> <n>   the same scene of n rectangles on a self-lit screen whose framebuffer holds <rows> rows and whose platform takes rows (display_rows): what node_init said, the reply, the pieces and whether
+ *                 the picture they make is the one a full framebuffer gives; and the methods the screen announces
  *   window        the ids of messages that wait for an ACK: the room in the node and the capacity that BorrowLink's client was told
  *   local         the capabilities that the device system layer (apphost.c) offers to apps when its own optional drivers are there (and none of node_core's callbacks)
  * The driver includes node_core.c itself (build_manifest and session_start are static).
@@ -83,6 +85,22 @@ static void drivers(node_platform *p, int argc, char **argv)
 #undef GIVE
 }
 
+static uint8_t seen[NODE_FB_MAX];
+static unsigned pieces, tallest;
+static int in_order = 1, next_row, rows_rc;
+static int p_rows(void *c, const uint8_t *px, int width, int y, int rows)
+{
+    (void)c;
+    in_order = in_order && y == next_row;
+    next_row = y + rows;
+    tallest = (unsigned)rows > tallest ? (unsigned)rows : tallest;
+    ++pieces;
+    memcpy(seen + (size_t)y * (size_t)width, px, (size_t)rows * (size_t)width);
+    return rows_rc;
+}
+
+static unsigned band_rows;                                  /* not 0: the platform has display_rows and the framebuffer holds this many rows */
+
 static int init(unsigned ncaps, int argc, char **argv)
 {
     node_config cfg;
@@ -106,7 +124,71 @@ static int init(unsigned ncaps, int argc, char **argv)
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.wake_reason = p_wake; plat.deep_sleep = p_sleep;
     drivers(&plat, argc, argv);
+    if (band_rows != 0u) {
+        board.emissive = 1;
+        board.ghost_low = board.ghost_hard = 0u;
+        plat.display_present_ex = NULL;
+        plat.display_rows = p_rows;
+        return node_init(&N, &cfg, &plat, fb, (size_t)band_rows * (size_t)board.scene.width);
+    }
     return node_init(&N, &cfg, &plat, fb, sizeof(fb));
+}
+
+static size_t scene_args(uint8_t *req, size_t cap, unsigned count)
+{
+    ncbor_w w;
+    unsigned i;
+
+    ncbor_w_init(&w, req, cap);
+    ncbor_w_map(&w, 1); ncbor_w_text(&w, "scene"); ncbor_w_map(&w, 2);
+    ncbor_w_text(&w, "background"); ncbor_w_text(&w, "white"); ncbor_w_text(&w, "elements"); ncbor_w_array(&w, count);
+    for (i = 0; i < count; ++i) {
+        ncbor_w_map(&w, 6);
+        ncbor_w_text(&w, "kind"); ncbor_w_text(&w, "rect"); ncbor_w_text(&w, "color"); ncbor_w_text(&w, "black");
+        ncbor_w_text(&w, "x"); ncbor_w_uint(&w, 1u); ncbor_w_text(&w, "y"); ncbor_w_uint(&w, i); ncbor_w_text(&w, "w"); ncbor_w_uint(&w, 1u); ncbor_w_text(&w, "h"); ncbor_w_uint(&w, 1u);
+    }
+    return w.overflow ? 0u : w.len;
+}
+
+static int bands(unsigned rows, unsigned count)
+{
+    static uint8_t req[4096], rep[512], full[NODE_FB_MAX];
+    size_t len, out = 0u, px;
+    int rc, call, same;
+    unsigned i, j;
+    ncbor_r r;
+    weave_scene sc;
+    char err[96];
+    uint64_t pairs;
+    const char *k;
+    size_t kl;
+
+    band_rows = rows;
+    rc = init(EDGEWEAVE_BOARD.ncaps, 0, NULL);
+    if (rc != 0) {
+        printf("{\"init\":%d}\n", rc);
+        return 0;
+    }
+    px = (size_t)board.scene.width * (size_t)board.scene.height;
+    len = scene_args(req, sizeof(req), count);
+    call = node_local_call(&N, board.screen_cap_id, "show", req, len, rep, sizeof(rep), &out);
+    ncbor_r_init(&r, req, len);
+    (void)ncbor_r_map(&r, &pairs);
+    (void)ncbor_r_text(&r, &k, &kl);
+    same = node_scene_decode(&N, &r, &sc, err, sizeof(err)) == 0 && weave_render(&board.scene, &sc, full, sizeof(full)).code == WEAVE_OK && memcmp(full, seen, px) == 0;
+    printf("{\"init\":%d,\"rc\":%d,\"pieces\":%u,\"tallest\":%u,\"in_order\":%d,\"end\":%d,\"same\":%d,\"presented\":%u,\"out\":\"", rc, call, pieces, tallest, in_order, next_row, same, N.lat.seq);
+    for (i = 0; i < out; ++i) { printf("%02x", rep[i]); }
+    (void)node_run_cycle(&N);                               /* no Hub: nothing of the round may touch a framebuffer that is not there */
+    for (i = 0; i < 5u; ++i) { N.failures = 10u; (void)node_run_cycle(&N); }
+    printf("\",\"after\":%u,\"methods\":[", pieces);
+    for (i = 0, j = 0; i < board.ncaps; ++i) {
+        unsigned m;
+        for (m = 0; strcmp(caps[i].kind, "display.scene") == 0 && m < caps[i].nmethods; ++m) {
+            if (method_declared(&N, &caps[i], caps[i].methods[m])) { printf("%s\"%s\"", j++ > 0u ? "," : "", caps[i].methods[m]); }
+        }
+    }
+    printf("]}\n");
+    return 0;
 }
 
 static int o_http(void *c, const ew_http_req *rq, uint8_t *b, ew_http_resp *rs) { (void)c; (void)rq; (void)b; (void)rs; return -1; }
@@ -123,32 +205,29 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "show") == 0 && argc > 3) {
         static uint8_t req[4096], rep[512];
         const unsigned count = (unsigned)atoi(argv[3]);
-        ncbor_w w;
+        size_t len;
         rpc_req q;
 
         rc = init(EDGEWEAVE_BOARD.ncaps, 0, NULL);
         board.scene.max_elements += 10u;
-        ncbor_w_init(&w, req, sizeof(req));
-        ncbor_w_map(&w, 1); ncbor_w_text(&w, "scene"); ncbor_w_map(&w, 2);
-        ncbor_w_text(&w, "background"); ncbor_w_text(&w, "white"); ncbor_w_text(&w, "elements"); ncbor_w_array(&w, count);
-        for (i = 0; i < count; ++i) {
-            ncbor_w_map(&w, 6);
-            ncbor_w_text(&w, "kind"); ncbor_w_text(&w, "rect"); ncbor_w_text(&w, "color"); ncbor_w_text(&w, "black");
-            ncbor_w_text(&w, "x"); ncbor_w_uint(&w, 1u); ncbor_w_text(&w, "y"); ncbor_w_uint(&w, i); ncbor_w_text(&w, "w"); ncbor_w_uint(&w, 1u); ncbor_w_text(&w, "h"); ncbor_w_uint(&w, 1u);
-        }
+        len = scene_args(req, sizeof(req), count);
         memset(&q, 0, sizeof(q));
         snprintf(q.cap, sizeof(q.cap), "%s", board.screen_cap_id);
         snprintf(q.method, sizeof(q.method), "show");
         q.args = req;
-        q.args_len = w.len;
+        q.args_len = len;
         N.call_origin = strcmp(argv[2], "remote") == 0 ? NODE_ORIGIN_REMOTE : NODE_ORIGIN_LOCAL;
         N.cap_buf = rep;
         N.cap_cap = sizeof(rep);
-        rc = rc == 0 && !w.overflow ? dispatch_req(&N, &q) : -2;
+        rc = rc == 0 && len != 0u ? dispatch_req(&N, &q) : -2;
         printf("{\"rc\":%d,\"out\":\"", rc);
         for (i = 0; i < N.cap_len; ++i) { printf("%02x", rep[i]); }
         printf("\"}\n");
         return 0;
+    }
+    if (strcmp(cmd, "bands") == 0 && argc > 3) {
+        rows_rc = argc > 4 ? atoi(argv[4]) : 0;
+        return bands((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]));
     }
     if (n > sizeof(caps) / sizeof(caps[0])) {
         return 2;

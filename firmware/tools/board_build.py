@@ -3,7 +3,7 @@
 
 `gen_board.py --build` writes these next to board_<key>.h:
   board_<key>_hw.h            what the board has, as macros: EW_CHIP, EW_BOARD_LEVEL, EW_BOARD_PSRAM, EW_BOARD_OTA, EW_LINK_<LINK>, and every pin of [pins.*] (EW_PIN_<GROUP>_<NAME>)
-  board_<key>_limits.h        the capacities of node_core (NODE_FB_MAX, NODE_RPC_MAX, ...) that hold what the board declares; every file of the build includes it first (-include)
+  board_<key>_limits.h        the capacities of node_core (NODE_FB_MAX, NODE_RPC_MAX, ...) that hold what the board declares (and, for a board that runs an app without PSRAM, not more); every file of the build includes it first (-include)
   board_<key>_sdkconfig       the ESP-IDF options that are facts of the board: target, flash size, PSRAM, console, partition table, radio. The project's own sdkconfig.defaults comes after it and may add
   board_<key>_partitions.csv  a partition table for the flash size. A board with other needs keeps its own partitions.csv
   board_<key>_build.cmake     the same facts for CMake (firmware/idf/kit/kit.cmake reads it)
@@ -31,6 +31,7 @@ FBSTORE_HEADER = 16
 GHOST_TILE, GHOST_MAX_TILES = 16, 1500                                        # firmware/node_core/node_refresh.h
 # the defaults of firmware/node_core/node_core.h: a generated limit is never smaller, so a small board behaves as it did without the file
 DEFAULT_RPC, DEFAULT_ELEMENTS, DEFAULT_POOL, DEFAULT_FB = 16384, 64, 2048, 131072
+APP_RPC_MIN = 5120                                                            # a board that runs an app without PSRAM: a piece of 4 KB of a package or of an image, and its envelope
 
 
 class Refused(Exception):
@@ -94,8 +95,18 @@ def ota(b):
     return int(b.get("flash_mb") or 0) >= OTA_MIN_FLASH_MB
 
 
+def one_app(b):
+    """Does this board run an app itself, without PSRAM (docs/design/small-devices.md)."""
+    if firmware(b).get("apps") != "one":
+        return False
+    s = level(b)
+    if s["level"] == chips.LEVEL_NODE:
+        raise Refused('[firmware] apps = "one": an %s has less than %d KB for an app next to the node; its apps run on the Hub' % (chip_of(b)["name"], chips.APP_KB_MIN))
+    return s["level"] == chips.LEVEL_APP
+
+
 def level(b):
-    return chips.support(b["chip"], psram_mb(b), links(b))
+    return chips.support(b["chip"], psram_mb(b), links(b), firmware(b).get("apps") == "one")
 
 
 def screen(b):
@@ -152,6 +163,10 @@ def partitions(b):
         size = FBSTORE_SLOTS * (-(-(pic + FBSTORE_HEADER) // SECTOR) * SECTOR)
         end = (end - size) // SECTOR * SECTOR
         tail.append(("fbstore", "data", "0x40", end, size))
+    if one_app(b):                                                            # installed apps (firmware/ew_solo/solo_pkg.c): two halves, so that an update never touches the version that runs
+        size = min(max(flash // 32, 0x10000), 0x40000)
+        end = (end - size) // SECTOR * SECTOR
+        tail.append(("ewapps", "data", "0x42", end, size))
     n = 2 if ota(b) else 1
     slot = min((end - first) // n // APP_ALIGN * APP_ALIGN, APP_SLOT_MAX)
     if slot < 0xC0000:
@@ -188,6 +203,11 @@ def sdkconfig(b, partition_csv):
                 "CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y", "CONFIG_BT_NIMBLE_ROLE_CENTRAL=n", "CONFIG_BT_NIMBLE_ROLE_OBSERVER=n", "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1"]
         if psram_mb(b):
             out += ["CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y"]
+    if one_app(b):                                                            # the memory of the app: code out of the RAM where ESP-IDF says it is safe (api-guides/performance/ram-usage), and the buffers
+        out += ["CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y", "CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y", "CONFIG_SPI_MASTER_ISR_IN_IRAM=n", "CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y"]
+        if "wifi" in have:                                                    # of a link that carries a few KB at a time (its "minimum" rank, api-guides/wifi): slower, and still far more than a scene needs
+            out += ["CONFIG_ESP_WIFI_IRAM_OPT=n", "CONFIG_ESP_WIFI_RX_IRAM_OPT=n", "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4", "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8", "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8",
+                    "CONFIG_ESP_WIFI_RX_BA_WIN=%d" % 4, "CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n"]
     if "ethernet" in have:
         out += ["CONFIG_ETH_ENABLED=y", "CONFIG_ETH_USE_ESP32_EMAC=y"]
     return "\n".join(out) + "\n"
@@ -221,14 +241,18 @@ def _up(n, step):
 
 def limits(b):
     sp, extra = screen(b)
-    elements = max(DEFAULT_ELEMENTS, _up((sp or {}).get("max_elements", 0) + extra, 8))
+    small = one_app(b)
+    elements = _up(sp["max_elements"] + extra, 8) if small and sp else 1 if small else max(DEFAULT_ELEMENTS, _up((sp or {}).get("max_elements", 0) + extra, 8))
     fb = max(DEFAULT_FB, sp["width"] * sp["height"]) if sp else 1
     # one display.scene.show: the biggest picture or mask it can carry, and its elements (a rectangle or a line of text is well under 64 bytes of CBOR on average; a scene with longer texts is refused as a whole)
-    rpc = max(DEFAULT_RPC, _up(max(sp.get("max_mask_bytes", 0), sp.get("max_image_bytes") or 0) + sp["max_elements"] * 64 + KB, KB)) if sp else DEFAULT_RPC
+    least = APP_RPC_MIN if small else DEFAULT_RPC
+    rpc = max(least, _up(max(sp.get("max_mask_bytes", 0), sp.get("max_image_bytes") or 0) + sp["max_elements"] * 64 + KB, KB)) if sp else least
     pool = DEFAULT_POOL if elements <= DEFAULT_ELEMENTS else 8192
+    cells = -(-sp["width"] // GHOST_TILE) * -(-sp["height"] // GHOST_TILE) if sp and not sp.get("emissive") else 1
+    ghosts = "#define NODE_GHOST_MAX_TILES %d\n" % min(cells, GHOST_MAX_TILES) if small else ""
     return ("/* Generated by firmware/tools/board_build.py from the board profile (%s): the capacities of node_core (node_core.h). Every file of a build sees this one (-include). Do not edit. */\n"
             "#ifndef EW_BOARD_LIMITS_H\n#define EW_BOARD_LIMITS_H\n\n"
-            "#define NODE_FB_MAX %d\n#define NODE_RPC_MAX %d\n#define NODE_MAX_ELEMENTS %d\n#define NODE_POOL_BYTES %d\n\n#endif\n") % (b.get("id"), fb, rpc, elements, pool)
+            "#define NODE_FB_MAX %d\n#define NODE_RPC_MAX %d\n#define NODE_MAX_ELEMENTS %d\n#define NODE_POOL_BYTES %d\n%s\n#endif\n") % (b.get("id"), fb, rpc, elements, pool, ghosts)
 
 
 def _macro(*parts):
@@ -252,6 +276,7 @@ def hardware(b):
            '#define EW_CHIP "%s"' % b["chip"], '#define EW_BOARD_LEVEL "%s"' % s["level"],
            "#define EW_BOARD_PSRAM %d" % (1 if psram_mb(b) else 0), "#define EW_BOARD_OTA %d" % (1 if ota(b) else 0), "#define EW_BOARD_SCREEN %d" % (1 if screen(b)[0] else 0),
            "#define EW_HAS_FBSTORE %d" % (1 if picture_bytes(b) else 0)]
+    out += ["#define EW_BOARD_APP 1"] if one_app(b) else []  # only where it is asked for: every other board keeps the files it had
     out += ["#define %s 1" % _macro("EW_LINK", x) for x in links(b)]
     out.append("#define EW_LINK_ORDER %s" % ", ".join("&ew_link_" + {"ethernet": "eth"}.get(x, x) for x in links(b)))
     out += ["", "/* [pins.*]: the numbers of the profile; a part that is not on a pin of the chip (behind an expander) is a comment */"]
@@ -264,7 +289,7 @@ def cmake(b, key):
     return ("# Generated by firmware/tools/board_build.py from the board profile (%s). Do not edit.\n"
             "set(EW_BOARD_KEY \"%s\")\nset(EW_BOARD_CHIP \"%s\")\nset(EW_BOARD_ARCH \"%s\")\nset(EW_BOARD_LEVEL \"%s\")\nset(EW_BOARD_LINKS %s)\nset(EW_BOARD_PSRAM %d)\nset(EW_BOARD_OTA %d)\n"
             "set(EW_BOARD_SCREEN %d)\nset(EW_BOARD_PICTURE %d)\n") % (b.get("id"), key, b["chip"], c["arch"], level(b)["level"], " ".join('"%s"' % x for x in links(b)), 1 if psram_mb(b) else 0, 1 if ota(b) else 0,
-                                                                      1 if screen(b)[0] else 0, 1 if picture_bytes(b) else 0)
+                                                                      1 if screen(b)[0] else 0, 1 if picture_bytes(b) else 0) + ("set(EW_BOARD_APP 1)\n" if one_app(b) else "")
 
 
 def files(b, stem, key):

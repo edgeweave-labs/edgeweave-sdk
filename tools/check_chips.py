@@ -4,7 +4,7 @@
     tools/check_chips.py --idf "$IDF_PATH" [--json]
 
 Every field that ESP-IDF states (components/soc/<chip>/include/soc/soc_caps.h, soc.h, the bootloader's Kconfig, the PSRAM Kconfig) is derived from its sources and compared: a difference is an
-error (exit code 1) that names the chip, the field, what the file says and what ESP-IDF says. `name` and `links` are ours (a link is something the SDK ships, not a property of the silicon), but a
+error (exit code 1) that names the chip, the field, what the file says and what ESP-IDF says. `name`, `links` and `app_kb` are ours (a link is something the SDK ships, not a property of the silicon; the memory for an app is measured on our images), but a
 link has to be possible: "wifi" and "ble" need the radio, "ethernet" the MAC. A supported target of ESP-IDF that the file does not have is a warning. Exit code 2: that is not an ESP-IDF tree.
 """
 import argparse

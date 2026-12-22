@@ -113,6 +113,10 @@ weave_status weave_validate(const weave_spec *spec, const weave_scene *scene);
  * validate 沒過時 fb 完全不動。 */
 weave_status weave_render(const weave_spec *spec, const weave_scene *scene, uint8_t *fb, size_t fb_size);
 
+/* The same picture, only rows y0 to y0+rows-1 of it, into fb (rows*width bytes): for a device that has no room for a whole framebuffer and draws and sends the picture in pieces.
+ * The scene must have passed weave_validate: it is not checked again for every piece. */
+weave_status weave_render_rows(const weave_spec *spec, const weave_scene *scene, int32_t y0, int32_t rows, uint8_t *fb, size_t fb_size);
+
 const char *weave_code_name(int32_t code);
 
 /* ---- 輪廓模式（除錯用）----------------------------------------------------------

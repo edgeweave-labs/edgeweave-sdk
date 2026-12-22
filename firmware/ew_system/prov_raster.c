@@ -25,80 +25,20 @@ size_t ew_result_not_supported(ew_system *s, const char *kind, const char *metho
     return ew_result_error(s, err);
 }
 
-/* 把 render 的結果（w、h、bits 在 src 裡）包成 result map 放進 outbuf */
-static size_t pack_result(ew_system *s, int w, int h, const uint8_t *bits, size_t bits_len)
-{
-    ncbor_w out;
-    ncbor_w_init(&out, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&out, 3);                   /* 契約的 result 只有 w、h、bits（和 Hub 版同形狀；weave.lua 會補 ok） */
-    ncbor_w_text(&out, "w");
-    ncbor_w_int(&out, w);
-    ncbor_w_text(&out, "h");
-    ncbor_w_int(&out, h);
-    ncbor_w_text(&out, "bits");
-    ncbor_w_bytes(&out, bits, bits_len);
-    return out.overflow ? ew_result_error(s, "too_large: result does not fit") : out.len;
-}
-
 size_t ew_prov_raster(ew_system *s, const char *method, const uint8_t *args, size_t n)
 {
-    ncbor_r r;
-    uint64_t pairs, i;
-    const char *text = "";
-    size_t text_len = 0;
-    int64_t px = 16, max_w = 4096;
-    const ew_font *f;
-    int w = 0, h = 0, missing = 0, rc;
-    size_t bits_len;
+    ew_raster_job job;
+    const char *err;
+    size_t len = 0;
 
     if (strcmp(method, "render") != 0) {
         return ew_result_not_supported(s, "raster.text", method);
     }
-    ncbor_r_init(&r, args, n);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        return ew_result_error(s, "bad_args: need a map");
+    err = ew_raster_plan(&job, s->p.font_for_px, s->p.ctx, args, n);
+    if (err == NULL) {
+        err = ew_raster_result(&job, s->outbuf, EW_OUT_MAX, &len);
     }
-    for (i = 0; i < pairs; ++i) {
-        const char *k;
-        size_t kl;
-        if (ew_r_str(&r, &k, &kl) != 0) {
-            return ew_result_error(s, "bad_args");
-        }
-        if (kl == 4 && memcmp(k, "text", 4) == 0) {
-            if (ew_r_str(&r, &text, &text_len) != 0) {
-                return ew_result_error(s, "bad_args: text");
-            }
-        } else if (kl == 2 && memcmp(k, "px", 2) == 0) {
-            if (ncbor_r_int(&r, &px) != 0) {
-                return ew_result_error(s, "bad_args: px");
-            }
-        } else if (kl == 9 && memcmp(k, "max_width", 9) == 0) {
-            if (ncbor_r_int(&r, &max_w) != 0) {
-                return ew_result_error(s, "bad_args: max_width");
-            }
-        } else if (ncbor_r_skip(&r) != 0) {
-            return ew_result_error(s, "bad_args");
-        }
-    }
-    if (px < 8 || px > 160) {
-        return ew_result_error(s, "bad_args: px out of range");
-    }
-    if (max_w <= 0 || max_w > 4096) {
-        max_w = 4096;
-    }
-    f = s->p.font_for_px != NULL ? s->p.font_for_px(s->p.ctx, (int)px) : NULL;
-    if (f == NULL) {
-        return ew_result_error(s, "no_font: this device has no font for that size");
-    }
-    rc = ew_text_render(f, text, text_len, (int)max_w, s->msgbuf, EW_OUT_MAX - 64u, &w, &h, &missing);
-    if (rc == EW_FONT_E_TOO_LARGE) {
-        return ew_result_error(s, "too_large: text does not fit in one reply");
-    }
-    if (rc != EW_FONT_OK) {
-        return ew_result_error(s, "raster_failed");
-    }
-    bits_len = (size_t)((w + 7) / 8) * (size_t)h;
-    return pack_result(s, w, h, s->msgbuf, bits_len);
+    return err != NULL ? ew_result_error(s, err) : len;
 }
 
 /* ---- 備援畫面：app 全部停掉、首頁也出錯時，用 C 畫一張「哪裡壞了」的整頁畫面（只用 mask 與 rect，不靠任何 app） */

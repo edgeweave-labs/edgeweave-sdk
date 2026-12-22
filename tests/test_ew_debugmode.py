@@ -14,7 +14,7 @@ class State(ctypes.Structure):
                 ("by", ctypes.c_char * BY_CAP), ("from", ctypes.c_char * FROM_CAP),
                 ("opened_at_s", ctypes.c_uint32), ("have_opener", ctypes.c_int),
                 ("last_on_power", ctypes.c_int), ("hour_bucket", ctypes.c_uint32),
-                ("sectors_this_hour", ctypes.c_uint32), ("dirty", ctypes.c_int)]
+                ("sectors_this_hour", ctypes.c_uint32), ("dirty", ctypes.c_int), ("usb", ctypes.c_int)]
 
 
 def lib():
@@ -126,6 +126,49 @@ class DisableTests(unittest.TestCase):
         self.assertFalse(st.enabled)
         self.assertEqual(st.by.decode(), "opener")
         self.assertEqual(L.ew_db_disable(ctypes.byref(st), b"c", b"cli", 100), 1)   # 已關著也 ok
+
+
+class UsbTests(unittest.TestCase):
+    """USB control (the owner's words 2026-12-22: the computer on the cable may drive the device while Debug Mode is on): only the person who holds the device opens it."""
+
+    def test_only_the_device_itself_opens_usb_control(self):
+        for who, usb in ((b"device", 1), (b"cli", 0), (b"workbench", 0), (b"", 0), (b"device2", 0)):
+            st = fresh()
+            L.ew_db_enable(ctypes.byref(st), 30, b"u", who, 0)
+            self.assertEqual((st.enabled, st.usb), (1, usb), who)
+
+    def test_a_later_enable_from_the_hub_neither_opens_nor_closes_it(self):
+        st = fresh()
+        L.ew_db_enable(ctypes.byref(st), 30, b"u", b"device", 0)
+        L.ew_db_enable(ctypes.byref(st), 30, b"u", b"cli", 5)
+        self.assertEqual(st.usb, 1)
+
+    def test_every_way_of_ending_debug_mode_ends_it(self):
+        def opened():
+            st = fresh()
+            L.ew_db_enable(ctypes.byref(st), 10, b"u", b"device", 0)
+            return st
+        st = opened()
+        L.ew_db_disable(ctypes.byref(st), b"u", b"cli", 1)
+        self.assertEqual(st.usb, 0)
+        L.ew_db_enable(ctypes.byref(st), 10, b"u", b"cli", 2)                 # opened again from the Hub: log only
+        self.assertEqual(st.usb, 0)
+        st = opened()
+        L.ew_db_tick(ctypes.byref(st), 601, 0, 80)
+        self.assertEqual((st.enabled, st.usb), (0, 0))
+        st = opened()
+        L.ew_db_tick(ctypes.byref(st), 1, 0, 5)
+        self.assertEqual((st.enabled, st.usb), (0, 0))
+
+    def test_it_survives_a_restart_and_never_without_debug_mode(self):
+        st = fresh()
+        L.ew_db_enable(ctypes.byref(st), 10, b"u", b"device", 0)
+        again = State()
+        L.ew_db_init(ctypes.byref(again), ctypes.byref(st))
+        self.assertEqual(again.usb, 1)
+        st.enabled = 0                                                        # a stored state that contradicts itself: closed wins
+        L.ew_db_init(ctypes.byref(again), ctypes.byref(st))
+        self.assertEqual(again.usb, 0)
 
 
 class FlashBudgetTests(unittest.TestCase):

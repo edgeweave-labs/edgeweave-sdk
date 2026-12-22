@@ -26,6 +26,7 @@ typedef struct {
   void *data;
   int strip;
   int status;
+  size_t offset;  /* edgeweave: bytes written so far */
 } DumpState;
 
 
@@ -43,6 +44,7 @@ static void dumpBlock (DumpState *D, const void *b, size_t size) {
     lua_unlock(D->L);
     D->status = (*D->writer)(D->L, b, size, D->data);
     lua_lock(D->L);
+    D->offset += size;
   }
 }
 
@@ -103,6 +105,8 @@ static void dumpString (DumpState *D, const TString *s) {
 
 static void dumpCode (DumpState *D, const Proto *f) {
   dumpInt(D, f->sizecode);
+  while (D->status == 0 && D->offset % sizeof(Instruction) != 0)
+    dumpByte(D, 0);  /* edgeweave: align the code in the chunk */
   dumpVector(D, f->code, f->sizecode);
 }
 
@@ -222,6 +226,7 @@ int luaU_dump(lua_State *L, const Proto *f, lua_Writer w, void *data,
   D.data = data;
   D.strip = strip;
   D.status = 0;
+  D.offset = 0;
   dumpHeader(&D);
   dumpByte(&D, f->sizeupvalues);
   dumpFunction(&D, f, NULL);

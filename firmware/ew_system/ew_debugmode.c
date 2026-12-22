@@ -34,6 +34,17 @@ void ew_db_init(ew_db_state *st, const ew_db_state *persisted)
     if (st->left_s < 0) {
         st->left_s = 0;
     }
+    if (!st->enabled) {
+        st->usb = 0;
+    }
+}
+
+/* 關閉的唯一寫入點（人關的、額度用完、電量太低）：USB 控制跟著收回。 */
+static void close_(ew_db_state *st)
+{
+    st->enabled = 0;
+    st->usb = 0;
+    st->dirty = 1;
 }
 
 uint32_t ew_db_left_minutes(const ew_db_state *st)
@@ -64,6 +75,9 @@ uint32_t ew_db_enable(ew_db_state *st, int32_t minutes, const char *by, const ch
     ew_db_copy(st->from, sizeof(st->from), from);
     st->opened_at_s = now_s;
     st->have_opener = 1;
+    if (strcmp(st->from, EW_DB_FROM_DEVICE) == 0) {
+        st->usb = 1;                         /* 人在裝置上開的；別的來源不開、也不收回已經開著的 */
+    }
     st->dirty = 1;
     return mins;
 }
@@ -77,8 +91,7 @@ int ew_db_disable(ew_db_state *st, const char *by, const char *from, uint32_t no
     (void)by;
     (void)from;                              /* 關的人板子層寫進 log 一行即可；狀態裡留的 by／from 永遠是「誰打開的」 */
     if (st->enabled) {
-        st->enabled = 0;
-        st->dirty = 1;
+        close_(st);
     }
     return 1;
 }
@@ -98,16 +111,14 @@ int ew_db_tick(ew_db_state *st, uint32_t dt_s, int on_vbus, int batt_pct)
         return EW_DB_OK;                     /* 接電源：暫停、不倒數 */
     }
     if (batt_pct >= 0 && batt_pct < EW_DB_LOW_BATT_PCT) {
-        st->enabled = 0;
+        close_(st);
         st->left_s = 0;
-        st->dirty = 1;
         return EW_DB_EXPIRED_LOW_BATTERY;
     }
     before_min = st->left_s <= 0 ? 0 : (st->left_s + 59) / 60;
     if (dt_s >= (uint32_t)(st->left_s > 0 ? st->left_s : 0)) {
-        st->enabled = 0;
+        close_(st);
         st->left_s = 0;
-        st->dirty = 1;
         return EW_DB_EXPIRED_BUDGET;
     }
     st->left_s -= (int32_t)dt_s;

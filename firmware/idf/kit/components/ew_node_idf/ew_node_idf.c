@@ -25,6 +25,7 @@ static const char *TAG = "edgeweave";
 static const char *const NVS_NAMESPACE = "edgeweave";
 #define START_FAILED_SLEEP_S 3600u
 #define ROUND_PAUSE_MS 5000
+#define BAND_BYTES 4096u                         /* a screen that is drawn in pieces: 8 rows of 480 pixels, 32 of 128 */
 
 static const ew_link *const LINKS[] = {EW_LINK_ORDER};
 static const ew_node_idf_cfg *g_cfg;
@@ -260,7 +261,7 @@ void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat)
 }
 
 /* The framebuffer with the room for the picture of the panel; without that room a smaller one (every refresh is then a full one, node_core says so in the log). */
-static uint8_t *take_framebuffer(const node_board *b, size_t *size)
+static uint8_t *take_framebuffer(const node_board *b, const node_platform *plat, size_t *size)
 {
     const size_t want = node_fb_needed(b), least = (size_t)b->scene.width * (size_t)b->scene.height;
     uint8_t *fb = NULL;
@@ -271,7 +272,15 @@ static uint8_t *take_framebuffer(const node_board *b, size_t *size)
     }
 #if EW_BOARD_PSRAM
     fb = heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    if (b->emissive && plat->display_rows != NULL && least > BAND_BYTES) {
+        const size_t rows = BAND_BYTES / b->scene.width;
+
+        *size = (rows != 0u ? rows : 1u) * b->scene.width;
+        return heap_caps_malloc(*size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
 #endif
+    (void)plat;
     if (fb == NULL) {
         fb = heap_caps_malloc(want, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
@@ -287,7 +296,7 @@ void ew_node_idf_run(const ew_node_idf_cfg *cfg, const node_platform *plat)
 {
     node_config c;
     size_t fb_size = 0u;
-    uint8_t *fb = take_framebuffer(cfg->board, &fb_size);
+    uint8_t *fb = take_framebuffer(cfg->board, plat, &fb_size);
 
     node_config_defaults(&c);
     c.board = cfg->board;
@@ -303,6 +312,9 @@ void ew_node_idf_run(const ew_node_idf_cfg *cfg, const node_platform *plat)
         ESP_LOGE(TAG, "the node does not start: no memory for the framebuffer (%u bytes) or a callback is missing", (unsigned)node_fb_needed(cfg->board));
         esp_sleep_enable_timer_wakeup((uint64_t)START_FAILED_SLEEP_S * 1000000ULL);
         esp_deep_sleep_start();
+    }
+    if (cfg->ready != NULL) {
+        cfg->ready(&g_node);
     }
     for (;;) {
         if (node_run_cycle(&g_node) != 0) {      /* the platform failed (not the network: that is a round with a longer sleep) */
