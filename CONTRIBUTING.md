@@ -5,7 +5,7 @@ Thank you for helping. This repository is the shared foundation of the platform,
 ## Get the code and build
 
 ```sh
-git clone --recurse-submodules git@github.com:edgeweave-labs/edgeweave-sdk.git
+git clone --recurse-submodules https://github.com/edgeweave-labs/edgeweave-sdk.git
 cd edgeweave-sdk
 make
 make test
@@ -25,4 +25,8 @@ You need `git`, `gcc`, `make` and Python 3.11+ (`/usr/bin/python3`; `make PY=pyt
 
 ## Documentation
 
-The root holds only `README.md`, `README.zh-TW.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `LICENSE`, `Makefile`, `.gitignore`, `.gitmodules`. Documents live under `docs/`. Every relative link must resolve (`make check-docs`).
+The root holds only `README.md`, `README.zh-TW.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`, `Makefile`, `.gitignore`, `.gitmodules`. Documents live under `docs/`. Every relative link must resolve (`make check-docs`).
+
+Third-party code or data needs a compatible license, its license text next to it, and an entry in `THIRD-PARTY-NOTICES.txt`.
+
+By contributing you agree that your contribution is licensed under Apache-2.0.

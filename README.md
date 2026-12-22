@@ -1,53 +1,100 @@
 # EdgeWeave SDK
 
-The shared foundation of the EdgeWeave platform and of every device that talks to it:
+EdgeWeave lets small devices share what they can do. A device tells a **Hub** which capabilities it has, such as a screen, buttons, a
+microphone or a temperature sensor. An app written in Lua then uses them, on the device or on the Hub, wherever they are.
+
+This SDK is what the devices, the apps and the Hub have in common: the capability contract, the portable firmware core, the screen
+renderer, the app runtime and the ESP-IDF components. The Hub, the command line and the workbench are in the
+[EdgeWeave platform](https://github.com/edgeweave-labs/edgeweave). The platform has its own license, which does not allow commercial use.
+
+You need a physical board to run and debug a device; the tests on a PC only cover the parts that do not depend on one.
+
+## Status
+
+There is no release yet and interfaces still change, so pin a commit.
+
+- **PC**: everything `make test` runs, on Linux. Other systems have not been tried.
+- **Hardware**: the device system layer runs on ESP32-S3 boards. Every other ESP32 family is built and linked, not tried on hardware.
+  [Which boards, and what each chip can and cannot do](docs/design/board-support.md).
+
+## Quick start on a PC
+
+You need Linux, `git`, `gcc`, `make`, Python 3.11 or newer and Pillow. On Debian or Ubuntu:
+
+```sh
+sudo apt install build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation
+git clone --recurse-submodules https://github.com/edgeweave-labs/edgeweave-sdk.git
+cd edgeweave-sdk
+make          # generated contract files, the renderer and the app runtime
+make test     # no Hub, no board and no platform needed
+```
+
+The Makefile uses `/usr/bin/python3`; choose another one with `make PY=python3`. Build output goes to `build/`.
+
+A scene is a list of things to draw. It is checked first and refused as a whole when anything is wrong, for example text that leaves the screen.
+Save this in the repository as `hello.py`:
+
+```python
+# hello.py: draw a screen with the renderer a device uses, and print its pixels
+from scene.binding import lib
+
+screen = {"width": 60, "height": 16, "palette": ["white", "black"], "font_tiers": ["small"],
+          "max_elements": 8, "max_mask_bytes": 0, "refresh": "fast", "sleepy": False}
+scene = {"background": "white",
+         "elements": [{"kind": "text", "x": 9, "y": 2, "text": "Hello!", "tier": "small", "color": "black"}]}
+
+result, pixels = lib().render(screen, scene)
+print(result.code)
+for y in range(screen["height"]):
+    row = pixels[y * screen["width"]:(y + 1) * screen["width"]]
+    print("".join("#" if p else "." for p in row))
+```
+
+```sh
+PYTHONPATH=. python3 hello.py
+```
+
+## Quick start on a board
+
+With ESP-IDF v5.5 activated in the shell, this builds a node that offers a button and a temperature sensor to the Hub, for one chip or for
+all ten families:
+
+```sh
+python3 firmware/tools/build_matrix.py --list
+python3 firmware/tools/build_matrix.py --only esp32c3
+make matrix
+```
+
+The project it builds is `firmware/idf/kit/example`. To make your own board, write a [board profile](docs/reference/board-profile.md) and
+follow [how a board is added](docs/design/board-support.md).
+
+## Layout
 
 | Folder | What it is |
 |---|---|
-| `contract/` | The capability contract (`capabilities.toml`), its generator, the CBOR codec, the board-profile schema and parser |
-| `link/` | The Hub-side client of BorrowLink: wire format, session, the Message profile |
-| `runtime/` | The app runtime: the portable core (`rt_core`), the Linux host (`rt_linux`), the built-in Lua libraries |
-| `scene/` | The scene validator and renderer (C), the fonts, the Python binding |
-| `firmware/node_core/` | The portable node core every device firmware is built on |
-| `firmware/idf/common/` | ESP-IDF components shared by all boards (Molt glue, framebuffer store, runtime port) |
-| `firmware/idf/kit/` | The ESP-IDF project of a board, generated from its profile, and an example node that builds for every ESP32 family ([which boards, and how to add one](docs/design/board-support.md)) |
-| `firmware/host/` | The Linux platform layer of the node core (used by tests and the simulator) |
-| `firmware/ew_font/`, `firmware/fonts/` | Offline bitmap-font reader and its licence |
-| `firmware/ew_system/` | The generic device system layer: app host, permissions, store, chrome, soft keys, power policy |
-| `firmware/ew_solo/` | The host of one app on a device without PSRAM: same package, messages and installation ([what it can do and on which chips](docs/design/small-devices.md)) |
-| `deps/borrowlink`, `deps/molt` | Submodules: the transport protocol and the OTA/rescue library |
+| `contract/` | The capability contract (`capabilities.toml`), its generator, the CBOR codec, the board-profile schema, the table of chips |
+| `link/` | The Hub side of [BorrowLink](https://github.com/edgeweave-labs/borrowlink), in Python |
+| `runtime/` | The Lua app runtime: portable core, Linux host, built-in libraries |
+| `scene/` | The scene validator and renderer in C, its font and the Python binding |
+| `firmware/node_core/` | The portable node core every firmware is built on |
+| `firmware/ew_system/` | The device system layer: app host, permissions, settings, power, Wi-Fi |
+| `firmware/ew_solo/` | The host for one app on a device [without PSRAM](docs/design/small-devices.md) |
+| `firmware/idf/common/`, `firmware/idf/kit/` | ESP-IDF components for all boards, and the project a board starts from |
+| `firmware/host/` | The node core on Linux, for tests |
+| `deps/borrowlink`, `deps/molt` | Submodules: the transport protocol, and [firmware update and rescue](https://github.com/edgeweave-labs/molt) |
+| `deps/lua` | Lua 5.4.8 with two small changes ([VERSION.md](deps/lua/VERSION.md)) |
 
-Boards and products are **downstream** of the SDK and live in their own repositories
-(`edgeweave-board-<id>`, `edgeweave-metalio`); each pins a version of this repository as the submodule `deps/edgeweave-sdk`.
-The platform (`edgeweave`: Hub, CLI, workbench, simulator) also pins it. Nothing in this repository imports or builds against a downstream repository.
+Start reading with [the capability contract](docs/capability-contract.md) and [the firmware layers](docs/design/firmware-layers.md).
 
-## Build and test
+Boards and products live in their own repositories and pin a version of this one as the submodule `deps/edgeweave-sdk`. Nothing here
+depends on them. `make test` therefore does not test the device system layer as a whole: those tests belong to
+the product that uses it. `firmware/ew_system/BOUNDARY.toml` lists the tests that are still there.
 
-```sh
-git clone --recurse-submodules git@github.com:edgeweave-labs/edgeweave-sdk.git
-cd edgeweave-sdk
-make          # contract files, scene/runtime shared libraries and host builds
-make test     # the SDK's own tests; no Hub, no board, no platform needed
-make check-clean
-make matrix   # with ESP-IDF 5.5 in the environment: the example node for every chip
-make emulate  # with ESP-IDF 5.5 and Espressif's QEMU: an app on an emulated ESP32-C3 and ESP32 without PSRAM
-```
+## Contributing and security
 
-Needs `git`, `gcc`, `make`, Python 3.11+ (`/usr/bin/python3`; `make PY=python3` otherwise). Build output goes to `build/` (`make BUILD=/path` or `EDGEWEAVE_BUILD=/path` to move it).
-
-### What `make test` does not cover
-
-`make test` runs what needs nothing but this repository: the contract, the link, the scene validator and renderer, the portable pure functions of the system layer (key routing,
-slider and pivot gestures, power policy) and the build rules. The C tests of the device system layer as a whole (`ew_system.c` with apps, settings, installs, lock screen, shutdown screen)
-run the system layer against a **simulated device** (`edgeweave-metalio/tests/c/sys_host.c`, the simulated Hub and the simulator), which is a product's (`edgeweave-metalio`) and needs the platform; the SDK
-has no generic host test bench yet. Those tests live with the product that drives them (`edgeweave-metalio/tests`, marked `pending` in `firmware/ew_system/BOUNDARY.toml`) until a generic bench exists and the
-SDK part can be carved out of them.
-
-## Contract versions
-
-`contract_version` of `contract/capabilities.toml` says which contract a node or a Hub was built against.
-A reader tolerates unknown optional fields only from a peer that declares a **newer** version (see [docs/capability-contract.md](docs/capability-contract.md#evolution-rule)); tests and CI stay fully strict.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Many code comments are still in Chinese; new ones are written in
+English.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE). Third-party notices: `deps/lua/LICENSE`, `scene/LICENSE-font.txt`, `firmware/fonts/LICENSE-font`.
+Apache-2.0, see [LICENSE](LICENSE). Lua and the fonts keep their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

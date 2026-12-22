@@ -9,7 +9,7 @@
 # [docs]     documents: `metalio`.
 # [tests]    test files, only where the owner is plain: `sdk` (pure functions or the boundary itself, no Metalio name in them) or `metalio`.
 #            `pending` = the file mixes both (an SDK mechanism driven through the Metalio host simulation tests/c/sys_host.c, or SDK pure functions next to Metalio wiring checks);
-#            it goes to the Metalio side (confirmed by maintainer) until a generic host harness exists, and the SDK part is then carved out of it. The split script must not drop a `pending` file.
+#            it goes to the Metalio side until a generic host harness exists, and the SDK part is then carved out of it. The split script must not drop a `pending` file.
 
 [files]
 "firmware/ew_system/apphost.c" = "sdk"
@@ -32,10 +32,6 @@
 "firmware/ew_system/ew_cbor.c" = "sdk"
 "firmware/ew_system/ew_debugmode.c" = "sdk"
 "firmware/ew_system/ew_debugmode.h" = "sdk"
-"firmware/ew_system/ew_usbdbg.c" = "sdk"         # the line protocol of the USB debug port, the device's side; pure (the host's side: link/usbdebug.py)
-"firmware/ew_system/ew_usbdbg.h" = "sdk"
-"firmware/ew_system/usb_remote.c" = "sdk"        # what the computer on the cable may do while Debug Mode was opened on the device (gated: CAPGATE.toml)
-"firmware/ew_system/debug_mark.c" = "sdk"        # the mark on every screen while Debug Mode is on (gated: CAPGATE.toml)
 "firmware/ew_system/ew_http.h" = "sdk"          # the request and the reply of net.http, shared by the Wi-Fi provider and the borrowed one
 "firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
 "firmware/ew_system/ew_inbox.h" = "sdk"
@@ -86,10 +82,8 @@
 "firmware/ew_system/rescue.c" = "sdk"
 "firmware/ew_system/resources.c" = "sdk"          # read-only system resources for apps: sizes measured in the background, the Lua peak; sizes and numbers of a storage come from the platform (ew_fs.space)
 "firmware/ew_system/scene_compose.c" = "sdk"
-"firmware/ew_system/session.c" = "sdk"          # the running app put aside while another one runs in its fields (the overlay, a widget pass)
 "firmware/ew_system/softkeys.c" = "sdk"
 "firmware/ew_system/store.c" = "sdk"
-"firmware/ew_system/widget_pass.c" = "sdk"          # the apps that publish a home screen snapshot run behind the home screen and make way for the user
 "firmware/ew_system/wifi_level.c" = "sdk"          # the status bar Wi-Fi mark: the signal level with a hysteresis and the choice of one of the five pictures (pure; the thresholds are the shell's)
 "firmware/ew_system/wifi_level.h" = "sdk"
 "firmware/ew_system/wifi_select.c" = "sdk"
