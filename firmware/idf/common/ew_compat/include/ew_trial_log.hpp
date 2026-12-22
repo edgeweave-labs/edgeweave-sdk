@@ -7,8 +7,8 @@
 //   1. 開機：上一次試開機若沒被標成有效、沒結束過，現在這次開機的重置原因就是它的結局（ew_tl_end_previous）。
 //   2. 這次開機是試用（ota_info 的 pending：新映像、還沒被標成有效）：開一份新的（ew_tl_begin），起一個低優先權的背景 task，每 200 ms 把遠端 log（RTC 的 4 KB 環形緩衝，
 //      量大時幾百毫秒就被蓋掉）新增的行存進 flash（ew_tl_pump；一次最多寫掉暫存的整頁，受權杖桶限制）。
-//   3. 映像被標成有效（ota_mark_valid）：先寫「有效」章、再取消 bootloader 的回滾；之後 task 自己結束，一個位元組都不再寫。順序不能反：反過來，兩步之間斷電會讓健康的映像留下一份
-//      看起來像失敗的證據；現在這個順序最壞只是漏一份一次健康開機的證據。
+//   3. 映像被標成有效（ota_mark_valid）：先取消 bootloader 的回滾，成功了才寫「有效」章；之後 task 自己結束，一個位元組都不再寫。寫不成＝還在試用，log 繼續記（它就是退回之後要看的證據）。
+//      兩步之間斷電：下一次開機跑的是同一個映像、已經不是試用，ew_tl_running_valid 認得出來、作廢那一份，不會留下看起來像失敗的證據。
 //   4. 計畫內的重開機（plat->restart，例如 Hub 要求的 sys.firmware.restart）：先把暫存的 log 寫完（無視額度）。當機、看門狗、斷電不經過這裡：最後不到一個 page 與暫存的行會遺失。
 //   5. 沒被標成有效就重開機（連不上 Wi-Fi 或 Hub、斷電、逾時），bootloader 退回的舊版開機讀得到：trial_read／trial_ack 接到 node_core，Hub 存好才 ack。
 // 所有對 ew_tl 的存取都在同一把互斥鎖下（背景 task、網路 task 的 RPC、mark_valid）。flash 用 esp_flash 直接讀寫寫那塊區域（分區表上可以沒有它：已出貨裝置的分區表不能 OTA 更新）。
@@ -41,7 +41,7 @@ struct State {
   SemaphoreHandle_t mu = nullptr;
   uint32_t base = 0;
   void (*prev_restart)(void *) = nullptr;
-  void (*prev_mark_valid)(void *) = nullptr;
+  int (*prev_mark_valid)(void *) = nullptr;
 };
 
 inline State &state() {
@@ -85,15 +85,14 @@ inline int trial_ack(void *, uint32_t id) {
   return ew_tl_node_ack(&state().tl, id);
 }
 
-inline void mark_valid(void *ctx) {
+inline int mark_valid(void *ctx) {
   State &s = state();
-  {
+  const int rc = s.prev_mark_valid(ctx);
+  if (rc == 0) {
     Lock l;
-    ew_tl_validate(&s.tl);                                      // 先作廢 log、再取消回滾（見上面第 3 點）
+    ew_tl_validate(&s.tl);                                      // 留住了才作廢 log（見上面第 3 點）
   }
-  if (s.prev_mark_valid != nullptr) {
-    s.prev_mark_valid(ctx);
-  }
+  return rc;
 }
 
 inline void restart(void *ctx) {
@@ -130,16 +129,18 @@ inline bool enable(node_platform *plat, uint32_t flash_offset, uint32_t size) {
   if (plat->boot_info != nullptr) {
     plat->boot_info(plat->ctx, &reset, &boot);
   }
-  const int evidence = ew_tl_end_previous(&s.tl, reset);
-  char slot[24], image[40];
+  char slot[24], image[40], sha[65] = {0}, app[EW_TL_APP] = {0};
   int pending = 0, rejected = 0;
   plat->ota_info(plat->ctx, slot, sizeof(slot), &pending, image, sizeof(image), &rejected);
+  esp_app_get_elf_sha256(sha, sizeof(sha));
+  snprintf(app, sizeof(app), "%.8s", sha);
+  if (pending == 0) {
+    (void)ew_tl_running_valid(&s.tl, app);
+  }
+  const int evidence = ew_tl_end_previous(&s.tl, reset);
   s.src.log_tail = plat->log_tail;
   s.src.ctx = plat->ctx;
   if (pending != 0) {
-    char sha[65] = {0}, app[EW_TL_APP] = {0};
-    esp_app_get_elf_sha256(sha, sizeof(sha));
-    snprintf(app, sizeof(app), "%.8s", sha);
     const esp_app_desc_t *desc = esp_app_get_description();
     if (ew_tl_begin(&s.tl, desc != nullptr ? desc->version : "", app, now_ms()) == 0) {
       xTaskCreate(task, "trial_log", kStackBytes, nullptr, tskIDLE_PRIORITY + 1, nullptr);

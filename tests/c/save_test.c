@@ -2,6 +2,8 @@
  * save-test: what the user changes on the device (system settings, app settings, the home layout) and what an app keeps (weave.store), on a persistent store whose writes can fail.
  * The real prov_settings.c, prov_widget.c, perm.c and store.c; commands on stdin, one JSON line each for tests/test_save.py.
  *   store ok|full|none           the persistent store: works, refuses every change, or is not there (as on a board without one)
+ *   record <key> <hex>           a record is there with these bytes, whoever wrote them           spoil <key>   reading it breaks halfway: the first bytes come, then the error
+ *   started                      what the app gets as its store when it starts, and the log since the boot
  *   boot                         the device starts: everything in memory is gone, what was saved is read
  *   call settings|widget <method> <hex>     a call of the settings page or the home (a system app)
  *   keep <key> <hex>             the app writes weave.store          turn | stop    a turn of the app ends | the app goes
@@ -18,7 +20,7 @@
 #include "ew_sys_priv.h"
 
 /* ---- the persistent store */
-typedef struct { char key[64]; uint8_t v[2048]; size_t n; } record;
+typedef struct { char key[64]; uint8_t v[20000]; size_t n; int spoiled; } record;
 static record recs[16];
 static unsigned nrecs, tries;
 static int full;
@@ -35,7 +37,12 @@ static int t_get(void *c, const char *key, uint8_t *buf, size_t cap, size_t *len
     const record *r = rec(key);
 
     (void)c;
-    if (r == NULL || r->n > cap) { return -1; }
+    if (r == NULL) { return -1; }
+    if (r->spoiled || r->n > cap) {                  /* as a file does it: what came before the error, or what fits, is in the buffer by now */
+        const size_t came = r->spoiled ? r->n / 2u : cap;
+        memcpy(buf, r->v, came < cap ? came : cap);
+        return EW_KV_UNREADABLE;
+    }
     memcpy(buf, r->v, r->n);
     *len = r->n;
     return 0;
@@ -55,6 +62,7 @@ static int t_put(void *c, const char *key, const uint8_t *buf, size_t n)
     if (n > sizeof(r->v)) { exit(3); }
     memcpy(r->v, buf, n);
     r->n = n;
+    r->spoiled = 0;
     return 0;
 }
 static int t_del(void *c, const char *key)
@@ -93,7 +101,18 @@ void *ew_alloc(ew_system *s, size_t n) { (void)s; return calloc(1, n); }
 void ew_free(ew_system *s, void *p) { (void)s; free(p); }
 void ew_lock(ew_system *s) { (void)s; }
 void ew_unlock(ew_system *s) { (void)s; }
-void ew_logf(ew_system *s, const char *fmt, ...) { va_list a; (void)s; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr); }
+static char logged[4096];
+void ew_logf(ew_system *s, const char *fmt, ...)
+{
+    const size_t have = strlen(logged);
+    va_list a;
+
+    (void)s;
+    va_start(a, fmt);
+    vsnprintf(logged + have, sizeof(logged) - have, fmt, a);
+    va_end(a);
+    snprintf(logged + strlen(logged), sizeof(logged) - strlen(logged), "|");
+}
 unsigned ew_app_count(const ew_system *s) { (void)s; return NAPPS; }
 const ew_app_def *ew_app_at(const ew_system *s, unsigned i) { (void)s; return &k_apps[i]; }
 const ew_app_def *ew_app_find(const ew_system *s, const char *id) { unsigned i; (void)s; for (i = 0; i < NAPPS; ++i) { if (strcmp(k_apps[i].id, id) == 0) { return &k_apps[i]; } } return NULL; }
@@ -128,6 +147,7 @@ static void boot(void)
 {
     uint8_t *out = S.outbuf, *arg = S.argbuf;
 
+    logged[0] = '\0';
     ew_widgets_free(&S);
     free(S.store);
     memset(&S, 0, sizeof(S));
@@ -157,8 +177,8 @@ static void hex(const uint8_t *b, size_t n) { size_t i; for (i = 0; i < n; ++i) 
 
 static void run(const char *cmd)
 {
-    static uint8_t in[4096];
-    char a[16] = "", b[32] = "";
+    static uint8_t in[20000], init[20000];
+    char a[16] = "", b[64] = "";
     int at = 0;
     unsigned i;
 
@@ -166,6 +186,19 @@ static void run(const char *cmd)
         full = strcmp(a, "full") == 0;
         no_store = strcmp(a, "none") == 0;
         printf("{}\n");
+    } else if (sscanf(cmd, "record %63s %n", b, &at) == 1) {
+        const size_t n = unhex(cmd + at, in, sizeof(in));
+        printf("{\"rc\": %d}\n", t_put(NULL, b, in, n));
+    } else if (sscanf(cmd, "spoil %63s", b) == 1) {
+        rec(b)->spoiled = 1;
+        printf("{}\n");
+    } else if (strcmp(cmd, "started") == 0) {
+        ncbor_w w;
+        ncbor_w_init(&w, init, sizeof(init));
+        (void)ew_store_put_init(&S, &w);
+        printf("{\"store\": \"");
+        hex(init, w.len);
+        printf("\", \"log\": \"%s\"}\n", logged);
     } else if (strcmp(cmd, "boot") == 0) {
         boot();
         printf("{}\n");
@@ -204,7 +237,7 @@ static void run(const char *cmd)
 
 int main(void)
 {
-    static char line[16384];
+    static char line[65536];
 
     boot();
     while (fgets(line, sizeof(line), stdin) != NULL) {

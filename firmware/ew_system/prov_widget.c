@@ -428,7 +428,7 @@ static void snap_load(ew_system *s, const char *app)
         return;
     }
     snprintf(key, sizeof(key), "w/%s", app);
-    if (s->p.kv_get(s->p.ctx, key, buf, EW_WIDGET_MAX_BYTES + 256u, &len) != 0 || len == 0) {
+    if (ew_kv_get(s, key, buf, EW_WIDGET_MAX_BYTES + 256u, &len) != 0) {
         ew_free(s, buf);
         return;
     }
@@ -496,7 +496,7 @@ static void apply_layout(ew_system *s)
     uint8_t used[EW_MAX_WIDGETS];
     unsigned ns = 0, k;
 
-    if (s->p.kv_get == NULL || s->p.kv_get(s->p.ctx, KEY_LAYOUT, buf, sizeof(buf), &len) != 0 || len == 0) {
+    if (ew_kv_get(s, KEY_LAYOUT, buf, sizeof(buf), &len) != 0) {
         return;
     }
     memset(used, 0, sizeof(used));
@@ -584,7 +584,7 @@ void ew_widgets_init(ew_system *s)
         /* 存過快照的 app：先讀 layout 取得名單（含 Hub 上的遠端 app），再各讀自己的快照 */
         uint8_t buf[EW_MAX_WIDGETS * (EW_APP_ID_MAX + 4) * 2 + 64];
         size_t len = 0;
-        if (s->p.kv_get(s->p.ctx, KEY_LAYOUT, buf, sizeof(buf), &len) == 0 && len > 0) {
+        if (ew_kv_get(s, KEY_LAYOUT, buf, sizeof(buf), &len) == 0) {
             ncbor_r r;
             uint64_t pairs, p;
             ncbor_r_init(&r, buf, len);

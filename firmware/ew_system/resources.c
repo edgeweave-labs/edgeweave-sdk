@@ -42,8 +42,8 @@ void ew_res_start(ew_system *s)
     size_t n = 0;
 
     ew_plog_init(&s->res.plog);
-    if (s->p.kv_get != NULL && s->p.kv_get(s->p.ctx, PLOG_KEY, buf, sizeof(buf), &n) == 0) {
-        if (ew_plog_load(&s->res.plog, buf, n) == 0 && s->p.kv_get(s->p.ctx, POWER_KEY, buf, sizeof(buf), &n) == 0) {      /* damaged or foreign: starts empty */
+    if (ew_kv_get(s, PLOG_KEY, buf, sizeof(buf), &n) == 0) {
+        if (ew_plog_load(&s->res.plog, buf, n) == 0 && ew_kv_get(s, POWER_KEY, buf, sizeof(buf), &n) == 0) {      /* damaged or foreign: starts empty */
             (void)ew_plog_owners_load(&s->res.plog, buf, n);
         }
     }
@@ -329,9 +329,9 @@ static void measure_app(ew_system *s, const ew_app_def *d)
             a->prev_bytes = walk_bytes(fs, dir, 0);
         }
     }
-    if (s->p.kv_get != NULL && s->res.tmp != NULL) {         /* weave.store: the same record store.c reads (key store.<id>) */
+    if (s->res.tmp != NULL) {         /* weave.store: the same record store.c reads (key store.<id>) */
         snprintf(key, sizeof(key), "store.%s", d->id);
-        if (s->p.kv_get(s->p.ctx, key, s->res.tmp, EW_STORE_MAX, &n) == 0) {
+        if (ew_kv_get(s, key, s->res.tmp, EW_STORE_MAX, &n) == 0) {
             a->data_bytes = (uint32_t)n;
         }
     }

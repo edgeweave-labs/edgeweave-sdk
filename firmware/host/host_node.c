@@ -1274,10 +1274,11 @@ static void h_ota_info(void *ctx, char *slot, size_t cap, int *pending, char *im
     *rejected = 0;
 }
 
-static void h_ota_mark_valid(void *ctx)
+static int h_ota_mark_valid(void *ctx)
 {
     ((host_ctx *)ctx)->ota_validated = 1;
     if (tl_on) { (void)ew_tl_validate(&TL); }                /* 映像標成有效：試開機的 log 作廢，不再寫 */
+    return 0;
 }
 
 static void h_restart(void *ctx)

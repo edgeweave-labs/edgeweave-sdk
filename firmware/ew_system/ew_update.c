@@ -36,7 +36,7 @@ static int rec_load(ew_system *s)
     snprintf(full, sizeof(full), "set.%s.%s", NS_SYS, KEY_FW);
     s->upd.seen[0] = s->upd.target[0] = s->upd.back[0] = '\0';
     s->upd.at = s->upd.back_id = 0;
-    if (s->p.kv_get == NULL || s->p.kv_get(s->p.ctx, full, buf, sizeof(buf), &len) != 0 || len == 0 || len > sizeof(buf)) {
+    if (ew_kv_get(s, full, buf, sizeof(buf), &len) != 0) {
         return -1;
     }
     if (ew_cbor_map_find(buf, len, "seen", &v, &vn) == 0) {
@@ -289,14 +289,15 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
     }
     if (strcmp(method, "accept") == 0 || strcmp(method, "revert") == 0) {
         const int accept = method[0] == 'a';
-        int ok = 0;
+        int ok = 0, rc = -1;
 
         if (s->fg_def == NULL || !s->fg_def->system) {
             return ew_result_error(s, "denied: 只有系統 app 可以決定新映像的去留");
         }
         node_ota_view_get(s->node, &v);
         if (v.state == NODE_OTA_IDLE && v.pending_verify && record_result(s) == RES_DONE) {      /* confirming: the new image runs and has not been to the Hub */
-            ok = (accept ? node_trial_accept(s->node) : node_trial_revert(s->node)) == 0;       /* revert does not return on a device */
+            rc = accept ? node_trial_accept(s->node) : node_trial_revert(s->node);
+            ok = rc == 0;       /* revert does not return on a device */
         }
         ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
         ncbor_w_map(&w, ok ? 1u : 2u);
@@ -304,7 +305,7 @@ size_t ew_prov_update(ew_system *s, const char *method, const uint8_t *args, siz
         ncbor_w_bool(&w, ok);
         if (!ok) {
             ncbor_w_text(&w, "error");
-            ncbor_w_text(&w, "not_confirming: the new image is not waiting for the owner's answer");
+            ncbor_w_text(&w, rc == -2 ? "not_kept: the bootloader could not be told to keep the new image, it is still on trial" : "not_confirming: the new image is not waiting for the owner's answer");
         }
         return w.len;
     }

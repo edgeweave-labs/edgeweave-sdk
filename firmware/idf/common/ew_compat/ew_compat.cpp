@@ -26,7 +26,11 @@ int ota_begin(void *, uint32_t size) { return g_push.begin(size) == ESP_OK ? 0 :
 int ota_write(void *, uint32_t, const uint8_t *data, size_t len) { return g_push.write(data, len) == ESP_OK ? 0 : -1; }
 int ota_finish(void *) { return g_push.finish() == ESP_OK ? 0 : -1; }
 void ota_abort(void *) { g_push.abort(); }
-void ota_mark_valid(void *) { ota::PushUpdate::confirm(); }
+// 留住了沒有，看 bootloader 的紀錄還是不是「等確認」：這一版 Molt 的 confirm() 不回結果（換成會回結果的版本時，直接用它）。
+int ota_mark_valid(void *) {
+  ota::PushUpdate::confirm();
+  return ota::PushUpdate::status().pending ? -1 : 0;
+}
 void restart(void *) { esp_restart(); }
 int ota_gate(void *ctx, char *why, size_t cap) { return g_ota_gate != nullptr ? g_ota_gate(ctx, why, cap) : 0; }
 int ota_ask(void *ctx, const char *version, uint32_t size, int confirmed) { return g_ota_ask != nullptr ? g_ota_ask(ctx, version, size, confirmed) : 0; }

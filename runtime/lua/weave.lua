@@ -4,12 +4,11 @@
 local P = ...
 
 local weave = {}
-local co_create, co_resume, co_yield = coroutine.create, coroutine.resume, coroutine.yield
-local co_status, co_isyieldable = coroutine.status, coroutine.isyieldable
+local co_create, co_yield, co_isyieldable = coroutine.create, coroutine.yield, coroutine.isyieldable
 
 local type, rawset, pairs, ipairs, next, select, tostring, tonumber, pcall, error, setmetatable = type, rawset, pairs, ipairs, next, select, tostring, tonumber, pcall, error, setmetatable
 local concat, format, sub, find, mathtype, HUGE = table.concat, string.format, string.sub, string.find, math.type, math.huge
-local may_run, ended, report, SLEEP, CALL = P.may_run, P.ended, P.report, P.SLEEP, P.CALL
+local may_run, resume, close, ended, report, fits, SLEEP, CALL = P.may_run, P.resume, P.close, P.ended, P.report, P.fits, P.SLEEP, P.CALL
 
 local handles = {}       -- handle -> cap 物件
 local links = {}         -- cap 物件 -> { fn... }（on_link）；不放在物件上：物件是 app 的，app 改得到
@@ -23,7 +22,9 @@ local next_id = 0
 -- 反過來，排程器碰不到 app 的東西：不讀 app 拿得到的表、不叫 app 換得掉的全域函式（所以這個檔案用到的都在最上面先收成 local），app 的錯誤值轉成文字也在協程裡做。
 --
 -- 每一件要做的事是一個 task：{ fn=, arg=, label=, co=, at=, id=, period=, next= }，從頭到尾是同一張表，排在三個串列之一：ready（現在就能跑）、sleepers（依 at 排）、waiting（等回覆）。
--- 放進和拿出串列都只有一次指定（next 欄位建表時就有，不配置記憶體），所以不是整筆完成就是沒發生：記憶體剛好滿了、或 weave.every 在 app 的協程裡放到一半被上限中止，都不會掉東西。
+-- 放進和拿出串列都只有一次指定（next 欄位建表時就有，不配置記憶體），所以不是整筆完成就是沒發生：weave.every 在 app 的協程裡放到一半被上限中止，不會掉東西。
+-- 記憶體：排程器做到一半一定要做得完，而在 Lua 裡連叫一個函式都可能要配置，所以它在 app 的上限之外有自己的一小塊（rt_core.c 的 OWN_ROOM），app 的程式跑的時候沒有這一塊。
+-- 那一塊只給它自己做事用：替 app 留著的東西（新的 task、協程）先問 fits()，app 還在上限裡才建。
 local ready = { next = false }
 local ready_last = ready                 -- 尾端：排進去不用走完整條（這段在主執行緒跑，沒有人會中止它）
 local sleepers = { next = false }
@@ -38,6 +39,12 @@ local function put_ready(task)           -- 只在主執行緒叫
   ready_last = task
 end
 
+-- 一件事發生了，要叫 app 的 fn（只在主執行緒叫）
+local function put_event(label, fn, arg)
+  if not fits() then error("not enough memory", 0) end
+  return put_ready(new_task(label, fn, arg))
+end
+
 -- 時間一樣的，先排的先跑
 local function put_sleeping(task, at)
   local before = sleepers
@@ -50,10 +57,8 @@ end
 -- 說一件事失敗了。錯誤可以是任何值，它的 __tostring 是 app 的程式，所以也在協程裡跑，也可能被中止
 local function failed(task, err)
   if type(err) ~= "string" then
-    local ok, co = pcall(co_create, tostring)
-    local text
-    if ok then ok, text = co_resume(co, err) end
-    err = ok and co_status(co) == "dead" and text or "?"
+    local how, text = resume(co_create(tostring), err)
+    err = how == nil and text or "?"
     if ended() then err = nil end        -- nil：說中止的原因
   end
   report(task.label, err)
@@ -61,34 +66,43 @@ end
 
 -- 讓一個 task 跑到它下一次讓出；arg 是它等到的東西
 local function step(task, arg)
-  local ok, co, what, value = true, task.co, nil, nil
-  if not co then
-    ok, co = pcall(co_create, task.fn)   -- 記憶體滿了：這一次失敗，不是整個排程器失敗
-  end
-  if not ok then
-    what = co
-  else
+  local co = task.co
+  local how, what, value                 -- how：true 讓出來了、nil 跑完了、false 出錯了（what 是錯誤）
+  if co or fits() then
+    co = co or co_create(task.fn)
     task.co = co
-    if arg == nil then ok, what, value = co_resume(co) else ok, what, value = co_resume(co, arg) end
+    if arg == nil then how, what, value = resume(co) else how, what, value = resume(co, arg) end
+  else
+    how, what = false, "not enough memory"          -- 這一次失敗，不是整個排程器失敗
   end
-  if ended() then
-    report(task.label)                   -- 不管 app 的程式把錯誤吃掉、還是讓出來躲：這一輪是被中止的，由這裡說，說一次
-  elseif not ok then
-    failed(task, what)
-  elseif co_status(co) ~= "dead" then
-    if what == SLEEP and type(value) == "number" and value == value then
+  local over = ended()
+  if how and not over and type(value) == "number" and value == value then
+    if what == SLEEP then
       return put_sleeping(task, value)
-    elseif what == CALL and type(value) == "number" then
+    elseif what == CALL then
       task.id = value
       task.next = waiting.next
       waiting.next = task
       return
     end
-    report(task.label, "回呼不可以自己呼叫 coroutine.yield")
   end
   if task.period then                    -- weave.every：這一次怎麼結束的都一樣，下一次照常
     task.co = false
     put_sleeping(task, P.now() + task.period)
+  end
+  if how == nil and not over then return end
+  -- 協程沒有好好跑完，要丟掉了：它的 <close> 變數由這裡收（在它自己的執行緒上跑，一樣有上限，不能再等待）。被上限中止的不收：app 的程式這一輪不會再跑
+  if co and not over then
+    local err = close(co)
+    if how == false then what = err end  -- 收的時候又出錯，說後來的那一個（和 Lua 一樣）
+    over = ended()
+  end
+  if over then
+    report(task.label)                   -- 不管 app 的程式把錯誤吃掉、還是讓出來躲：這一輪是被中止的，由這裡說，說一次
+  elseif how then
+    report(task.label, "回呼不可以自己呼叫 coroutine.yield")
+  else
+    failed(task, what)
   end
 end
 
@@ -370,18 +384,18 @@ function weave._on_message(msg)
       report("load", err)
       return
     end
-    put_ready(new_task("main", main))
+    put_event("main", main)
   elseif op == "settings" then
     -- 這張表是 app 的（它可以有 metatable），所以連換值都是一件 app 的事
-    put_ready(new_task("on_settings", function(new)
+    put_event("on_settings", function(new)
       for k in pairs(settings) do settings[k] = nil end
       for k, v in pairs(new) do settings[k] = v end
-    end, msg.settings or {}))
-    for _, fn in ipairs(settings_handlers) do put_ready(new_task("on_settings", fn, settings)) end
+    end, msg.settings or {})
+    for _, fn in ipairs(settings_handlers) do put_event("on_settings", fn, settings) end
   elseif op == "data" then
     local list = subs[tostring(msg.handle) .. ":" .. tostring(msg.name)]
     if list then
-      for _, fn in ipairs(list) do put_ready(new_task("on:" .. tostring(msg.name), fn, msg.value)) end
+      for _, fn in ipairs(list) do put_event("on:" .. tostring(msg.name), fn, msg.value) end
     end
   elseif op == "reply" then
     local before = waiting
@@ -404,7 +418,7 @@ function weave._on_message(msg)
         if msg.spec ~= nil then rawset(cap, "spec", msg.spec) end
       end
       rawset(cap, "online", op == "found")
-      for _, fn in ipairs(links[cap]) do put_ready(new_task("on_link", fn, op == "found")) end
+      for _, fn in ipairs(links[cap]) do put_event("on_link", fn, op == "found") end
     end
   elseif op == "advance" then
     if not P.is_virtual() then

@@ -474,6 +474,8 @@ typedef struct {
     uint32_t samples;
     unsigned volume;                     /* 0 to 100: what the next playback starts with (set_volume, the shell's start value) */
     uint8_t volume_set;                  /* volume has its value (the shell's start value is read once) */
+    const char *owed;                    /* the `why` of a playback that ended while its session was parked (behind an overlay, during a widget pass); NULL = nothing to tell. One is enough: one session is parked at a time */
+    uint32_t owed_gen;                   /* that session */
 } ew_spk;
 #endif
 #if EW_CAP_CAMERA_STILL
@@ -768,6 +770,9 @@ void ew_chrome_refresh(ew_system *s, int force);                                
 void ew_chrome_resample(ew_system *s);                                            /* 4G、借網路的狀態變了：重讀平台狀態 */
 void ew_chrome_note_status(ew_system *s, const ew_status *st);                               /* 有人剛讀過電量（sys.status）：更新狀態列的快取 */
 /* store.c：weave.store 的持久化（app 啟動時讀、改了在這一輪結束時存） */
+/* The one way the system layer reads the platform's kv. 0 = the whole record is in buf (*len > 0). Otherwise there is none (*len = 0) and buf holds nothing to look at: a read that broke halfway may have left a
+ * part of the record there. A record that is there and cannot be read is in the log. */
+int ew_kv_get(ew_system *s, const char *key, uint8_t *buf, size_t cap, size_t *len);
 void ew_store_load(ew_system *s, const ew_app_def *def);
 void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *val, size_t val_len, int is_nil);   /* op=store_set 進來 */
 void ew_store_flush(ew_system *s, int last);              /* last = 1: the app is about to go, there is no later try */

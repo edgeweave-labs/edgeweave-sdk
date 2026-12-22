@@ -41,6 +41,8 @@ typedef struct {
     void *ctx;
     /* 現在的單調時間（秒）：（非虛擬時鐘時）回給 app 的 weave.now()。可為 NULL（真實時鐘就不能用）。 */
     double (*now)(void *ctx);
+    /* 同一件事，給只有 32 位元毫秒時鐘的平台（裝置）；now 是 NULL 時用這個。它每 49.7 天從零重來，核心把它接成不會倒退的時間，平台不用自己換算。 */
+    uint32_t (*now_ms)(void *ctx);
     /* 跑這個 app 的執行緒到現在用掉的 CPU 時間（秒）；只給 time_limit_s 用。不是牆上的時間：等輸出送走、等忙碌的主機，都不是 app 花掉的。NULL＝沒有時間上限（裝置：只數單位）。 */
     double (*cpu)(void *ctx);
     /* 送一則 app→Hub 的訊息（CBOR）。buffer 只在呼叫期間有效。 */
@@ -56,6 +58,7 @@ typedef struct {
     size_t mem_limit;       /* Lua state 的記憶體上限（位元組） */
     uint64_t instr_limit;   /* 每一個回呼的上限，單位約一條指令（每 1000 個單位檢查一次；所有 coroutine、函式庫的迴圈、配置的記憶體都算，見 docs/design/app-turn-limits.md）。同一輪的回呼合起來到了上限，剩下的留到下一輪 */
     double time_limit_s;    /* 同上，CPU 時間（秒），要有 platform.cpu */
+    size_t send_max;        /* platform.send 一則最多收多少位元組（CBOR）：對面收得下多少由平台知道，由平台說。更大的不送，app 的那一行得到「太大」的錯誤。0＝只看 mem_limit */
 } rt_limits;
 
 typedef struct {

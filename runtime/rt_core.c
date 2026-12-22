@@ -24,7 +24,7 @@ BUILTIN(ui_keyboard);
 BUILTIN(icons);            /* 不是 runtime/lua 的檔案：runtime/embed.py 從 runtime/icons 底下的 .art 檔產生（小圖示的唯一一份點陣），執行後把 weave.icon_art 放進 weave */
 
 #define METER_STEP 1000       /* 每幾個單位檢查一次上限 */
-#define OOM_SLACK (64u * 1024u) /* 一輪失敗之後回報錯誤時暫時多給的空間（只在 rt_emit_error 與 refuse 裡），讓「記憶體超過上限」的訊息配得出來 */
+#define OWN_ROOM (64u * 1024u) /* what the runtime itself has beyond the limit of the app: its scheduler has to finish what it began, and the report of a full memory has to be made. Never for the app (rt.apps) */
 #define PLACE_LEVELS 256      /* how far up the calls the line of the app is looked for: more than C calls can nest (LUAI_MAXCCALLS) */
 #define REL_MAX 256
 
@@ -36,6 +36,7 @@ struct rt {
     double vnow;
     int quit;
     volatile int abort_req;
+    uint64_t clock_ms;       /* rt_platform.now_ms without its wrap; its low 32 bits are the last value */
     double turn_start;       /* CPU time (rt_platform.cpu) */
     uint64_t instr;          /* 這一輪已用的單位數（一個單位約一條指令，見 meter） */
     int turn_hit;            /* 這一輪是否被上限中止過 */
@@ -43,7 +44,8 @@ struct rt {
     double entry_start;
     int ended;               /* the turn was ended (end_turn): the code of the app does not run again until the next one */
     char end_msg[256];       /* why, with the place */
-    size_t mem_used, mem_peak, mem_slack;
+    size_t mem_used, mem_peak;
+    int apps;                /* what is allocated now is for the app: its code runs, or a message becomes its values. It gets no room beyond its limit */
     size_t spent;            /* bytes allocated that are not a whole unit of the meter yet */
     uint64_t instr_last_turn, instr_max_turn;
     unsigned limit_hits;
@@ -59,9 +61,18 @@ static rt *rt_of(lua_State *L)
     return (rt *)ud;
 }
 
-static double now_s(const rt *r)
+static double now_s(rt *r)
 {
-    return r->p.now != NULL ? r->p.now(r->p.ctx) : 0.0;
+    if (r->p.now != NULL) {
+        return r->p.now(r->p.ctx);
+    }
+    if (r->p.now_ms != NULL) {               /* 32 bits: what has passed since the last look is right across the wrap, and rt_timeout_ms looks at least once an hour while anything waits for a time */
+        const uint32_t ms = r->p.now_ms(r->p.ctx);
+
+        r->clock_ms += (uint32_t)(ms - (uint32_t)r->clock_ms);
+        return (double)r->clock_ms / 1000.0;
+    }
+    return 0.0;
 }
 
 /* ---- 記憶體 -------------------------------------------------------------------- */
@@ -91,7 +102,7 @@ static void *limited_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
         osize = 0;
     }
     spend(r, nsize);
-    if (nsize > osize && r->lim.mem_limit != 0 && r->mem_used + (nsize - osize) > r->lim.mem_limit + r->mem_slack) {
+    if (nsize > osize && r->lim.mem_limit != 0 && r->mem_used + (nsize - osize) > r->lim.mem_limit + (r->apps ? 0u : OWN_ROOM)) {
         r->turn_hit = 1;
         spend(r, r->mem_used);
         return NULL;
@@ -192,6 +203,68 @@ static int p_may_run(lua_State *L)
     return 1;
 }
 
+/* P.resume(co [, arg]): runs code of the app. Returns true and the first two values it yields, nil when it came to its end, or false and the error. The one place where the app starts to run and where it stops: in between
+ * the memory is the app's. */
+static int p_resume(lua_State *L)
+{
+    rt *r = rt_of(L);
+    lua_State *co = lua_tothread(L, 1);
+    const int narg = lua_gettop(L) - 1;
+    int st, n = 0;
+
+    if (!lua_checkstack(co, narg)) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "not enough memory");
+        return 2;
+    }
+    lua_xmove(L, co, narg);
+    r->apps = 1;
+    st = lua_resume(co, L, narg, &n);
+    r->apps = 0;
+    if (st == LUA_YIELD || st == LUA_OK) {
+        if (st == LUA_YIELD) { lua_pushboolean(L, 1); } else { lua_pushnil(L); }
+        if (n > 2) {
+            lua_pop(co, n - 2);
+            n = 2;
+        }
+        lua_xmove(co, L, n);
+        return 1 + n;
+    }
+    lua_pushboolean(L, 0);
+    lua_xmove(co, L, 1);
+    return 2;
+}
+
+/* P.close(co): the end of a coroutine that failed, or that nobody will resume. Its <close> variables run, on its own thread and within the limits. Returns the error: the last one, or the one it had. */
+static int p_close(lua_State *L)
+{
+    rt *r = rt_of(L);
+    lua_State *co = lua_tothread(L, 1);
+    int st;
+
+    r->apps = 1;
+    st = lua_closethread(co, L);
+    r->apps = 0;
+    if (st == LUA_OK) {
+        return 0;
+    }
+    lua_xmove(co, L, 1);
+    return 1;
+}
+
+/* P.fits(): is the app within its limit? Asked before the scheduler makes something that stays there for the app, which is not what OWN_ROOM is for. */
+static int p_fits(lua_State *L)
+{
+    rt *r = rt_of(L);
+
+    if (r->lim.mem_limit != 0 && r->mem_used >= r->lim.mem_limit) {
+        spend(r, r->mem_used);
+        lua_gc(L, LUA_GCCOLLECT);
+    }
+    lua_pushboolean(L, r->lim.mem_limit == 0 || r->mem_used < r->lim.mem_limit);
+    return 1;
+}
+
 /* P.ended(): was the entry that just ran ended by the limit or by the HOME key? The code itself may say otherwise: it may have caught the error, or left by a yield. */
 static int p_ended(lua_State *L)
 {
@@ -227,7 +300,7 @@ static int p_send(lua_State *L)
     int st;
 
     luaL_checktype(L, 1, LUA_TTABLE);
-    b.max = r->lim.mem_limit;
+    b.max = r->lim.send_max != 0 && (r->lim.mem_limit == 0 || r->lim.send_max < r->lim.mem_limit) ? r->lim.send_max : r->lim.mem_limit;
     lua_pushcfunction(L, encode_body);
     lua_pushlightuserdata(L, &b);
     lua_pushvalue(L, 1);
@@ -285,7 +358,9 @@ static int p_app(lua_State *L)
         lua_pushstring(L, why != NULL ? why : "讀不到 main.lua");
         return 2;
     }
-    rc = luaL_loadbufferx(L, buf, n, "=main.lua", "t");
+    r->apps = 1;
+    rc = luaL_loadbufferx(L, buf, n, "=main.lua", "t");      /* protected: it returns */
+    r->apps = 0;
     r->p.unload(r->p.ctx, buf);
     if (rc != LUA_OK) {
         lua_pushnil(L);
@@ -491,13 +566,33 @@ static void run_builtin(lua_State *L, const builtin_chunk *c)
     lua_pop(L, run_embedded(L, c->bc, *c->len));
 }
 
+/* lazy_load(def, table): the files of one entry, and what its module loads itself when it is used */
+static int lazy_load(lua_State *L)
+{
+    const lazy_def *d = (const lazy_def *)lua_touserdata(L, 1);
+    unsigned j;
+
+    for (j = 0; j < d->nchunks; ++j) {
+        run_builtin(L, &d->chunks[j]);
+    }
+    if (d->sub != NULL) {
+        lua_pushstring(L, d->name);
+        lua_rawget(L, 2);
+        if (lua_istable(L, -1)) {                        /* what the chunks just made; anything else gets no metatable (on a number it would be the metatable of every number) */
+            install_lazy(L, d->sub, d->nsub);
+        }
+    }
+    return 0;
+}
+
 /* 表的 __index：key 對上某個 lazy_def 就載入那一組，之後回 rawget(t, key)。upvalue 1、2：lazy_def 陣列與筆數；upvalue 3：the table this was installed on.
  * It works on that table and never on its first argument: a function an app can reach is called with whatever the app likes, and the raw calls below take any value for a table
- * (a number was read as the address of one). The metatable is closed (__metatable) so that the app neither gets this function nor replaces it. */
+ * (a number was read as the address of one). The metatable is closed (__metatable) so that the app neither gets this function nor replaces it.
+ * A load can be cut off anywhere: the turn of the app that uses the name ends, or its memory is full. Then the table is put back to where the next use loads it again, with nothing that needs memory. */
 static int lazy_index(lua_State *L)
 {
     const lazy_def *defs = (const lazy_def *)lua_touserdata(L, lua_upvalueindex(1));
-    unsigned n = (unsigned)lua_tointeger(L, lua_upvalueindex(2)), i, j;
+    unsigned n = (unsigned)lua_tointeger(L, lua_upvalueindex(2)), i;
     const int self = lua_upvalueindex(3);
     const char *key;
 
@@ -505,20 +600,25 @@ static int lazy_index(lua_State *L)
     key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
     for (i = 0; i < n; ++i) {
         if (defs[i].name == NULL || (key != NULL && strcmp(defs[i].name, key) == 0)) {
-            if (defs[i].name == NULL) {
+            const int all = defs[i].name == NULL && lua_getmetatable(L, self);      /* index 3: kept for the way back */
+
+            if (all) {
                 lua_pushnil(L);                          /* 只載一次：先拿掉 metatable，載入中讀到還沒有的名稱就不會再進來 */
                 lua_setmetatable(L, self);
             }
-            for (j = 0; j < defs[i].nchunks; ++j) {
-                run_builtin(L, &defs[i].chunks[j]);
-            }
-            if (defs[i].sub != NULL) {
-                lua_pushstring(L, defs[i].name);
-                lua_rawget(L, self);
-                if (lua_istable(L, -1)) {                /* what the chunks just made; anything else gets no metatable (on a number it would be the metatable of every number) */
-                    install_lazy(L, defs[i].sub, defs[i].nsub);
+            lua_pushcfunction(L, lazy_load);
+            lua_pushlightuserdata(L, (void *)&defs[i]);
+            lua_pushvalue(L, self);
+            if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
+                if (all) {
+                    lua_pushvalue(L, 3);
+                    lua_setmetatable(L, self);
+                } else if (defs[i].name != NULL) {       /* a module that is there without its own metatable would stay like that */
+                    lua_pushvalue(L, 2);
+                    lua_pushnil(L);
+                    lua_rawset(L, self);
                 }
-                lua_pop(L, 1);
+                return lua_error(L);
             }
             break;
         }
@@ -570,13 +670,19 @@ static int setup_body(lua_State *L)
     lua_newtable(L);
     lua_setfield(L, LUA_REGISTRYINDEX, "weave.modules");
 
-    lua_createtable(L, 0, 11);
+    lua_createtable(L, 0, 14);
     lua_pushlightuserdata(L, (void *)&K_SLEEP);          /* what weave.lua yields to its scheduler: values that no metatable and no __eq of the app gets near */
     lua_setfield(L, -2, "SLEEP");
     lua_pushlightuserdata(L, (void *)&K_CALL);
     lua_setfield(L, -2, "CALL");
     lua_pushcfunction(L, p_may_run);
     lua_setfield(L, -2, "may_run");
+    lua_pushcfunction(L, p_resume);
+    lua_setfield(L, -2, "resume");
+    lua_pushcfunction(L, p_close);
+    lua_setfield(L, -2, "close");
+    lua_pushcfunction(L, p_fits);
+    lua_setfield(L, -2, "fits");
     lua_pushcfunction(L, p_ended);
     lua_setfield(L, -2, "ended");
     lua_pushcfunction(L, p_report);
@@ -683,7 +789,7 @@ static int emit_error_body(lua_State *L)
     return 0;
 }
 
-/* The one way an error leaves: for a memory that is full there is a little more room, here and nowhere else, and "not enough memory", which is all that Lua says, gets the limit it was. */
+/* The one way an error leaves: a memory that is full does not stop it (OWN_ROOM), and "not enough memory", which is all that Lua says, gets the limit it was. */
 void rt_emit_error(rt *r, const char *where, const char *msg)
 {
     lua_State *L = r->L;
@@ -698,12 +804,10 @@ void rt_emit_error(rt *r, const char *where, const char *msg)
     j.r = r;
     j.where = where;
     j.msg = msg;
-    r->mem_slack = OOM_SLACK;
     lua_pushcfunction(L, emit_error_body);
     lua_pushlightuserdata(L, &j);
     (void)lua_pcall(L, 1, 0, 0);             /* no room even for the report: it is not sent */
     lua_settop(L, top);
-    r->mem_slack = 0;
 }
 
 /* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。An error can be any value; only a text is read, since turning a number into text allocates. */
@@ -776,7 +880,7 @@ static int refusal_body(lua_State *L)
 }
 
 /* A message did not become Lua values (the error of decode_body is on the stack, or in j). A reply has a call that waits for it, and nothing else would ever wake that one: the reply is replaced by one
- * that says why there is none, for which a full memory gets a little more room, as for the report of an error. Returns 1 with that reply on the stack. Any other message is reported and let go. */
+ * that says why there is none, for which there is always room (OWN_ROOM). Returns 1 with that reply on the stack. Any other message is reported and let go. */
 static int refuse(rt *r, const uint8_t *cbor, size_t n, int status, const char *err)
 {
     lua_State *L = r->L;
@@ -788,9 +892,7 @@ static int refuse(rt *r, const uint8_t *cbor, size_t n, int status, const char *
         j.error = status == LUA_ERRMEM ? "result_too_large" : why;
         lua_pushcfunction(L, refusal_body);
         lua_pushlightuserdata(L, &j);
-        r->mem_slack = OOM_SLACK;
         status = lua_pcall(L, 1, 1, 0);
-        r->mem_slack = 0;
         if (status == LUA_OK) {
             return 1;
         }
@@ -815,7 +917,9 @@ int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
     j.err = NULL;
     lua_pushcfunction(L, decode_body);
     lua_pushlightuserdata(L, &j);
+    r->apps = 1;
     st = lua_pcall(L, 1, 1, 0);              /* not LUA_OK: the message does not fit in what the app has left */
+    r->apps = 0;
     if ((st != LUA_OK || j.err != NULL) && !refuse(r, cbor, n, st, j.err)) {
         lua_settop(L, top);
         return -1;

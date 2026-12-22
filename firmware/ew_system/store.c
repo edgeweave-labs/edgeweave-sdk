@@ -14,7 +14,35 @@ static void kv_name(char *out, size_t cap, const char *app)
     snprintf(out, cap, "store.%s", app);
 }
 
+int ew_kv_get(ew_system *s, const char *key, uint8_t *buf, size_t cap, size_t *len)
+{
+    size_t n = 0;
+    int rc;
+
+    *len = 0;
+    if (s->p.kv_get == NULL) {
+        return -1;
+    }
+    rc = s->p.kv_get(s->p.ctx, key, buf, cap, &n);
+    if (rc == 0 && n > 0 && n <= cap) {
+        *len = n;
+        return 0;
+    }
+    if (rc == EW_KV_UNREADABLE || n > cap) {
+        ew_logf(s, "kv: %s is there and cannot be read (broken, or more than %u bytes): going on without it", key, (unsigned)cap);
+    }
+    return -1;
+}
+
 static const uint8_t k_empty[] = {0xa0};
+
+static int whole_map(const uint8_t *b, size_t n)
+{
+    ncbor_r r;
+
+    ncbor_r_init(&r, b, n);
+    return n > 0 && b[0] >> 5 == 5 && ncbor_r_skip(&r) == 0 && r.pos == n;
+}
 
 void ew_store_load(ew_system *s, const ew_app_def *def)
 {
@@ -30,26 +58,16 @@ void ew_store_load(ew_system *s, const ew_app_def *def)
     if (s->store == NULL) {
         return;
     }
-    memcpy(s->store, k_empty, sizeof(k_empty));
-    s->store_len = sizeof(k_empty);
-    if (s->p.kv_get == NULL) {
-        return;
-    }
     kv_name(key, sizeof(key), def->id);
-    if (s->p.kv_get(s->p.ctx, key, s->store, EW_STORE_MAX, &n) == 0 && n > 0) {
-        ncbor_r r;
-        uint64_t pairs;
-        ncbor_r_init(&r, s->store, n);
-        if (ncbor_r_map(&r, &pairs) == 0) {
-            ncbor_r_init(&r, s->store, n);
-            if (ncbor_r_skip(&r) == 0 && r.pos == n) {
-                s->store_len = n;                    /* 讀出來的是一個完整的 map */
-                return;
-            }
+    if (ew_kv_get(s, key, s->store, EW_STORE_MAX, &n) == 0) {
+        if (whole_map(s->store, n)) {
+            s->store_len = n;
+            return;
         }
-        ew_logf(s, "store of %s is damaged; starting empty", def->id);
-        memcpy(s->store, k_empty, sizeof(k_empty));
+        ew_logf(s, "kv: %s is damaged; the app starts with an empty store", key);
     }
+    memcpy(s->store, k_empty, sizeof(k_empty));      /* after the read, whatever came of it: the read wrote into this buffer */
+    s->store_len = sizeof(k_empty);
 }
 
 size_t ew_store_put_init(ew_system *s, ncbor_w *w)
