@@ -72,6 +72,11 @@ class Sources(unittest.TestCase):
             self.assertIn("const ew_link %s = " % variable, source.read_text(encoding="utf-8"))
             self.assertIn(source.name, cmake)
 
+    def test_the_flash_store_is_started_in_one_place(self):
+        """The boot report reads it, so it has to run before (tests/test_compat.py has the order): a second starter would be a second order."""
+        starts = [p.name for d in (KIT, ROOT / "firmware/idf/common") for p in sorted(d.rglob("*.c*")) if p.suffix in (".c", ".cpp") and "nvs_flash_init()" in p.read_text(encoding="utf-8")]
+        self.assertEqual(starts, ["ew_nvs.cpp"])
+
     def test_the_wait_on_a_cable_is_compiled_for_the_chips_that_can_see_one(self):
         cmake = (KIT / "components/ew_node_idf/CMakeLists.txt").read_text(encoding="utf-8")
         listed = cmake.split('MATCHES "^esp32(')[1].split(")")[0].split("|")

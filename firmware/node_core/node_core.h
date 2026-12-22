@@ -325,9 +325,10 @@ typedef struct {
     /* OTA（B，可為 NULL；全 NULL 表示這台不支援 OTA，begin 會被拒絕）：
      * ota_begin/write 寫「非目前執行」的槽；ota_finish 切換開機分區（還不重開機）；
      * ota_abort 放棄並清掉未完成寫入；ota_info 回目前分區名、是否有待驗證新版、執行中映像自己的版本字串（建置時蓋的，通常是 git hash）、
-     * 以及是否有更新被 bootloader 拒絕過（回滾的痕跡）；
+     * 以及上一次更新是不是沒留住、退回來了（rejected；一次斷電也算。「這一版不用再送」是另一件事，不放進這裡）。會讀 flash：呼叫的 task 堆疊要在內部 RAM；
      * ota_mark_valid 在新版第一次成功連上 Hub 並完成宣告後呼叫（取消 bootloader 回滾）；回 0＝留住了（或本來就沒在試用），其他＝寫不進去：映像還在試用、下次重開機會退回上一版，node_core 照實說（pending 仍是 true、log 一行），下一次連上再試；
-     * restart 在 finish 回覆送出後呼叫（裝置上不返回）。 */
+     * restart 在 finish 回覆送出後呼叫（裝置上不返回）。它是一般的重開機：試用中的映像會被 bootloader 退回，但只算試了一次（三次才算這一版不行），所以連不上 Hub、使用者選舊版都走它；
+     * 「映像本身有毛病」的判決不經過 node_core（膠合層的 ew_compat_give_up）。 */
     int (*ota_begin)(void *ctx, uint32_t size);
     int (*ota_write)(void *ctx, uint32_t offset, const uint8_t *data, size_t len);
     int (*ota_finish)(void *ctx);

@@ -259,9 +259,9 @@ $(BUILD)/fw/ble-gatt-test: tests/c/ble_gatt_test.cpp tests/c/idf_stub.h $(BLE_GA
 
 # ---- node_core's platform on top of Molt (tests/test_compat.py): the real ew_compat.cpp with a Molt and an ESP-IDF made by the test
 COMPAT_DIR = firmware/idf/common/ew_compat
-$(BUILD)/fw/compat-test: tests/c/compat_test.cpp tests/c/compat_stub.h $(COMPAT_DIR)/ew_compat.cpp $(COMPAT_DIR)/include/ew_compat.h firmware/node_core/node_core.h $(BUILD)/gen/weave_contract.h $(wildcard deps/molt/include/molt/*)
+$(BUILD)/fw/compat-test: tests/c/compat_test.cpp tests/c/compat_stub.h $(COMPAT_DIR)/ew_compat.cpp $(COMPAT_DIR)/ew_nvs.cpp $(COMPAT_DIR)/ew_nvs.h $(COMPAT_DIR)/include/ew_compat.h firmware/node_core/node_core.h $(BUILD)/gen/weave_contract.h $(wildcard deps/molt/include/molt/*)
 	@mkdir -p $(BUILD)/fw $(BUILD)/compat_stub/soc
-	@for h in esp_attr esp_err esp_log esp_ota_ops esp_system sdkconfig soc/soc_caps; do echo '#include "compat_stub.h"' > $(BUILD)/compat_stub/$$h.h; done
+	@for h in esp_attr esp_err esp_log esp_ota_ops esp_system nvs_flash sdkconfig soc/soc_caps; do echo '#include "compat_stub.h"' > $(BUILD)/compat_stub/$$h.h; done
 	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-unused-function -Itests/c -I$(BUILD)/compat_stub -I$(COMPAT_DIR) -I$(COMPAT_DIR)/include -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/molt/include \
 	  -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common tests/c/compat_test.cpp -o $@
 

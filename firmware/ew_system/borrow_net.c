@@ -405,7 +405,7 @@ static uint8_t d_on_data(void *ctx, const uint8_t *data, size_t size, int end_me
 {
     xch *x = (xch *)ctx;
     (void)end_message;
-    return bl_http_client_feed(&x->hrx, data, size, end_stream, on_event, x);
+    return bl_http_client_feed(&x->drv, &x->hrx, data, size, end_stream, on_event, x);
 }
 
 static void d_on_end(void *ctx, const bl_action *a)

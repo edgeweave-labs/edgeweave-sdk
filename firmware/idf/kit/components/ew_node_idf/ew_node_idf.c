@@ -236,19 +236,8 @@ static void drop_old_picture(void)
 
 void ew_node_idf_start(void)
 {
-    esp_err_t e;
-
-    ew_node_compat_start();                      /* before anything logs */
+    ew_node_compat_start();                      /* before anything logs or reads the flash store */
     g_wake = wake_reason();
-    e = nvs_flash_init();
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {      /* the partition cannot be read by this version: start with an empty one (what node_core keeps there is rebuilt) */
-        ESP_LOGW(TAG, "the store is not readable (%s), it starts empty", esp_err_to_name(e));
-        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase());
-        e = nvs_flash_init();
-    }
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "no store: %s", esp_err_to_name(e));
-    }
 #if !EW_HAS_FBSTORE
     drop_old_picture();
 #endif
