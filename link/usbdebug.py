@@ -122,7 +122,10 @@ class Client:
     def _send(self, rx, frame, seq):
         for _ in range(self.TRIES):
             rx.acks.clear()
-            self.io.write(frame)
+            try:
+                self.io.write(frame)
+            except TimeoutError:                                 # the port is there and nobody on the device reads it: the same as no answer, and trying again only waits longer
+                break
             end = self._clock() + self.ACK_S
             while self._clock() < end:
                 self._pump(rx, 0.05)
