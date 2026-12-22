@@ -101,12 +101,19 @@ enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 #define EW_RARGS_MAX 3600            /* 一個遠端呼叫的 args 上限（node_core 的送出緩衝是 4096，扣掉信封） */
 #define EW_BIND_WAIT_MS 2500         /* 啟動 app 時等 Hub 回綁定的最久時間（之後當作離線） */
 
+/* 啟動 app 時要不要等 Hub 的綁定（ew_apphost_bind）。等的時候整台沒反應（按鍵、觸控都排在後面），所以只有使用者自己打開的 app 等。 */
+typedef enum {
+    EW_BIND_WAIT = 0,                /* 等答案（最多 EW_BIND_WAIT_MS）：app 的 main 一跑，向 Hub 借的能力就在線；Hub 回來時也等 */
+    EW_BIND_LATER,                   /* 首頁：馬上開，向 Hub 借的能力先是離線，答案到了再 found；Hub 回來時的重新綁定也一樣不等 */
+    EW_BIND_NEVER                    /* 首頁之前的小工具快照更新（pass）：只有一輪，等不到任何回覆，不問 */
+} ew_bind_mode;
+
 enum { RC_FREE = 0, RC_QUEUED, RC_SENT, RC_DONE };    /* ew_rcall.state */
 typedef struct {
     uint8_t state;
     uint8_t sync;                    /* 綁定：ui task 站在那裡等（不走事件） */
     uint8_t orphan;                  /* 沒人要這個回覆了（app 停了、等逾時）：回來就丟掉 */
-    uint8_t is_release;
+    uint8_t bind;                    /* 綁定的請求，ui task 沒有在等：回覆經事件到，ew_remote_drain 接上（bind_answered），不是 app 的呼叫 */
     uint8_t hold;                    /* queued but not to be sent yet: its arguments carry blob handles that are still being sent to the Hub (blob.c) */
     uint8_t bx;                      /* this slot is one step of a blob upload (hub.blob begin, chunk or commit), not a call of an app (blob.c) */
     uint32_t token;
@@ -348,7 +355,7 @@ typedef struct {
     ew_cap rcaps[EW_MAX_HANDLES];                                 /* 向 Hub 借來的能力（這個 app 綁著的期間有效）；rid＝rinfo 的索引 */ \
     ew_rcap rinfo[EW_MAX_HANDLES]; \
     unsigned nrinfo; \
-    uint8_t rbound;                                               /* Hub 那邊有這個 app 的綁定（結束時要 release） */ \
+    uint8_t rbound;                                               /* Hub 那邊有（或請求在路上，正要有）這個 app 的綁定（結束時要 release） */ \
     uint8_t need_local[EW_MAX_NEEDS];                             /* 每個 need 的本機提供者個數（離線時綁定的依據） */ \
     ew_sub subs[EW_MAX_SUBS]; \
     unsigned nsubs; \
@@ -853,7 +860,7 @@ void ew_apps_notify_changed(ew_system *s, const char *op, const char *id, int ok
 void ew_apphost_build_caps(ew_system *s);
 void ew_apphost_add_local(ew_system *s, unsigned need, const ew_cap *c);         /* 把本機能力加進這個 need 的 handle（綁定中；一個 need 的 handle 要連續加） */
 ew_rcap *ew_apphost_add_remote(ew_system *s, unsigned need, const char *kind);   /* 加一個向 Hub 借的 handle，回它的 rinfo（呼叫的人填；NULL＝handle 滿了） */
-int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);
+int ew_apphost_bind(ew_system *s, const ew_app_def *def, ew_bind_mode mode, char *why, size_t why_cap);
 size_t ew_apphost_init_msg(ew_system *s, const ew_app_def *def, const char *notice);
 int ew_apphost_send(void *ctx, const uint8_t *cbor, size_t n);        /* rt_platform.send：app → 系統 */
 void ew_apphost_reset_app(ew_system *s);                              /* 清掉綁定、訂閱、待處理的呼叫 */
@@ -872,6 +879,7 @@ int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char 
 
 /* remote.c：向 Hub 借能力 */
 int ew_remote_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap);   /* 把 app 的 needs 交給 Hub：0＝handle 都建好了；1＝Hub 說綁不到（why）；-1＝問不到 Hub（沒連上、等逾時） */
+void ew_remote_bind_later(ew_system *s, const ew_app_def *def);                       /* 同上，但不等：答案到了由 ew_remote_drain 接到 app 已有的 handle 上，app 收到 found */
 void ew_remote_unbind(ew_system *s);                                                  /* app 停了：收回 Hub 那邊的綁定與訂閱、丟掉在路上的呼叫 */
 int ew_remote_call(ew_system *s, const ew_pending *c, const ew_cap *cap, char *err, size_t err_cap);   /* 0＝排好了，回覆晚一點才有；-1＝馬上失敗（err） */
 void ew_remote_subscribe(ew_system *s, unsigned hi, const char *name);                /* 前景 app 訂閱了一個向 Hub 借來的能力的數據點 */
@@ -885,6 +893,7 @@ void ew_fg_go_home(ew_system *s, const char *notice);
 void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
 void ew_fg_open_remote(ew_system *s);
+int ew_fg_is_home(const ew_system *s, const char *id);
 void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
 void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_request_lock、電源鍵與開機鎖定共用；已經鎖著或請求過就不動） */

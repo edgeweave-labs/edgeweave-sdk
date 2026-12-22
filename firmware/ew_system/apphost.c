@@ -313,7 +313,7 @@ static int wants_hub(const ew_kind_def *d, const ew_app_need *nd, int nlocal)
     return nlocal == 0 || (nd->all && (d == NULL || !d->local));
 }
 
-int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_cap)
+int ew_apphost_bind(ew_system *s, const ew_app_def *def, ew_bind_mode mode, char *why, size_t why_cap)
 {
     unsigned i, j;
     int ask = 0;
@@ -329,7 +329,8 @@ int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_c
         s->need_local[i] = (uint8_t)local_matches(s, &def->needs[i], NULL);
         ask = ask || wants_hub(ew_kind_find(def->needs[i].kind), &def->needs[i], s->need_local[i]);
     }
-    if (ask && s->hub && s->p.sleep_ms != NULL) {
+    ask = ask && s->hub && s->p.sleep_ms != NULL;
+    if (ask && mode == EW_BIND_WAIT) {
         const int rc = ew_remote_bind(s, def, why, why_cap);
         if (rc == 0) {
             return 0;
@@ -367,6 +368,9 @@ int ew_apphost_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_c
                 return -1;
             }
         }
+    }
+    if (ask && mode == EW_BIND_LATER) {
+        ew_remote_bind_later(s, def);
     }
     return 0;
 }
