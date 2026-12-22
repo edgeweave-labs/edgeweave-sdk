@@ -147,19 +147,17 @@ def generate(board_ref, extra_dirs=()):
             screen = (d["id"], spec)
             system_elements = int(d.get("system_elements", 0))
         out.append("")
-    if screen is None:
-        raise SystemExit("板子 %s 沒有 display.scene" % b["id"])
-    sid, sp = screen
+    sid, sp = screen or (None, {"width": 0, "height": 0, "palette": [], "font_tiers": [], "max_elements": 0, "max_mask_bytes": 0})      # no screen: the node runs without a framebuffer (node_core.c has_screen)
     out.append("static const node_cap_desc EDGEWEAVE_CAPS[] = {\n%s};" % ",\n".join(descs))
-    out.append("static const char *const EDGEWEAVE_PALETTE[] = {%s};" % ", ".join(cstr(x) for x in sp["palette"]))
-    out.append("static const char *const EDGEWEAVE_TIERS[] = {%s};" % ", ".join(cstr(x) for x in sp["font_tiers"]))
+    out.append("static const char *const EDGEWEAVE_PALETTE[] = {%s};" % (", ".join(cstr(x) for x in sp["palette"]) or "NULL"))
+    out.append("static const char *const EDGEWEAVE_TIERS[] = {%s};" % (", ".join(cstr(x) for x in sp["font_tiers"]) or "NULL"))
     out.append("static const node_board EDGEWEAVE_BOARD = {")
     out.append("    %s," % cstr(b["id"]))
     out.append("    EDGEWEAVE_CAPS, %d," % len(descs))
     out.append("    {%d, %d, EDGEWEAVE_PALETTE, %d, EDGEWEAVE_TIERS, %d, %d, %d, %d},   /* max_elements: what the node renders = the app-visible %d + the system's own %d (board.toml system_elements) */" % (
         sp["width"], sp["height"], len(sp["palette"]), len(sp["font_tiers"]), sp["max_elements"] + system_elements, sp["max_mask_bytes"],
         sp.get("max_image_bytes", 0), sp["max_elements"], system_elements))
-    out.append("    %s," % cstr(sid))
+    out.append("    %s," % (cstr(sid) if sid else "NULL"))
     out.append("    %d," % (1 if sp.get("emissive") else 0))
     out.append("    %d," % int(sp.get("ghost_low") or 0))
     out.append("    %d," % int(sp.get("ghost_hard") or 0))

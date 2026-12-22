@@ -6,6 +6,7 @@ system layer's table of 28 dropped the last ones without a word.
 """
 import json
 import subprocess
+import sys
 import tomllib
 import unittest
 
@@ -33,6 +34,13 @@ class NodeCaps(unittest.TestCase):
             with self.subTest(n=n):
                 self.assertEqual(ask("init", n)["rc"], 0)
         self.assertEqual(ask("init", limit + 1)["rc"], -1)
+
+    def test_the_picture_store_is_sized_for_what_the_node_stores(self):
+        """board_build.py sizes the flash partition of the picture from the profile; node_core.c decides what it writes there."""
+        w, h = 96, 64
+        sys.path.insert(0, str(ROOT / "firmware" / "tools"))
+        import board_build
+        self.assertEqual(ask("init", 1)["fb_needed"], w * h + w * h // 8 + board_build.picture_bytes({"capability": BOARD}))
 
     def test_every_capability_has_topics_of_its_own_up_to_the_last_one(self):
         r = ask("init", ask("init", 1)["max"])
@@ -69,6 +77,35 @@ class NodeCaps(unittest.TestCase):
         for without, ids in (((), ["led", "tone"]), (("led_set",), ["tone"]), (("tone_play",), ["led"]), (("all",), [])):
             with self.subTest(without=without):
                 self.assertEqual([c["id"] for c in cbor.loads(bytes.fromhex(ask("outputs", "-", *without)["cbor"]))["caps"]], ids)
+
+    def test_a_backlight_has_the_methods_the_board_can_do(self):
+        def methods(*without):
+            caps = cbor.loads(bytes.fromhex(ask("backlight", "-", *without)["cbor"]))["caps"]
+            return caps[0]["methods"] if caps else None
+        self.assertEqual(methods(), ["set", "get", "off", "idle", "wake"])
+        self.assertEqual(methods("screen_off", "screen_idle", "screen_wake"), ["set", "get"])        # a light that can only be dimmed
+        self.assertEqual(methods("backlight_set", "backlight_get"), ["off", "idle", "wake"])
+        self.assertIsNone(methods("all"))
+
+    def test_a_node_without_room_for_a_second_image_does_not_offer_an_update(self):
+        fw = self.announced()["fw"]["methods"]
+        self.assertTrue({"begin", "chunk", "finish", "abort", "rescue"} <= set(fw))
+        for callback in ("ota_begin", "ota_write", "ota_finish"):
+            self.assertEqual(set(fw) - set(self.announced(callback)["fw"]["methods"]), {"begin", "chunk", "finish", "abort"}, callback)
+        self.assertEqual(set(fw) - set(self.announced("ota_boot_factory")["fw"]["methods"]), {"rescue"})
+        self.assertTrue({"status", "restart"} <= set(self.announced("all")["fw"]["methods"]))
+
+    def test_a_scene_from_the_hub_is_held_to_what_the_screen_tells_apps(self):
+        """The node renders more than the declared max_elements when the board keeps room for the system's own overlay (system_elements); that room is not an app's, wherever the app runs."""
+        def show(origin, count):
+            r = ask("show", origin, count)
+            self.assertEqual(r["rc"], 0)
+            r = cbor.loads(bytes.fromhex(r["out"]))
+            return r.get("result", r)                                                                 # over the link the result comes in an RpcReply
+        self.assertTrue(show("remote", 16)["ok"])
+        self.assertIn("too_many_elements", show("remote", 17)["error"])
+        self.assertTrue(show("local", 26)["ok"])                                                      # the system layer composes the app's scene, its chrome and the overlay
+        self.assertIn("too_many_elements", show("local", 27)["error"])
 
     def test_a_speaker_without_a_volume_control_is_a_speaker_without_that_method(self):
         self.assertEqual(self.announced("speaker_set_volume")["speaker"]["methods"], ["play", "chunk", "stop"])

@@ -1,0 +1,27 @@
+# A node without a screen and without PSRAM (tests/test_node_sensor.py; firmware/idf/kit/example builds the same kind of board for every chip).
+id   = "test-sensor"
+name = "Test sensor node (no screen, no PSRAM)"
+chip = "esp32c6"
+flash_mb = 4
+psram_mb = 0
+source = "SDK test fixture"
+
+[[capability]]
+id   = "temperature"
+kind = "sense.temperature"
+
+[[capability]]
+id   = "button"
+kind = "input.button"
+  [capability.spec]
+  label = "Key"
+
+[[capability]]
+id   = "sleep"
+kind = "node.sleep"
+  [capability.spec]
+  deep = true
+
+[[capability]]
+id   = "firmware"
+kind = "sys.firmware"

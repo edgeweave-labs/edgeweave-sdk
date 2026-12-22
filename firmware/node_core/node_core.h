@@ -67,7 +67,7 @@ typedef struct {
     const node_cap_desc *caps;
     unsigned ncaps;
     weave_spec scene;                 /* display.scene 的規格（渲染用） */
-    const char *screen_cap_id;
+    const char *screen_cap_id;        /* NULL＝這塊板子沒有螢幕（scene 全 0） */
     int emissive;                     /* 1＝螢幕自己發光（LCD／OLED）：開機畫面是黑的，framebuffer 的空白色用 black（boards toml 的 spec.emissive） */
     unsigned ghost_low;               /* 殘影債的低門檻：大更新時全螢幕最大的格子債到這裡就搭便車整頁（boards toml 的 spec.ghost_low，契約 display.scene.spec.ghost_low；node_refresh.h） */
     unsigned ghost_hard;              /* 殘影債的高門檻：小更新碰到的格子債到這裡就整頁；0＝這塊板子不支援局部刷新（spec.ghost_hard） */
@@ -335,12 +335,12 @@ typedef struct {
      * 非 0＝平台要先問使用者（系統設定「更新方式」是「先問我」）：node_core 回 `ota_deferred: ask`（結果的 defer＝ask）並什麼都不開始。
      * 平台可以趁這一次記下「有新版」（發通知）；node_core 不知道什麼是設定、什麼是通知。 */
     int (*ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed);
-    /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 會回 no_backlight）：
+    /* display.backlight（可為 NULL＝這台沒有調光；板子宣告了 display.backlight 卻沒給，set／get 不宣告給 Hub，本機叫到回 no_backlight）：
      * level 已由 node_core 檢查過（spec.min_level 到 100）；backlight_set 回 0 成功並且之後 backlight_get 要回同一個值
      * （深睡醒來沿用是平台的事）；backlight_get 回目前亮度，不知道回 -1。 */
     int (*backlight_set)(void *ctx, int level);
     int (*backlight_get)(void *ctx);
-    /* display.backlight 的螢幕亮滅（可為 NULL＝這台不管亮滅；宣告了 display.backlight 卻沒給，off／idle 回 no_backlight）：
+    /* display.backlight 的螢幕亮滅（可為 NULL＝這台不管亮滅；宣告了 display.backlight 卻沒給，off／idle 不宣告給 Hub，本機叫到回 no_backlight）：
      * screen_off：馬上關螢幕，回 0 成功（已經關著也回 0）。關著之後「下一次接觸只叫醒」（吃掉那次接觸、開螢幕）是平台的事。
      * screen_idle：閒置 seconds 秒沒有接觸就自己關（0＝不自動關；範圍 node_core 已檢查 0 到 86400），回 0 成功；沒設過是 60 秒。
      * screen_poll：有一則亮滅的變化還沒報過就回 1、填 on（0／1）與 why（WEAVE_SCREENWHY_*）並清掉它，否則回 0。
@@ -593,10 +593,12 @@ struct node {
     int ota_active, ota_restart, ota_rescue, wired_again;
     /* 串流錄音進行中（不持久；斷線就停，Hub 下次 start 重來）：
      * rec_active＝錄音中；rec_t0＝開始的毫秒；rec_max_s＝上限秒；rec_ended_sent＝max 到時已發布 ended；
-     * rec_last_level_ms＝上次發布 level 的毫秒。播音不記狀態（chunk 隨到隨吃），只記下一個 seq。 */
+     * rec_last_level_ms＝上次發布 level 的毫秒。播音 chunk 隨到隨吃：spk_active＝有一段在播；
+     * spk_expect_seq＝下一塊的 seq；spk_last_ms＝最近一塊交給驅動的毫秒（一陣子沒有下一塊＝播完，發布 ended）。 */
     int rec_active, rec_ended_sent;
     uint32_t rec_t0, rec_max_s, rec_last_level_ms;
-    uint32_t spk_expect_seq;
+    int spk_active;
+    uint32_t spk_expect_seq, spk_last_ms;
     int hub_settled;                  /* node.sleep.settled 收到了（node_hub_settled）；每輪開頭歸零 */
     int fb_live;                      /* RAM 裡的 framebuffer 就是面板上現在的畫面（同一次開機）：之後每一輪不要再從存檔還原（沒存檔的板子會被歸成空白） */
     uint32_t deliver_t;               /* 最近一次處理完一則 Hub 送來的訊息的時間（會睡的螢幕在 hold 中等請求停下來才上屏，見 present_settle_ms） */
@@ -645,7 +647,9 @@ struct node {
  * is a full refresh) and the picture does not survive a sleep. A platform normally puts this block in PSRAM. */
 size_t node_fb_needed(const node_board *board);
 
-/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。 */
+/* fb 要給 node_fb_needed(board) 位元組（至少 width*height，且 width*height 不大於 NODE_FB_MAX）。沒有螢幕的板子（screen_cap_id 是 NULL）給 NULL、0。
+ * 回 -1：參數不對，或平台少了每一輪都要用的 callback：net_connect、net_send、net_recv、net_close、now_ms、random、store_get、store_put、wake_reason、deep_sleep，有螢幕的板子還要 display_present 或 display_present_ex。
+ * 其他的 callback 都可以是 NULL；沒有的就不宣告給 Hub。 */
 int node_init(node *n, const node_config *cfg, const node_platform *plat, uint8_t *fb, size_t fb_size);
 
 /* Persistence of the panel picture. A present only updates the picture in RAM (the baseline); the store "fb" is written by a flush, never on the path that waits for the panel.

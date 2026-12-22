@@ -6,6 +6,9 @@
  * Reads commands from stdin, prints one JSON line per command for tests/test_node_audio.py:
  *   call <cap> <method> <hexargs|->   node_local_call, prints {"event":"call","rc":..,"out":hex}
  *   tick <ms>                          advance the fake clock (p_now steps by it)
+ *   broken 0|1                          1 = the microphone and the speaker fail from now on
+ *   round                               one round that cannot reach the Hub
+ *   drivers                             what the fake drivers were asked: one line
  *   mic_drip 0|1                        0 = the next reads time out (no samples); 1 = samples come back
  *   quit
  * Datapoints the node publishes (level, ended) come out as {"event":"publish",...} through plat.on_publish.
@@ -23,7 +26,8 @@ static uint8_t *FB;
 static int presents, lock_depth;
 
 static uint32_t clock_ms;
-static int mic_on, mic_drip = 1, mic_stops;
+static int mic_on, mic_drip = 1, mic_stops, mic_broken, spk_broken;
+static uint32_t mic_waited;
 static int32_t pcm_ctr;
 static int spk_chunks;
 static uint32_t spk_samples;
@@ -66,6 +70,7 @@ static uint32_t p_now(void *c) { (void)c; return clock_ms; }
 static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); return 0; }
 static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)fb; (void)w; (void)h; (void)info; ++presents; return 0; }
 static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
+static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
 static void p_log(void *c, const char *line) { (void)c; (void)line; }
 
 static int p_get(void *c, const char *key, void *buf, size_t cap) { (void)c; (void)key; (void)buf; (void)cap; return -1; }
@@ -91,7 +96,8 @@ static int p_mic_read(void *c, int16_t *pcm1600, uint32_t timeout_ms)
     int i;
 
     (void)c;
-    (void)timeout_ms;
+    mic_waited = timeout_ms;
+    if (mic_broken) { return -1; }
     if (!mic_on || !mic_drip) { return 0; }
     for (i = 0; i < 1600; i++) {
         pcm1600[i] = (int16_t)((pcm_ctr & 0x7fff) - 16383);
@@ -113,7 +119,7 @@ static int p_mic_stop(void *c) { (void)c; mic_on = 0; mic_stops++; return 0; }
 static int p_spk_chunk(void *c, const int16_t *pcm, size_t samples)
 {
     (void)c;
-    if (pcm == NULL || samples == 0u) { return -1; }
+    if (pcm == NULL || samples == 0u || spk_broken) { return -1; }
     spk_chunks++;
     spk_samples += (uint32_t)samples;
     return 0;
@@ -165,6 +171,7 @@ int main(void)
         plat.random = p_random;
         plat.display_present_ex = p_present;
         plat.wake_reason = p_wake;
+        plat.deep_sleep = p_sleep;
         plat.store_get = p_get;
         plat.store_put = p_put;
         plat.lock = p_lock;
@@ -200,6 +207,14 @@ int main(void)
             clock_ms += (uint32_t)strtoul(line + 5, NULL, 10);
         } else if (!strncmp(line, "mic_drip ", 9)) {
             mic_drip = atoi(line + 9) ? 1 : 0;
+        } else if (!strncmp(line, "broken ", 7)) {
+            mic_broken = spk_broken = atoi(line + 7) ? 1 : 0;
+        } else if (!strcmp(line, "round")) {                      /* one round that cannot reach the Hub: what a lost link does */
+            (void)node_run_cycle(&N);
+        } else if (!strcmp(line, "drivers")) {
+            jbegin("drivers");
+            printf(",\"mic_on\":%d,\"mic_stops\":%d,\"mic_waited\":%u,\"spk_stops\":%d,\"spk_chunks\":%d", mic_on, mic_stops, (unsigned)mic_waited, spk_stops, spk_chunks);
+            jend();
         } else if (!strcmp(line, "quit")) {
             break;
         }

@@ -31,6 +31,9 @@ static int fail_read, fail_ack;
 static void jbegin(const char *ev) { printf("{\"event\":\"%s\"", ev); }
 static void jend(void) { printf("}\n"); fflush(stdout); }
 
+static int p_ota_begin(void *c, uint32_t n) { (void)c; (void)n; return -1; }
+static int p_ota_write(void *c, uint32_t off, const uint8_t *b, size_t n) { (void)c; (void)off; (void)b; (void)n; return -1; }
+static int p_ota_one(void *c) { (void)c; return -1; }
 static int p_connect(void *c) { (void)c; return -1; }
 static int p_send(void *c, const uint8_t *b, size_t n) { (void)c; (void)b; (void)n; return -1; }
 static int p_recv(void *c, uint8_t *b, size_t cap, int t) { (void)c; (void)b; (void)cap; (void)t; return -1; }
@@ -86,6 +89,7 @@ static void boot(int hooks)
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake;
     plat.deep_sleep = p_sleep;
+    plat.ota_begin = p_ota_begin; plat.ota_write = p_ota_write; plat.ota_finish = p_ota_one; plat.ota_boot_factory = p_ota_one;      /* a board with two slots and a rescue image: it declares every method of sys.firmware */
     if (hooks) { plat.crash_last = p_crash_last; plat.crash_ack = p_crash_ack; }
     free(FB);
     FB = (uint8_t *)calloc(1, fb_bytes);
