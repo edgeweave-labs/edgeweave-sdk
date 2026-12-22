@@ -20,6 +20,7 @@ BUILTIN(layout_panels);
 BUILTIN(layout_photo_half);
 BUILTIN(forecast);
 BUILTIN(ui);
+BUILTIN(ui_keyboard);
 BUILTIN(icons);            /* 不是 runtime/lua 的檔案：runtime/embed.py 從 runtime/icons 底下的 .art 檔產生（小圖示的唯一一份點陣），執行後把 weave.icon_art 放進 weave */
 
 #define HOOK_STEP 1000        /* 計數 hook 每幾條指令檢查一次 */
@@ -344,6 +345,7 @@ static int run_embedded(lua_State *L, const char *bc, size_t len, int nargs)
 /* 內建模組：第一次用到才載入（每個 app 一個 Lua state，載入的位元碼算在這個 app 的記憶體上限裡，用不到的不該付）。
  * 載入單位是一組檔案（依序執行，每個都收到 weave 當參數）。兩張表有「名稱 → 一組檔案」的對照：
  *   weave：weave.nav（點選判定與翻頁）、weave.layout、weave.forecast、weave.ui 讀到時載入（檔案自己把模組放進 weave，見各檔最後一行）；
+ *   weave.ui：螢幕鍵盤與輸入欄的名稱（LAZY_UI 列的）讀到時載入 ui_keyboard；其他沒有的名稱（元件物件上沒設的欄位也會查到這裡）回 nil，不載入任何東西；
  *   weave.layout：它上面沒有的名稱（整頁版面 photo_full、card_grid…）讀到時，把 layout_panels 與 layout_photo_half 補進來（它們往 weave.layout 加函式）。
  * 載入失敗是建置出了問題（內建檔都有測試），照一般的 Lua 錯誤丟出去。 */
 typedef struct builtin_chunk {
@@ -365,8 +367,12 @@ static const builtin_chunk CH_FORECAST[] = {{rt_forecast_bc, &rt_forecast_len}};
 static const builtin_chunk CH_UI[] = {{rt_icons_bc, &rt_icons_len}, {rt_ui_bc, &rt_ui_len}};
 static const builtin_chunk CH_PAGES[] = {{rt_layout_panels_bc, &rt_layout_panels_len}, {rt_layout_photo_half_bc, &rt_layout_photo_half_len}};
 
+static const builtin_chunk CH_UI_KEYBOARD[] = {{rt_ui_keyboard_bc, &rt_ui_keyboard_len}};
+
+static const lazy_def LAZY_UI[] = {{"keyboard", CH_UI_KEYBOARD, 1, NULL, 0}, {"draw_keyboard", CH_UI_KEYBOARD, 1, NULL, 0}, {"text_field", CH_UI_KEYBOARD, 1, NULL, 0},
+                                   {"KB_H", CH_UI_KEYBOARD, 1, NULL, 0}, {"KB_DOUBLE_S", CH_UI_KEYBOARD, 1, NULL, 0}};
 static const lazy_def LAZY_LAYOUT[] = {{NULL, CH_PAGES, 2, NULL, 0}};
-static const lazy_def LAZY_WEAVE[] = {{"nav", CH_NAV, 1, NULL, 0}, {"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 2, NULL, 0}};
+static const lazy_def LAZY_WEAVE[] = {{"nav", CH_NAV, 1, NULL, 0}, {"layout", CH_LAYOUT, 1, LAZY_LAYOUT, 1}, {"forecast", CH_FORECAST, 1, NULL, 0}, {"ui", CH_UI, 2, LAZY_UI, sizeof LAZY_UI / sizeof LAZY_UI[0]}};
 
 static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n);
 
