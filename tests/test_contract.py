@@ -187,7 +187,7 @@ class CheckerTests(unittest.TestCase):
         self.assertNotIn("draft_stop", dep, "a draft ends when its app's last copy is removed")
         self.assertEqual(self.ck.fields(dep["drafts"]["args"], {}), {})
         self.assertEqual(self.ck.fields(dep["draft_token"]["args"], {"app": "a", "revoke": True})["revoke"], True)
-        for method, bad in (("sim_add", {"owner": 1}), ("sim_remove", {"node": 1}), ("draft_start", {"app": "a", "nodes": ["x"]}), ("draft_token", {})):
+        for method, bad in (("sim_add", {"owner": 1}), ("sim_remove", {"node": 1}), ("sim_wake", {}), ("draft_start", {"app": "a", "nodes": ["x"]}), ("draft_token", {})):
             table = dev if method.startswith("sim_") else dep
             with self.assertRaises(ValueError, msg=method):
                 self.ck.fields(table[method]["args"], bad)

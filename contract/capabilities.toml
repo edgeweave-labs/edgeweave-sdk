@@ -1934,6 +1934,11 @@ permission = "control"
   args   = { node = "text", replace = "bool?" }
   result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
 
+  [capability."hub.devices".methods.sim_wake]
+  summary = "Press the key that wakes a simulated device whose firmware went to sleep: it left the Hub, so nothing can be asked of the device itself. Code not_asleep: it is connected; cannot_wake: this model has no such key."
+  args   = { node = "text" }
+  result = { ok = "bool", code = "text?", message = "text", reasons = "list<text>" }
+
   [capability."hub.devices".methods.pair]
   summary = "替一台要用網路連上來的裝置做金鑰（HMAC，docs/reference/auth.md）：名字就是裝置的 id（1–32 個英數、點、減號、底線）。金鑰只在這個回覆裡出現一次，也存在狀態資料夾的 pairing.json（0600）；Hub 馬上認得它，重啟後也認得。"
   args   = { node = "text" }
