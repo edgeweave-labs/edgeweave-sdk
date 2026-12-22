@@ -80,6 +80,16 @@ class Defaults(unittest.TestCase):
             self.assertEqual({n: w for n, w in got}, want, o)
 
 
+class WhenTheDataIsFrom(unittest.TestCase):
+    def test_data_of_another_day_says_the_day(self):
+        """A widget said "23:40" the whole next day (and the day after) as if it were today's."""
+        day = 1795500000 // 86400 * 86400                         # midnight UTC; the device is 8 hours ahead
+        at = lambda d, h, m: day + d * 86400 + (h - 8) * 3600 + m * 60
+        cases = [((at(0, 3, 5), at(0, 9, 0)), "3:05 的資料"), ((at(-1, 23, 40), at(0, 0, 30)), "11/23 23:40 的資料"), ((at(-30, 3, 5), at(0, 9, 0)), "10/25 03:05 的資料"), ((at(0, 3, 5), at(0, 3, 30)), "nil")]
+        got = lua("".join("jlog({ tostring(U.stamp_text({ at = %d }, %d, 480, true)) }) " % c for c, _ in cases) + "jlog({ tostring(U.stamp_text({ at = %d, remote = true }, nil, 480, false)) })" % at(0, 3, 5))
+        self.assertEqual([g[0] for g in got], [w for _, w in cases] + ["11/24 03:05 的資料"])
+
+
 class Bigger(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
