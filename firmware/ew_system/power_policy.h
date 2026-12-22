@@ -9,6 +9,7 @@
  *      - The lock screen is not drawn yet (lock_ready = 0): STAY (rule 3a). The system layer still has a tick, a redraw or input to handle (screen_busy): STAY.
  *      - After a wake from light sleep, woken by the user (touch; wake = EW_WAKE_USER, or an input after the timer wake) or a boot from deep sleep (EW_WAKE_BOOT): stays until the last input is profile.touch_idle_ms old
  *        (the Hub marker does not count: the user is still sliding); a boot from deep sleep stays at least profile.boot_lock_ms. A touch that is not a slider drag lets the device sleep again profile.touch_idle_ms after it and does not bring up Wi-Fi.
+ *        A touch during a sync window does not end the window: when the user has gone, it goes on as in b (its cap still counts from the wake).
  *      - Deep sleep happens only when it pays off (ew_power_deep_due): the battery is below profile.deep_batt_pct percent, or the lock has lasted profile.deep_idle_ms. Otherwise the device stays in the minute-clock loop
  *        for as long as it likes. The clock cannot tick in deep sleep, so before it the lock screen must say so: PAUSE_CLOCK once (the time becomes --:--, a partial refresh), and only when that is drawn, DEEP_SLEEP (waking is a reboot).
  *        If the deep sleep condition goes away while the clock is paused (a charger is plugged in), RESUME_CLOCK once.

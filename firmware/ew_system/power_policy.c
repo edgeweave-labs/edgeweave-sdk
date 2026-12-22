@@ -121,7 +121,8 @@ ew_power_decision ew_power_next(const ew_power_input *in)
         if (in->idle_ms < p->touch_idle_ms || in->since_wake_ms < need) {
             return d;                                    /* the user is still there: the Hub marker does not count */
         }
-    } else if (!deep && in->since_wake_ms != EW_POWER_NEVER_SLEPT && in->sync_window) {
+    }
+    if (!deep && in->since_wake_ms != EW_POWER_NEVER_SLEPT && in->sync_window) {      /* also after a touch: the user who came and went does not end the window */
         if (in->since_wake_ms < p->sync_cap_ms && !in->hub_settled) {
             return d;                                    /* sync window: wait for the Hub to say nothing more is queued (at most the cap) */
         }

@@ -289,6 +289,19 @@ class PowerPolicyFollowsTheProfile(unittest.TestCase):
         self.assertEqual(self.decide(since_wake_ms=1999, idle_ms=1999, **b)[0], self.STAY)
         self.assertEqual(self.decide(since_wake_ms=2000, idle_ms=2000, **b)[0], self.LIGHT_SLEEP)
 
+    def test_a_touch_does_not_end_the_sync_window(self):
+        """Somebody touches the screen while the radio is up and goes away again: the window goes on until the Hub has nothing more or the cap is reached. It was cut off at the touch's idle time, and the
+        next one is a whole period later."""
+        for wake in (0, 1):                                        # the touch comes after the timer wake; a caller that notes it as the user's wake gets the same
+            w = dict(in_standby=1, sync_window=1, wake=wake)
+            self.assertEqual(self.decide(since_wake_ms=2000, idle_ms=999, hub_settled=1, **w)[0], self.STAY)            # the finger is still there: the Hub marker does not count
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, **w)[0], self.STAY)                          # gone, and the Hub still has something
+            self.assertEqual(self.decide(since_wake_ms=4999, idle_ms=3998, **w)[0], self.STAY)
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, hub_settled=1, **w)[0], self.END_SYNC)       # what it brought is drawn
+            self.assertEqual(self.decide(since_wake_ms=5000, idle_ms=3999, **w)[0], self.END_SYNC)
+            self.assertEqual(self.decide(since_wake_ms=5100, idle_ms=4100, lock_redrawn=1, **w)[0], self.LIGHT_SLEEP)
+            self.assertEqual(self.decide(since_wake_ms=2001, idle_ms=1000, battery_pct=20, **w)[0], self.PAUSE_CLOCK)   # a battery that has to go to sleep now does not wait for the Hub, touched or not
+
     def test_pure_functions_read_the_profile(self):
         p = ctypes.byref(self.P)
         base = 1795500300 * 1000
