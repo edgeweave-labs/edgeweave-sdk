@@ -644,6 +644,7 @@ struct ew_system {
 
     /* 救援組合鍵 */
     volatile uint32_t vold_t;            /* when volume down went down inside the boot window (0 = not held); written by the input task, read by the ui task (rescue.c) */
+    volatile uint8_t rescue_held;        /* it came up again after a hold that was long enough; written by the input task, taken by the ui task */
     int rescue_done;
 
     ew_res res;                          /* 系統資源（resources.c） */
@@ -928,7 +929,7 @@ void ew_fg_standby_refresh(ew_system *s);   /* locked: start the lock screen app
 
 /* rescue.c: the rescue combo (the shell's rescue key, pressed within rescue_window_ms of boot and held for rescue_hold_ms). The one place that judges it. */
 void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t);   /* every physical key event, at the door: before the lock rule and before any queue */
-void ew_rescue_step(ew_system *s, uint32_t now);                    /* ui task: the hold is long enough now */
+void ew_rescue_step(ew_system *s);                                  /* ui task: the key was held long enough, or has been until now */
 int ew_rescue_wait_ms(const ew_system *s, uint32_t now);            /* how long until it could be, -1 when nothing is held */
 
 /* lockscreen.c */

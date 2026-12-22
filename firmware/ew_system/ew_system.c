@@ -941,7 +941,7 @@ void ew_system_step(ew_system *s)
     for (guard = 0; guard < 64 && pop_ev(s, &e); ++guard) {
         handle_event_measured(s, &e);
     }
-    ew_rescue_step(s, now);
+    ew_rescue_step(s);
     ew_camera_step(s);                      /* a camera shot: ask the driver how it goes and tell the app when it ended (only a board with a camera) */
     ew_mic_step(s);                         /* a recording: take the samples that came and tell the app (only a board with a microphone) */
     ew_speaker_step(s);                     /* a playback: when it ended, tell the app and let its bytes go (only a board with a speaker) */

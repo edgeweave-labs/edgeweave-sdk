@@ -76,6 +76,44 @@ class ATapWhileTheSystemIsBusy(unittest.TestCase):
         d("now %d" % (2000 + HOLD + 400))
         self.assertEqual(d("late 300")["rescues"], 1)
 
+    def test_a_hold_that_was_long_enough_counts_whatever_the_step_did_meanwhile(self):
+        """The other way round is worse: the device does not go to its rescue image although the user held the key as long as the screen says. The hold was judged only at the end of a step, with the time
+        at which that step had begun, so a step that was busy through the whole hold saw a hold that was too short, and when the key was let go before the next one there was nothing left to see."""
+        d = Device(self)
+        d("now 2000")
+        d("down")
+        d("now 8000")                                       # held for 6 s; the step that ends now began 6.1 s ago
+        self.assertEqual(d("late 6100")["rescues"], 1)
+
+    def test_a_hold_that_ended_before_the_next_step_counts(self):
+        d = Device(self)
+        d("now 3000")
+        d("down")
+        d("now 9000")
+        self.assertEqual(d("up")["wait"], 0)                # the ui task has something to do at once
+        d("now 9500")
+        self.assertEqual(d("step"), {"rescues": 1, "held": 0, "wait": -1})
+
+    def test_a_press_after_a_hold_that_was_long_enough_does_not_undo_it(self):
+        d = Device(self)
+        d("now 1000")
+        d("down")
+        d("now %d" % (1000 + HOLD))
+        d("up")
+        d("now %d" % (1100 + HOLD))
+        d("down")
+        d("up")
+        self.assertEqual(d("step")["rescues"], 1)
+
+    def test_a_hold_one_millisecond_short_does_not_count_at_its_end_either(self):
+        d = Device(self)
+        d("now 1000")
+        d("down")
+        d("now %d" % (999 + HOLD))
+        d("up")
+        d("now 20000")
+        self.assertEqual(d("step"), {"rescues": 0, "held": 0, "wait": -1})
+
 
 class TheClockWraps(unittest.TestCase):
     def test_the_first_seconds_do_not_come_back_after_49_days(self):
