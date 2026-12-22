@@ -26,6 +26,8 @@ extern "C" {
 #define EW_BORROW_RESP_HEADERS_MAX 2048u  /* the largest response header block the device accepts before it is refused (the Hub sends a few hundred bytes) */
 #define EW_BORROW_MAX_RX_MAX 512u         /* the largest frame payload the device announces (GATT: ATT_MTU - 6, at most 512) */
 
+#define EW_BORROW_RECORD(max_frame) ((size_t)(max_frame) + 6u)      /* the record that carries a frame with this much payload: channel and length (3), the frame's own header (3) */
+
 /* The link to the host, one session at a time (BorrowLink v1). The platform owns whatever else shares it: when node_core's own session to the Hub uses the same
  * link (a device on BLE), `open` waits for it to be released and `close` hands it back. All five run in the ui task. The bytes are the stream binding's records
  * (channel 1 byte, length 2 bytes big-endian, frame): a TCP socket carries them as they are, a GATT link carries one frame per value and the platform wraps and unwraps. */
@@ -34,7 +36,7 @@ typedef struct {
     /* Make the link ready for a new, clean session; blocks (the platform's own limit, and `cancel` becoming non-zero ends the wait). 0 = ready; < 0 = no host in reach. */
     int (*open)(void *ctx, volatile const int *cancel);
     int (*send)(void *ctx, const uint8_t *bytes, size_t n);                                /* 0 = sent */
-    int (*recv)(void *ctx, uint8_t *buf, size_t cap, int timeout_ms);                      /* > 0 bytes; 0 = the peer closed; < 0 = error; EW_BORROW_RECV_TIMEOUT */
+    int (*recv)(void *ctx, uint8_t *buf, size_t cap, int timeout_ms);                      /* > 0 bytes; 0 = the peer closed; < 0 = error; EW_BORROW_RECV_TIMEOUT. cap is at least EW_BORROW_RECORD(max_frame()): a link that hands out whole records always finds room for one */
     void (*close)(void *ctx);                                                              /* the session is over, successfully or not: release the link */
     uint16_t (*max_frame)(void *ctx);                                                      /* the largest BorrowLink frame payload this link carries now; 0 = none (valid after a successful open) */
     int (*random)(void *ctx, void *buf, size_t n);                                         /* 0 = filled (for the session's xid) */

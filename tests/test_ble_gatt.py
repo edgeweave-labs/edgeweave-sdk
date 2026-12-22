@@ -65,6 +65,14 @@ class TheCentralChanges(unittest.TestCase):
                 self.assertEqual([x for x in r["got"] if x.startswith("%d:" % r["done"])], ["%d:%s.%d" % (r["done"], last, k) for k in range(FROM_PEER)])
 
 
+class TheLargestFrame(unittest.TestCase):
+    def test_a_buffer_of_the_announced_payload_and_six_takes_it(self):
+        """What ew_ble_max_frame() says and what a receive needs belong together: a caller with less room than that loses the session at the first full frame."""
+        last = runs("full")[-1]
+        self.assertEqual((last["hit"], last["end"], last["done"]), (0, "ok", 1))
+        self.assertEqual([len(x.split(":", 1)[1]) for x in last["got"]], [508, 509, 509])          # ATT_MTU 512: a value is at most 509
+
+
 class TheCentralGoes(unittest.TestCase):
     def test_the_session_ends_and_nothing_breaks(self):
         rows = runs("drop")

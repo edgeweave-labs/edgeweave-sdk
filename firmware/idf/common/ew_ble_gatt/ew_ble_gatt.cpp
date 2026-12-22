@@ -60,7 +60,7 @@ static const ble_uuid128_t kRelUuid =
 
 constexpr const char *kTag = "ew_ble";
 constexpr uint16_t kNoConn = 0xffff;
-constexpr size_t kMaxFrame = 512 + 16;  // ATT 上限 512 的餘裕；實際以連線 MTU 為準
+constexpr size_t kMaxFrame = EW_BLE_RECORD_MAX - 3;  // ATT 上限 512 的餘裕；實際以連線 MTU 為準
 // 接收佇列要裝得下 Hub 一次送來的量：一塊 OTA 是 8 個 frame（hub/firmware.py FRAMES_PER_CHUNK），app 的 show 再 3–4 個，
 // 主迴圈忙的時候（flash 寫入、畫面渲染、送出佇列塞車）這些會一起堆在這裡。8 格時 2026-11-19 的 OTA 兩次都溢位掉 frame
 // （write-without-response 沒有任何錯誤回報），Reliable session 看到 seq 斷號就 RESET。每格 ~530 bytes，24 格約 12.7 KB。
@@ -76,7 +76,7 @@ constexpr uint16_t kDefaultSupervision = 400;  // 4 s
 struct Frame {
   uint8_t channel;
   uint16_t len;
-  uint8_t bytes[512 + 16];
+  uint8_t bytes[kMaxFrame];
 };
 
 ew_ble_mem g_mem = {};          // the numbers of the last start (ew_ble_mem_report)
@@ -679,6 +679,7 @@ int ew_ble_recv_stream(uint8_t *buf, size_t cap, int timeout_ms) {
     }
     if (got) {
       if (3u + f.len > cap) {
+        ESP_LOGE(kTag, "a frame of %u bytes does not fit the caller's %u: the session ends", (unsigned)f.len + 3u, (unsigned)cap);
         return -1;  // 呼叫端給的空間連一個 frame 都裝不下：這個 frame 已經拿出來了，session 接不下去
       }
       buf[0] = f.channel;

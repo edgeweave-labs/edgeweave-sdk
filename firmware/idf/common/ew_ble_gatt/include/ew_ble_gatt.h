@@ -74,7 +74,9 @@ bool ew_ble_wait_link(int timeout_ms);
 
 /* Stream bytes in (any cut: the records of the stream binding are put back together here); every frame goes out as one indication, one in flight at a time, the rest queued. 0 = ok, < 0 = the session's link is gone or jammed. */
 int ew_ble_send_stream(const uint8_t *bytes, size_t n);
-/* One received frame out, with its channel and length prepended (a whole record). > 0 = bytes, 0 = timeout, < 0 = the session's link is gone (or cap is too small for the frame: 531 is always enough). */
+/* One received frame out, with its channel and length prepended (a whole record: it is never cut). > 0 = bytes, 0 = timeout, < 0 = the session's link is gone, or cap is too small for the frame (the session cannot
+ * go on without it; the log says so). cap has to be at least the largest record of the session: the payload it announced plus 6, so ew_ble_max_frame() + 6 when it announced that. EW_BLE_RECORD_MAX is always enough. */
+#define EW_BLE_RECORD_MAX 531
 int ew_ble_recv_stream(uint8_t *buf, size_t cap, int timeout_ms);
 
 bool ew_ble_connected(void);              /* a central is connected (subscribed or not) */

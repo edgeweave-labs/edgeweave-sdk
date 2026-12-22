@@ -309,7 +309,7 @@ typedef struct {
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
     int (*poll_touch)(void *ctx, int *kind, int *x, int *y);                        /* 可為 NULL（沒有觸控的板子） */
     /* 傳輸層一個 frame 的 payload 上限（BLE 這種小 MTU 用）：回 0 就用預設 NODE_MY_MAX_RX。
-     * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）。回傳值不得小於 14（契約下限）。 */
+     * 同時拿來宣告 max_rx 和切小 tx_buf（記憶體照大的配，只用小的）；宣告的還會切到 net_recv 一次收得下一整筆（NODE_IN_BYTES）為止。回傳值不得小於 14（契約下限）。 */
     uint16_t (*transport_max_frame)(void *ctx);                                     /* 可為 NULL */
     /* 睡到某時：裝置上不會返回；Linux 版只是回報，讓測試可以接著模擬下一次醒來。 */
     void (*deep_sleep)(void *ctx, uint32_t seconds);
@@ -519,6 +519,8 @@ typedef struct {
 #endif
 #define NODE_STATE_LEN 12u               /* the state blob (store "state") */
 #define NODE_MY_MAX_RX 1024u
+#define NODE_IN_BYTES 512u               /* what net_recv is given at most. A carriage of whole records (transport_max_frame) needs room for its largest record in it, so the payload the node announces there is at most
+                                          * NODE_IN_BYTES - 6 (session_start): 506, exactly what an ATT_MTU of 512 carries. A byte stream does not care. */
 #define NODE_TONE_HZ_MIN 20
 #define NODE_TONE_HZ_MAX 20000
 #define NODE_TONE_MS_MAX 2000            /* 阻塞的：連線上的其他事要等它，所以不讓一次響太久 */
@@ -568,7 +570,7 @@ struct node {
     uint8_t rx[NODE_MY_MAX_RX + 3u];
     uint16_t pending[NODE_MSG_WINDOW];
     bl_msg_client client;
-    uint8_t in[512];
+    uint8_t in[NODE_IN_BYTES];
     size_t in_len, in_off;
     int opened, finished;
     int peer_ok;                          /* this session's peer may command the node: it proved the key (do_auth), or the node has none (cfg.key == NULL, the token mode of a local Hub).

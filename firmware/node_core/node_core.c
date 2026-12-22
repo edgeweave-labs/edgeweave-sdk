@@ -4310,6 +4310,11 @@ static int session_start(node *n)
     dc.session.max_rx_payload = NODE_MY_MAX_RX;
     if (n->plat.transport_max_frame != NULL) {              /* BLE：MTU 小，兩邊都照小 frame 切 */
         uint16_t cap = n->plat.transport_max_frame(n->plat.ctx);
+        const uint16_t fits = (uint16_t)(sizeof(n->in) - BORROWLINK_BINDING_HEADER_SIZE - BORROWLINK_FRAME_HEADER_SIZE);     /* one whole record in one net_recv */
+
+        if (cap > fits) {
+            cap = fits;
+        }
         if (cap != 0u && cap < dc.session.max_rx_payload) {
             dc.session.max_rx_payload = cap < 15u ? 15u : cap;   /* tx 暫存至少要裝下 HELLO（15＋3） */
         }

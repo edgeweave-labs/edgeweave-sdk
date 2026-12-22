@@ -31,6 +31,7 @@ constexpr int kFromPeer = 3;
 
 struct Link { char name = 0; bool up = false; bool encrypted = false; } link_now;
 bool swap_wanted, dropped;                     /* the scenario; the moment came */
+bool full_frames;                              /* the central writes values as large as the link carries */
 int moment, points;
 ucontext_t app_ctx, nim_ctx;
 bool in_nimble, nimble_waits, nimble_runs;
@@ -173,7 +174,8 @@ namespace {
 
 void write_from_central(int k) {
   os_mbuf m = {};
-  const std::string text = std::string(1, link_now.name) + "." + std::to_string(k);
+  std::string text = std::string(1, link_now.name) + "." + std::to_string(k);
+  if (full_frames) { text.resize(static_cast<size_t>(ble_att_mtu(kHandle)) - 3u - (k == 0 ? 1u : 0u), '.'); }
   m.len = static_cast<uint16_t>(text.size());
   std::memcpy(m.data, text.data(), text.size());
   ble_gatt_access_ctxt c = {BLE_GATT_ACCESS_OP_WRITE_CHR, &m};
@@ -230,11 +232,10 @@ void nimble_task() {
 bool session(int number) {
   static uint32_t used_gen;
   std::string stream;
-  uint8_t in[1024];
   int records = 0;
 
   if (!ew_ble_wait_link(200)) { return false; }
-  (void)ew_ble_max_frame();
+  std::vector<uint8_t> in(ew_ble_max_frame() + 6u);        /* what ew_ble_gatt.h asks for: not one byte more, so that a sanitizer or a refusal would tell */
   if (used_gen == ew_ble_link_gen()) { (void)ew_ble_flush_stale(20, 60); }
   used_gen = ew_ble_link_gen();
   for (int k = 0; k < kRecords; ++k) {
@@ -247,15 +248,15 @@ bool session(int number) {
     at += n;
   }
   for (int tries = 0; tries < 10 && records < kFromPeer; ++tries) {
-    const int r = ew_ble_recv_stream(in, sizeof(in), 60);
+    const int r = ew_ble_recv_stream(in.data(), in.size(), 60);
     if (r < 0) { return false; }
     if (r > 0) {
-      if (r < 3 || in[0] != 1 || in[1] != 0 || in[2] != r - 3) { die("a record that is none"); }
-      got.push_back(std::to_string(number) + ":" + std::string(reinterpret_cast<char *>(in) + 3, static_cast<size_t>(r - 3)));
+      if (r < 3 || in[0] != 1 || (in[1] << 8 | in[2]) != r - 3) { die("a record that is none"); }
+      got.push_back(std::to_string(number) + ":" + std::string(reinterpret_cast<char *>(in.data()) + 3, static_cast<size_t>(r - 3)));
       ++records;
     }
   }
-  return records == kFromPeer && ew_ble_recv_stream(in, sizeof(in), 200) == 0;      /* and what still waits to be sent goes out */
+  return records == kFromPeer && ew_ble_recv_stream(in.data(), in.size(), 200) == 0;      /* and what still waits to be sent goes out */
 }
 
 void print_list(const char *name, const std::vector<std::string> &v) {
@@ -296,10 +297,11 @@ void child(int n) {
 
 int main(int argc, char **argv) {
   swap_wanted = argc > 1 && strcmp(argv[1], "swap") == 0;
-  if (!swap_wanted && (argc < 2 || strcmp(argv[1], "drop") != 0)) { fprintf(stderr, "usage: %s swap|drop\n", argv[0]); return 2; }
+  full_frames = argc > 1 && strcmp(argv[1], "full") == 0;
+  if (!swap_wanted && !full_frames && (argc < 2 || strcmp(argv[1], "drop") != 0)) { fprintf(stderr, "usage: %s swap|drop|full\n", argv[0]); return 2; }
   for (int n = 0; n < 2000; ++n) {
     int fd[2], status = 0;
-    char buf[8192];
+    char buf[16384];
     size_t len = 0;
     fflush(stdout);
     if (pipe(fd) != 0) { return 4; }

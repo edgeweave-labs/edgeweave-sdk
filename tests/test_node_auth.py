@@ -54,6 +54,16 @@ class APeerThatMayCommandTheNode(unittest.TestCase):
     def test_the_hub_that_proved_the_key(self):
         self.check("good")
 
+    def test_over_a_link_that_carries_whole_records(self):
+        """Bluetooth hands out one record a receive and ends the session when it does not fit: the node must not announce more than it can take in one receive, whatever the link says it carries."""
+        for carries in (17, 100, 505, 506, 507, 512, 521, 1018, 1024, 4000):
+            with self.subTest(carries=carries):
+                r = run("records=%d" % carries, "good")
+                self.assertEqual((r["connected"], r["replies"], r["data"]), (1, 4, 1), r)
+                self.assertLessEqual(r["max_rx"], carries)
+                self.assertGreaterEqual(r["max_rx"], min(carries, 506))        # 506 is what an ATT_MTU of 512 gives
+                self.assertEqual(r["largest"], r["max_rx"] + 6, r)             # the peer did send frames of that size
+
     def test_and_again_after_somebody_who_did_not(self):
         r = run("noproof", "good")
         self.assertEqual((r["connected"], r["replies"]), (1, 4), r)
