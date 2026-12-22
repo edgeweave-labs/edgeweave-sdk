@@ -7,7 +7,8 @@
  *
  * 執行緒：app 與 handle 只有 ui task 動；net task（node_core 的主迴圈）只經 ew_lock 保護的佇列與表格交接：
  *   ui task：ew_remote_call 把呼叫排進 rcalls（QUEUED）→ net task：remote_next 取走（SENT）→ node_core 送出 → 回覆時 remote_done 填結果（DONE）並投遞 EW_EV_REMOTE
- *   → ui task：ew_remote_drain 把結果回給 app（綁定是 ui task 站著等，最多 EW_BIND_WAIT_MS，不走事件）。
+ *   → ui task：ew_remote_drain 把結果回給 app，或把首頁綁定的答案接上（首頁不等）。
+ * 使用者打開的 app，它的綁定（啟動時、Hub 回來時）是 ui task 站著等（最多 EW_BIND_WAIT_MS，不走事件）。等的時候整台沒反應，首頁每分鐘重開一次，不能這樣等。
  * app 的呼叫不能讓 ui task 等：Hub 推送安裝到這台時，換上新 app 是 ui task 的事，ui task 在等就死結了。 */
 #include <stdio.h>
 #include <string.h>
@@ -294,6 +295,8 @@ int ew_remote_call(ew_system *s, const ew_pending *p, const ew_cap *cap, char *e
     return 0;
 }
 
+static void bind_answered(ew_system *s, const uint8_t *res, size_t res_len);
+
 void ew_remote_drain(ew_system *s)
 {
     for (;;) {
@@ -319,6 +322,19 @@ void ew_remote_drain(ew_system *s)
             have_data = 1;
         }
         ew_unlock(s);
+        if (have_call && done.bind) {
+            if (done.gen == s->fg_gen && s->rt != NULL && s->fg_kind == EW_FG_APP) {
+                if (done.ok) {
+                    bind_answered(s, done.res, done.res_len);
+                } else {
+                    s->rbound = 0;
+                    ew_logf(s, "remote: the Hub answered bind with %s", done.err);
+                }
+            }
+            ew_free(s, done.args);
+            ew_free(s, done.res);
+            continue;
+        }
         if (have_call) {
             if (done.gen == s->fg_gen && s->rt != NULL && s->fg_kind == EW_FG_APP) {
                 if (done.ok) {
@@ -703,23 +719,22 @@ static size_t build_bind_args(ew_system *s, const ew_app_def *def, uint8_t *out,
     return w.overflow ? 0u : w.len;
 }
 
-/* 對 Hub 的 bind 能力發一個請求（bind：ui task 站著等，最多 EW_BIND_WAIT_MS；release：發出去就好）。
- * 回 0＝有回答（bind 的回答放在 *res，呼叫的人 ew_free）；-1＝沒問到（沒連上、放不下、等逾時、Hub 回錯）。 */
-static int ask_hub(ew_system *s, int release, const ew_app_def *def, uint8_t **res, size_t *res_len)
+/* 排一個對 Hub 的 bind 能力的請求（bind 或 release）。sync＝呼叫的人站著等。回 NULL＝沒問（沒連上、放不下、正在更新韌體）。 */
+static ew_rcall *queue_bind(ew_system *s, const char *method, const ew_app_def *def, int sync)
 {
+    const int release = strcmp(method, "release") == 0;
     ew_rcall *c;
     size_t alen;
-    int waited, done = 0, ok = 0;
 
     if (s->node->hub_id == 0u) {
-        return -1;
+        return NULL;
     }
     if (!release) {
         node_ota_view v;
         node_ota_view_get(s->node, &v);            /* not under ew_lock: the net task takes the node's lock first, then ours (the hooks) */
         if (v.state == NODE_OTA_DOWNLOADING || v.state == NODE_OTA_CHECKING || v.state == NODE_OTA_REBOOTING) {
             ew_logf(s, "remote: no bind while a firmware update comes in (node_core sends no calls to the Hub then); the app starts with the Hub's capabilities offline");
-            return -1;                             /* the answer would only come when the update is over: the app would stand still for EW_BIND_WAIT_MS */
+            return NULL;                           /* the answer would only come when the update is over: the app would stand still for EW_BIND_WAIT_MS */
         }
     }
     if (release) {
@@ -733,18 +748,31 @@ static int ask_hub(ew_system *s, int release, const ew_app_def *def, uint8_t **r
         alen = build_bind_args(s, def, s->argbuf, EW_ARG_MAX);
     }
     if (alen == 0u || alen > EW_RARGS_MAX) {
-        ew_logf(s, "remote: the %s request of %s does not fit (%u bytes)", release ? "release" : "bind", def->id, (unsigned)alen);
-        return -1;
+        ew_logf(s, "remote: the %s request of %s does not fit (%u bytes)", method, def->id, (unsigned)alen);
+        return NULL;
     }
-    c = queue_call(s, s->node->hub_id, "bind", release ? "release" : "bind", s->argbuf, alen, NULL, 0, -1, !release, 0);
+    c = queue_call(s, s->node->hub_id, "bind", method, s->argbuf, alen, NULL, 0, -1, sync, 1);      /* held until the flags below are set: the net task takes a call as soon as it may */
+    if (c != NULL) {
+        ew_lock(s);
+        c->bind = !release;
+        c->orphan = (uint8_t)release;              /* 發出去就好：回覆來了丟掉 */
+        c->hold = 0;
+        ew_unlock(s);
+        if (s->p.wake != NULL) {
+            s->p.wake(s->p.ctx);
+        }
+    }
+    return c;
+}
+
+/* 問 Hub 並站著等（最多 EW_BIND_WAIT_MS）。回 0＝有回答（放在 *res，呼叫的人 ew_free）；-1＝沒問到（沒連上、放不下、等逾時、Hub 回錯）。 */
+static int ask_hub(ew_system *s, const ew_app_def *def, uint8_t **res, size_t *res_len)
+{
+    ew_rcall *c = queue_bind(s, "bind", def, 1);
+    int waited, done = 0, ok = 0;
+
     if (c == NULL) {
         return -1;
-    }
-    if (release) {                                             /* 發出去就好：回覆來了丟掉 */
-        ew_lock(s);
-        c->orphan = 1;
-        ew_unlock(s);
-        return 0;
     }
     for (waited = 0; waited < EW_BIND_WAIT_MS && s->hub; waited += 5) {
         ew_lock(s);
@@ -791,7 +819,7 @@ int ew_remote_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_ca
     bind_answer a;
     unsigned h;
 
-    if (ask_hub(s, 0, def, &res, &res_len) != 0) {
+    if (ask_hub(s, def, &res, &res_len) != 0) {
         return -1;
     }
     if (parse_answer(res, res_len, &a) != 0 || (a.ok && a.bindings == NULL)) {
@@ -819,6 +847,43 @@ int ew_remote_bind(ew_system *s, const ew_app_def *def, char *why, size_t why_ca
     return 0;
 }
 
+/* ---- 不等的綁定（首頁） */
+
+void ew_remote_bind_later(ew_system *s, const ew_app_def *def)
+{
+    if (queue_bind(s, "bind", def, 0) != NULL) {
+        s->rbound = 1;                                           /* app 在答案到之前就停了的話，release 排在它後面 */
+    }
+}
+
+static void send_lost_found(ew_system *s, unsigned hi, int found);
+
+/* 首頁的答案到了，或 Hub 回來後重新綁好了（ui task；app 還是發出請求的那一個）：接到 app 已有的 handle 上（同一個 handle），app 收到 found，訂閱重新訂（離線時訂的還沒送出去、連線結束的已經失效） */
+static void bind_answered(ew_system *s, const uint8_t *res, size_t res_len)
+{
+    bind_answer a;
+    unsigned i;
+
+    if (parse_answer(res, res_len, &a) != 0 || !a.ok || a.bindings == NULL || apply_answer(s, s->fg_def, &a, 0) != 0) {
+        s->rbound = 0;
+        ew_logf(s, "remote: the Hub could not bind %s", s->fg_def->id);
+        return;
+    }
+    for (i = 0; i < s->nhandles; ++i) {
+        if (s->handles[i].remote && s->rinfo[s->handles[i].cap->rid].bound && !s->handles[i].online) {
+            s->handles[i].online = 1;
+            send_lost_found(s, i, 1);
+        }
+    }
+    for (i = 0; i < s->nsubs; ++i) {
+        const ew_handle *h = &s->handles[s->subs[i].handle - 1];
+        if (h->remote && h->online) {
+            subscribe_one(s, h->cap, s->subs[i].name, 1);
+        }
+    }
+    ew_fg_after_turn(s);
+}
+
 /* ---- app 停了 */
 
 void ew_remote_unbind(ew_system *s)
@@ -834,7 +899,7 @@ void ew_remote_unbind(ew_system *s)
             }
         }
         if (s->rbound && s->fg_def != NULL && s->p.sleep_ms != NULL) {
-            (void)ask_hub(s, 1, s->fg_def, NULL, NULL);
+            (void)queue_bind(s, "release", s->fg_def, 0);
         }
     }
     s->rbound = 0;
@@ -939,34 +1004,20 @@ void ew_remote_hub_changed(ew_system *s, int connected)
     if (s->fg_kind == EW_FG_APP && s->fg_def != NULL && s->rt != NULL && s->p.sleep_ms != NULL) {
         uint8_t *res = NULL;
         size_t res_len = 0;
-        bind_answer a;
         int any = 0;
 
         for (i = 0; i < s->nhandles; ++i) {
             any = any || s->handles[i].remote;
         }
-        if (!any || ask_hub(s, 0, s->fg_def, &res, &res_len) != 0) {
+        if (!any) {
             return;
         }
-        if (parse_answer(res, res_len, &a) != 0 || !a.ok || a.bindings == NULL || apply_answer(s, s->fg_def, &a, 0) != 0) {
+        if (ew_fg_is_home(s, s->fg_def->id)) {                   /* 和啟動時同一條規則：首頁不等，答案到了再接上 */
+            ew_remote_bind_later(s, s->fg_def);
+        } else if (ask_hub(s, s->fg_def, &res, &res_len) == 0) { /* 使用者打開的 app：能力回來了才算連上，它收到的下一個輸入就能用 */
+            s->rbound = 1;
+            bind_answered(s, res, res_len);
             ew_free(s, res);
-            ew_logf(s, "remote: the Hub could not bind %s again", s->fg_def->id);
-            return;
         }
-        ew_free(s, res);
-        s->rbound = 1;                                           /* 重新綁定：能力回到 app 手上（同一個 handle），app 收到 found */
-        for (i = 0; i < s->nhandles; ++i) {
-            if (s->handles[i].remote && s->rinfo[s->handles[i].cap->rid].bound && !s->handles[i].online) {
-                s->handles[i].online = 1;
-                send_lost_found(s, i, 1);
-            }
-        }
-        for (i = 0; i < s->nsubs; ++i) {                         /* 訂閱隨連線結束而失效：重新訂閱 */
-            const ew_handle *h = &s->handles[s->subs[i].handle - 1];
-            if (h->remote && h->online) {
-                subscribe_one(s, h->cap, s->subs[i].name, 1);
-            }
-        }
-        ew_fg_after_turn(s);
     }
 }

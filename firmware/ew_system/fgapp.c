@@ -9,6 +9,11 @@ static const char *home_id(const ew_system *s)
     return s->p.home_id != NULL ? s->p.home_id : "home";
 }
 
+int ew_fg_is_home(const ew_system *s, const char *id)
+{
+    return strcmp(id, home_id(s)) == 0;
+}
+
 /* ---- rt_platform（核心要的東西，全由系統層轉給平台） */
 
 static double rt_now(void *ctx)
@@ -332,7 +337,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     snprintf(nbuf, sizeof(nbuf), "%s", notice != NULL ? notice : "");
     snprintf(s->notice, sizeof(s->notice), "%s", nbuf);
     notice = nbuf[0] != '\0' ? nbuf : NULL;
-    if (ew_apphost_bind(s, def, why, sizeof(why)) != 0) {
+    if (ew_apphost_bind(s, def, pass ? EW_BIND_NEVER : (ew_fg_is_home(s, id) ? EW_BIND_LATER : EW_BIND_WAIT), why, sizeof(why)) != 0) {
         fail_app(s, def, why);
         return;
     }
@@ -493,13 +498,15 @@ void ew_fg_open_remote(ew_system *s)
         ew_fg_go_home(s, NULL);
         return;
     }
+    ew_unlock(s);
+    ew_app_background(s, "switch");
+    ew_fg_stop(s);
+    ew_lock(s);                                         /* only now: stopping an app that borrowed from the Hub writes its release into argbuf */
     ncbor_w_init(&w, s->argbuf, EW_ARG_MAX);
     ncbor_w_map(&w, 1);
     ncbor_w_text(&w, "scene");
     ncbor_w_raw(&w, s->stash, s->stash_len);
     ew_unlock(s);
-    ew_app_background(s, "switch");
-    ew_fg_stop(s);
     alen = w.len;
     s->fg_kind = EW_FG_REMOTE;
     s->rk_head = s->rk_tail = 0;
@@ -536,7 +543,7 @@ void ew_fg_start_overlay(ew_system *s, const ew_app_def *def)
     char why[160];
 
     ++s->launches;
-    if (ew_apphost_bind(s, def, why, sizeof(why)) != 0) {
+    if (ew_apphost_bind(s, def, EW_BIND_WAIT, why, sizeof(why)) != 0) {
         s->fg_def = def;
         fail_app(s, def, why);
         return;
