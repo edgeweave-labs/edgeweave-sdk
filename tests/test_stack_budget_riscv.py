@@ -98,6 +98,14 @@ class RiscV(unittest.TestCase):
         row = self.frames(handler(call("scan_done")) + fn(0x42001100, "scan_done", "addi\tsp,sp,-16", "sub\tsp,sp,a5", "addi\tsp,s0,-16", "ret"))
         self.assertEqual((row["frames"], row["dynamic"]), (32 + 16, ["scan_done"]))
 
+    def test_code_behind_a_call_that_never_returns_is_not_reached_from_it(self):
+        """heap_caps_free of a real image: the assert in the middle has a frame of its own, and what follows it is the loop that jumps back above it."""
+        free = fn(0x42001100, "scan_done", "beqz\ta0,{+8}", "lw\ta5,48(a5)", "bnez\ta5,{+6}", "addi\tsp,sp,-16", "sw\tra,12(sp)", call("__assert_func"), "lw\ta5,32(a5)", "j\t{+2}", "ret")
+        for never in (free, free.replace("__assert_func", "my_fatal")):                                      # my_fatal: a function the tool does not know as one that never returns
+            row = self.frames(handler(call("scan_done")) + never + leaf(0x42001200, "my_fatal", 0))
+            self.assertLessEqual(row["frames"], 32 + 2 * 16)
+        self.assertEqual(self.frames(handler(call("scan_done")) + free)["frames"], 32 + 16)
+
     def test_an_image_without_a_single_frame_is_refused(self):
         r = Run(self, HEAD + fn(0x42001000, "wifi_event", "ret"), CONFIG)
         self.assertEqual(r.code, 2)

@@ -237,17 +237,18 @@ def _rv_constants(body):
 
 
 def _rv_frame(body):
-    """(deepest `sp` movement in bytes, {index: depth before the instruction}, dynamic) of one function: every path is followed from the first instruction, so paths that exclude each other are not added up."""
+    """(deepest `sp` movement in bytes, {index: depth before the instruction}, dynamic) of one function: every path is followed from the first instruction, so paths that exclude each other are not added up.
+    A path ends at a call that never returns (an assert): the code behind it belongs to another path, with another depth."""
     at = {addr: i for i, (addr, _, _) in enumerate(body)}
     constants = _rv_constants(body)
-    depth_at, todo, deepest, dynamic = {}, [(0, 0)], 0, False
+    depth_at, todo, deepest, dynamic, visits = {}, [(0, 0)], 0, False, {}
     while todo:
         i, depth = todo.pop()
-        while i < len(body) and depth > depth_at.get(i, -1):          # a place reached again deeper is walked again; the depth only grows, so this ends (a loop does not move sp)
-            if i in depth_at and depth > deepest + 65536:
-                dynamic = True                                         # `sp` keeps falling in a loop: not a frame
-                break
+        while i < len(body) and depth > depth_at.get(i, -1) and visits.get(i, 0) < 2:
+            # In compiled code every place has one depth. A place that is reached again deeper was reached through a call that never returns and that nobody told us about: the deeper value counts, once, so that a
+            # loop around such a call ends too.
             depth_at[i] = depth
+            visits[i] = visits.get(i, 0) + 1
             _, op, rest = body[i]
             args = [x.strip() for x in rest.split("#")[0].split(",")]
             move = 0
@@ -268,6 +269,8 @@ def _rv_frame(body):
             if op in ("ret", "mret", "jr", "cm.popret", "cm.popretz", "cm.jt", "unimp", "ebreak"):
                 if op in ("jr", "cm.jt"):                              # a jump table: the cases are the code that nothing else reaches; they run with this frame
                     todo.extend((k, depth) for k in range(len(body)) if k not in depth_at and body[k - 1][1] in ("ret", "j", "jr", "cm.popret", "cm.popretz"))
+                break
+            if op in ("jal", "jalr", "call") and _rv_symbol(rest)[0] in BUILTIN_TERMINAL:
                 break
             if op == "j" or op in RV_BRANCHES:
                 m = re.search(r"\b([0-9a-f]+) <", rest)
@@ -375,7 +378,7 @@ class Graph:
         self.terminal = set()
         for t in tuple(BUILTIN_TERMINAL) + tuple(terminal):
             self.terminal.update(self.find(t))
-        self._memo = {}
+        self._memo, self._callees, self._bounds = {}, {}, {}
 
     def find(self, name):
         return list(self.index.get(name, ()))
@@ -394,29 +397,46 @@ class Graph:
                 out.update(self.find(c))
         return sorted(out)
 
-    def depth(self, name, levels=None, stack=()):
-        """(bytes, [function:frame, ...], pointer calls that were not followed) of the deepest path from `name`, `levels` calls deep."""
-        levels = self.levels if levels is None else levels
+    def depth(self, name):
+        """(bytes, [function:frame, ...], pointer calls that were not followed) of the deepest path from `name`, `levels` calls deep, never twice through one function. Of paths that are equally deep: the first in the
+        order of the names."""
+        if name not in self._memo:
+            self._memo[name] = self._walk(name, self.levels, (), 0) if name in self.funcs else (0, [], 0)
+        return self._memo[name]
+
+    def _next(self, name):
+        """The callees a path can go on to: not the function itself, and nothing that never returns."""
+        if name not in self._callees:
+            self._callees[name] = [] if name in self.terminal else [c for c in self.callees(self.funcs[name]) if c != name and c not in self.terminal]
+        return self._callees[name]
+
+    def _bound(self, name, levels):
+        """No path from `name` is deeper than this: the deepest one that may go through a function twice. Cheap, because it does not depend on how the walk came here."""
         key = (name, levels)
-        hit = self._memo.get(key)
-        if hit is not None:
-            return hit
-        f = self.funcs.get(name)
-        if f is None:
-            return (0, [], 0)
-        best = (0, [], 0)
-        if name not in self.terminal and levels > 0:
-            for c in self.callees(f):
-                if c in stack or c == name or c in self.terminal:   # the path ends before a function that never returns
+        if key not in self._bounds:
+            self._bounds[key] = self.frame(name) + (max((self._bound(c, levels - 1) for c in self._next(name)), default=0) if levels > 0 else 0)
+        return self._bounds[key]
+
+    def _walk(self, name, levels, stack, need):
+        """The deepest path from `name` that avoids `stack`; None when it is not at least `need` bytes deep. The number of simple paths grows exponentially with `levels` (a RISC-V image has a denser graph than
+        an Xtensa one: hours), so what cannot reach the best path so far is not walked: the callee with the highest bound goes first, and most of the others are then out."""
+        f = self.funcs[name]
+        frame = f.frame or 0
+        best, best_at = (0, [], 0), -1                   # (bytes, path, unfollowed) of the callee's part, and which callee it is
+        if levels > 0:
+            order = [(-self._bound(c, levels - 1), i, c) for i, c in enumerate(self._next(name)) if c not in stack]
+            for bound, i, c in sorted(order):
+                want = max(best[0] + (0 if best_at > i else 1), need - frame)       # as deep as the best one counts only for a callee that comes before it
+                if -bound < want:
+                    if -bound < max(best[0], need - frame):
+                        break                            # sorted: nobody after this one can either
                     continue
-                d = self.depth(c, levels - 1, stack + (name,))
-                if d[0] > best[0]:
-                    best = d
-        unfollowed = f.indirect + sum(1 for v in f.via if v not in self.by_via)
-        res = ((f.frame or 0) + best[0], ["%s:%d" % (name, f.frame or 0)] + best[1], unfollowed + best[2])
-        if not stack:   # only a result computed from the top is exact: one inside a walk depends on the path that led to it
-            self._memo[key] = res
-        return res
+                d = self._walk(c, levels - 1, stack + (name,), want)
+                if d is not None:
+                    best, best_at = d, i
+        if frame + best[0] < need:
+            return None
+        return frame + best[0], ["%s:%d" % (name, frame)] + best[1], f.indirect + sum(1 for v in f.via if v not in self.by_via) + best[2]
 
 
 def resolve_stack(value, sdkconfig):
