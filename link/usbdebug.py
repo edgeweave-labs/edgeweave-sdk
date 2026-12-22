@@ -4,6 +4,7 @@ makes calls over it. The port is the serial console, so the same line carries th
 `Client(io)` takes any object with `read(timeout_s) -> bytes` and `write(bytes)`: the serial port (link/usbport.py), or a pipe to the simulated device in tests."""
 import base64
 import binascii
+import hashlib
 import os
 import re
 import time
@@ -161,6 +162,55 @@ class Client:
         if result.get("ok") is False:
             raise UsbDebugError(str(result.get("error", "failed")))
         return result
+
+    def install(self, app_id, rev, files, target="sd", perms=(), progress=None, wait=60.0):
+        """Install an app the way the Hub does (sys.install): `files` is {path: bytes}, `rev` their hash (the packer's). Returns what the device then says it has. Nothing changes on the device before the last
+        chunk was checked by the device itself."""
+        listing = [{"p": p, "n": len(b), "h": hashlib.sha256(b).hexdigest()} for p, b in files.items()]
+        args = {"id": app_id, "rev": rev, "target": target, "files": listing}
+        if perms:
+            args["perms"] = list(perms)
+        begun = self.call("sys.install", "begin", args)
+        try:
+            stream = b"".join(files.values())
+            step = max(512, min(8192, int(begun.get("chunk_max") or 8192)))
+            for off in range(0, len(stream), step):
+                self.call("sys.install", "chunk", {"offset": off, "data": stream[off:off + step]})
+                if progress is not None:
+                    progress(min(off + step, len(stream)), len(stream))
+            self.call("sys.install", "commit")
+        except UsbDebugError:
+            try:
+                self.call("sys.install", "abort", timeout=5.0)
+            except UsbDebugError:
+                pass
+            raise
+        self.settled(wait)
+        for app in self.installed():
+            if app["id"] == app_id and app["rev"] == rev:
+                return app
+        raise UsbDebugError("readback_failed: the device does not report %s at the revision that was sent" % app_id)
+
+    def settled(self, wait=60.0):
+        """Wait for the installer to finish what was asked (install, remove, roll back)."""
+        end = self._clock() + wait
+        while True:
+            st = self.call("sys.install", "status")
+            if st.get("state") == "done":
+                return
+            if st.get("state") == "failed":
+                raise UsbDebugError(str(st.get("error") or "failed"))
+            if self._clock() > end:
+                raise UsbDebugError("no_answer: the device did not finish within %d seconds" % wait)
+            time.sleep(0.1)
+
+    def installed(self):
+        rows = []
+        while True:
+            r = self.call("sys.install", "list", {"offset": len(rows)})
+            rows += r.get("apps") or []
+            if not r.get("apps") or len(rows) >= r.get("total", 0):
+                return rows
 
     def follow(self, timeout):
         """Hand console lines to on_log for `timeout` seconds."""

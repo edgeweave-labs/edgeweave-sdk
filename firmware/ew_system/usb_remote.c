@@ -5,7 +5,7 @@
  * settings are the capabilities the Hub and the settings app already use.
  *
  * What is not here is not reachable: no network settings (names, passwords), no key-value store, no NVS, no file, no Lua, and not the switch of Debug Mode itself except off. A text setting of an app can be a token:
- * it reads back as "***" (prov_settings.c). A request is a CBOR map {k: kind, m: method, a: args}, a reply {ok: true, result: map} or {ok: false, error: text}. */
+ * it reads back as "***", over the line and on the settings page a picture could show (prov_settings.c). A request is a CBOR map {k: kind, m: method, a: args}, a reply {ok: true, result: map} or {ok: false, error: text}. */
 #include <stdio.h>
 #include <string.h>
 
@@ -100,6 +100,11 @@ int ew_usb_calling(const ew_system *s)
 static int allowed(const ew_system *s)
 {
     return s->p.debug != NULL && s->p.debug->state(s->p.ctx) == EW_DBG_USB;
+}
+
+int ew_usb_hides(const ew_system *s, const ew_app_def *owner)
+{
+    return ew_usb_calling(s) || (allowed(s) && s->fg_def != owner);
 }
 
 /* ---- replies */

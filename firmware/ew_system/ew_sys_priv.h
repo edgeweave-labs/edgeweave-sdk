@@ -968,6 +968,7 @@ void ew_mark_free(ew_system *s);
 void ew_usb_step(ew_system *s);                                               /* ui task, the last thing of a step: the call that waits, on the picture and the state the inputs before it made */
 int ew_usb_wait_ms(ew_system *s);
 void ew_usb_free(ew_system *s);
+int ew_usb_hides(const ew_system *s, const ew_app_def *owner);                /* 1 = a text setting of the app `owner` is not to be told now: the call came over the cable, or the page of another app would show it on a screen the computer can read */
 int ew_usb_calling(const ew_system *s);                                       /* 1 = the call that runs came over the cable: it has the rights of a system app (the owner opened it on the device) */
 #else
 #define ew_mark_init(s) ((void)0)
@@ -977,6 +978,7 @@ int ew_usb_calling(const ew_system *s);                                       /*
 #define ew_usb_wait_ms(s) (-1)
 #define ew_usb_free(s) ((void)0)
 #define ew_usb_calling(s) 0
+#define ew_usb_hides(s, owner) 0
 #endif
 
 #endif

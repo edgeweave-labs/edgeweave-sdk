@@ -848,8 +848,8 @@ static size_t sys_app(ew_system *s, const sargs *a)
         unsigned extra = d->kind == EW_SET_CHOICE ? 1u : d->kind == EW_SET_NUMBER ? 3u + (d->unit[0] != '\0' ? 1u : 0u) : d->kind == EW_SET_TEXT ? 1u : 0u;
         put_item_head(&w, d->key, d->label, kind, extra);
         ncbor_w_text(&w, "value");
-        if (over && d->kind == EW_SET_TEXT && ew_usb_calling(s)) {
-            ncbor_w_text(&w, "***");                 /* 文字設定可能是使用者填的 token：經 USB 只看得出有沒有填，讀不到內容 */
+        if (over && d->kind == EW_SET_TEXT && ew_usb_hides(s, def)) {
+            ncbor_w_text(&w, "***");                 /* 文字設定可能是使用者填的 token：USB 控制開著時，線上與設定頁（截圖看得到）都只看得出有沒有填；App 自己照常讀得到 */
         } else if (over) {
             write_value(&w, d, &v);
         } else {
