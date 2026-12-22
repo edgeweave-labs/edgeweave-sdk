@@ -163,13 +163,13 @@ class Client:
             raise UsbDebugError(str(result.get("error", "failed")))
         return result
 
-    def install(self, app_id, rev, files, target="sd", perms=(), progress=None, wait=60.0):
+    def install(self, app_id, rev, files, target="sd", perms=None, progress=None, wait=60.0):
         """Install an app the way the Hub does (sys.install): `files` is {path: bytes}, `rev` their hash (the packer's). Returns what the device then says it has. Nothing changes on the device before the last
         chunk was checked by the device itself."""
         listing = [{"p": p, "n": len(b), "h": hashlib.sha256(b).hexdigest()} for p, b in files.items()]
         args = {"id": app_id, "rev": rev, "target": target, "files": listing}
         if perms:
-            args["perms"] = list(perms)
+            args["perms"] = dict(perms)          # {class: "auto" | "ask" | "deny"}; without it the device asks the first time the app needs one
         begun = self.call("sys.install", "begin", args)
         try:
             stream = b"".join(files.values())
