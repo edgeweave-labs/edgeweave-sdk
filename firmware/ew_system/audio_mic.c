@@ -49,16 +49,19 @@ static int parse_max(const uint8_t *args, size_t n, int64_t *out)
     return ncbor_r_int(&r, out) == 0 ? 0 : -1;
 }
 
-static size_t put_handle_result(ew_system *s, ew_blob *b, unsigned samples)
+/* `b` is NULL when nothing was recorded: then there is no blob (the contract's `blob` is optional) */
+static size_t put_handle_result(ew_system *s, const ew_blob *b, unsigned samples)
 {
     ncbor_w w;
 
     ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
-    ncbor_w_map(&w, 5);
+    ncbor_w_map(&w, b != NULL ? 5 : 4);
     ncbor_w_text(&w, "ok");
     ncbor_w_bool(&w, 1);
-    ncbor_w_text(&w, "blob");
-    (void)ew_blob_put_handle(&w, b);
+    if (b != NULL) {
+        ncbor_w_text(&w, "blob");
+        (void)ew_blob_put_handle(&w, b);
+    }
     ncbor_w_text(&w, "seconds");
     ncbor_w_f64(&w, (double)samples / (double)EW_MIC_RATE);
     ncbor_w_text(&w, "samples");
@@ -234,6 +237,10 @@ size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t
             ew_blob_seal(s, b, 2u * s->mic.samples);
         }
         samples = s->mic.samples;
+        if (samples == 0u) {                             /* nothing was recorded: an app has no way to let a blob go, so an empty one would keep its place in the store until the session ends */
+            ew_blob_release(s, b->id);
+            b = NULL;
+        }
         memset(&s->mic, 0, sizeof(s->mic));              /* the blob is the app's now (it goes with the app, or when it has been sent) */
         return put_handle_result(s, b, samples);
     }

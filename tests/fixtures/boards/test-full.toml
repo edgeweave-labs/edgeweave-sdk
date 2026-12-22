@@ -1,0 +1,123 @@
+# A board that declares every kind the device system layer reads from a board profile, for the capability tables of the SDK's own tests (tests/c/node_caps_test.c, tests/c/blob_test.c).
+# Not a real board: board packs own the real profiles. 22 capabilities, 17 of them announced to the Hub: more than the 16 that node_core once took.
+id   = "test-full"
+name = "Test board with every capability (96x64)"
+chip = "esp32s3"
+flash_mb = 8
+psram_mb = 8
+source = "SDK test fixture"
+
+[[capability]]
+id   = "screen"
+kind = "display.scene"
+  [capability.spec]
+  width = 96
+  height = 64
+  palette = ["white", "black"]
+  font_tiers = ["small", "medium", "large"]
+  max_elements = 16
+  max_mask_bytes = 768
+  refresh = "slow"
+  sleepy = false
+  ghost_hard = 1024
+  ghost_low = 512
+  partial_area_pct = 100
+
+[[capability]]
+id   = "touch"
+kind = "input.touch"
+  [capability.spec]
+  width = 96
+  height = 64
+
+[[capability]]
+id   = "prev"
+kind = "input.button"
+  [capability.spec]
+  label = "PREV"
+
+[[capability]]
+id   = "next"
+kind = "input.button"
+  [capability.spec]
+  label = "NEXT"
+
+[[capability]]
+id   = "vol_up"
+kind = "input.button"
+  [capability.spec]
+  label = "VOL+"
+
+[[capability]]
+id   = "vol_down"
+kind = "input.button"
+  [capability.spec]
+  label = "VOL-"
+
+[[capability]]
+id   = "side"
+kind = "input.button"
+  [capability.spec]
+  label = "SIDE"
+
+[[capability]]
+id   = "battery"
+kind = "sense.battery"
+
+[[capability]]
+id   = "sleep"
+kind = "node.sleep"
+  [capability.spec]
+  deep = false
+
+[[capability]]
+id   = "fw"
+kind = "sys.firmware"
+
+[[capability]]
+id   = "log"
+kind = "sys.log"
+
+[[capability]]
+id   = "debug"
+kind = "sys.debug"
+
+[[capability]]
+id   = "clock"
+kind = "sys.clock"
+
+[[capability]]
+id   = "install"
+kind = "sys.install"
+
+[[capability]]
+id   = "widget"
+kind = "ui.widget"
+
+[[capability]]
+id   = "overlay"
+kind = "sys.overlay"
+
+[[capability]]
+id   = "inspect"
+kind = "sys.inspect"
+
+[[capability]]
+id   = "capture"
+kind = "sys.capture"
+
+[[capability]]
+id   = "mic"
+kind = "audio.mic"
+
+[[capability]]
+id   = "speaker"
+kind = "audio.speaker"
+
+[[capability]]
+id   = "camera"
+kind = "camera.still"
+
+[[capability]]
+id   = "motion"
+kind = "sense.motion"
