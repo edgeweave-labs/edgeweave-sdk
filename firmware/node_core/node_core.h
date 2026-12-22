@@ -132,6 +132,7 @@ typedef struct {
     int have_opener;
     int have_flash;                  /* flash_used／flash_size 有意義時＝1 */
     uint32_t flash_used, flash_size;
+    int usb;                         /* USB 線上的電腦現在可以控制這台（只有在裝置上開的才會）；只回給本機呼叫：舊 Hub 的嚴格驗證不認識這個欄位 */
 } node_debug_status;
 
 typedef struct {
@@ -408,6 +409,9 @@ typedef struct {
     int (*scene_gate)(void *ctx, int origin);
     /* scene_stash：gate 回 STASH 時，把原始場景的 CBOR（show 的 args 裡 scene 的那一段，已通過驗證）交出；位元組只在呼叫期間有效，要自己複製。 */
     void (*scene_stash)(void *ctx, const uint8_t *cbor, size_t len);
+    /* scene_drawn (may be NULL): a scene was just drawn into the framebuffer (fb: one palette index per pixel), whoever sent it, and nothing of it is on the panel yet: the platform may draw over it (the mark
+     * of Debug Mode, which has to be on every picture). Called with plat.lock held: no node_local_* in it. node_local_paint changes the picture between two scenes. */
+    void (*scene_drawn)(void *ctx, uint8_t *fb, int w, int h);
     /* sys.clock（可為 NULL＝這台沒有時鐘；板子寫了 sys.clock 卻沒給：不宣告給 Hub，本機叫到回 no_clock）：填 *out 並回 0。
      * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
     int (*clock_now)(void *ctx, node_clock *out);
@@ -660,6 +664,9 @@ int node_persist_flush(node *n);
 /* 做一次完整的醒來。回傳 0（結果在 n->result）；平台出錯（例如沒有 fb 空間）回 -1。
  * 結束時呼叫 plat.deep_sleep（awake_forever 時除外）。 */
 int node_run_cycle(node *n);
+
+/* Change the picture that is in the framebuffer and send the change to the panel now, without a new scene: `paint` runs with plat.lock held, so it never meets a scene that is being drawn. 0, or -1 (no framebuffer). */
+int node_local_paint(node *n, void (*paint)(void *ctx, uint8_t *fb, int w, int h), void *ctx);
 
 /* ---- 本機入口（T2）：同一個進程裡的呼叫端（裝置端 app host、系統層）不經網路用本機的能力。
  * 走和網路 RPC 同一個 dispatch，所以行為與回覆形狀完全一樣；不需要連線（node_init 之後就能呼叫）。可以從任何 task 呼叫（內部持 plat.lock）。

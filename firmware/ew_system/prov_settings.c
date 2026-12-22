@@ -631,7 +631,7 @@ static const ew_app_def *find_app(const ew_system *s, const char *id, size_t n)
 /* 系統 app（設定 app）可以讀寫任何 App 的設定；一般 App 只能碰自己的 */
 static int may_touch(const ew_system *s, const ew_app_def *target)
 {
-    return s->fg_def != NULL && (s->fg_def->system || s->fg_def == target);
+    return ew_caller_is_system(s) || (s->fg_def != NULL && s->fg_def == target);
 }
 
 static void put_item_head(ncbor_w *w, const char *key, const char *label, const char *kind, unsigned extra)
@@ -677,7 +677,7 @@ static size_t sys_set(ew_system *s, const sargs *a)
     if (!a->has_key || !a->has_value) {
         return fail(s, "bad_args: key、value");
     }
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, "denied: 只有系統 app 可以改系統設定");
     }
     for (i = 0; i < EW_SYSSET_COUNT; ++i) {
@@ -773,7 +773,7 @@ static size_t sys_app_perm(ew_system *s, const sargs *a)
     if (!a->has_id || !a->has_key || !a->has_value || a->value.type != SV_TEXT) {
         return fail(s, "bad_args: id、key、value");
     }
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, "denied: 只有系統 app 可以改權限");
     }
     def = find_app(s, a->id, a->idn);
@@ -848,7 +848,9 @@ static size_t sys_app(ew_system *s, const sargs *a)
         unsigned extra = d->kind == EW_SET_CHOICE ? 1u : d->kind == EW_SET_NUMBER ? 3u + (d->unit[0] != '\0' ? 1u : 0u) : d->kind == EW_SET_TEXT ? 1u : 0u;
         put_item_head(&w, d->key, d->label, kind, extra);
         ncbor_w_text(&w, "value");
-        if (over) {
+        if (over && d->kind == EW_SET_TEXT && ew_usb_calling(s)) {
+            ncbor_w_text(&w, "***");                 /* 文字設定可能是使用者填的 token：經 USB 只看得出有沒有填，讀不到內容 */
+        } else if (over) {
             write_value(&w, d, &v);
         } else {
             write_default(&w, d);
@@ -1006,7 +1008,7 @@ static size_t sys_app_home(ew_system *s, const sargs *a)
     if (def == NULL) {
         return fail(s, "找不到這個 app");
     }
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, "denied: 只有系統 app 可以安排首頁");
     }
     if (def->widget_sizes == 0) {
@@ -1026,7 +1028,7 @@ static size_t sys_open(ew_system *s, const sargs *a)
     if (!a->has_id) {
         return fail(s, "bad_args: id");
     }
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, "denied: 只有系統 app 可以打開設定頁");
     }
     s->open_op[0] = '\0';
@@ -1059,7 +1061,7 @@ static size_t sys_open(ew_system *s, const sargs *a)
 /* 設定頁的「清除殘影」：整頁刷新一次。這一輪事件（含 app 接著發的呼叫）處理完才做（ew_fg_after_turn），畫的是 app 最後送出的那一頁。 */
 static size_t sys_clear_afterimage(ew_system *s)
 {
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, "denied: 只有系統 app 可以要求整頁刷新");
     }
     s->full_req = 1;
@@ -1075,7 +1077,7 @@ static size_t sys_install_op(ew_system *s, const sargs *a, int op)
     if (!a->has_id) {
         return fail(s, "bad_args: id");
     }
-    if (s->fg_def == NULL || !s->fg_def->system) {
+    if (!ew_caller_is_system(s)) {
         return fail(s, op == OP_REMOVE ? "denied: 只有系統 app 可以移除 app" : "denied: 只有系統 app 可以退回 app");
     }
     if (a->idn >= sizeof(id)) {

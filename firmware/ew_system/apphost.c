@@ -804,6 +804,11 @@ static int do_call(ew_system *s, ew_pending *c)
             rlen = ew_result_not_supported(s, cap->kind, c->method);
             break;
         }
+        if (strcmp(cap->kind, "sys.debug") == 0 && strcmp(c->method, "enable") == 0 && !ew_caller_is_system(s)) {
+            /* 打開除錯模式是人在裝置上做的事（設定頁）：一個 app 不能替他開，開了 USB 線上的電腦就能控制這台 */
+            reply_error(s, c->id, "denied: sys.debug.enable: 只有設定頁可以打開除錯模式");
+            return 0;
+        }
         if (c->args_len == 0) {
             memcpy(s->argbuf, empty_map, 1);
             alen = 1;

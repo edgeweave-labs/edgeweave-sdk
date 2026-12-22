@@ -30,6 +30,10 @@
 "firmware/ew_system/ew_cbor.c" = "sdk"
 "firmware/ew_system/ew_debugmode.c" = "sdk"
 "firmware/ew_system/ew_debugmode.h" = "sdk"
+"firmware/ew_system/ew_usbdbg.c" = "sdk"         # the line protocol of the USB debug port, the device's side; pure (the host's side: link/usbdebug.py)
+"firmware/ew_system/ew_usbdbg.h" = "sdk"
+"firmware/ew_system/usb_remote.c" = "sdk"        # what the computer on the cable may do while Debug Mode was opened on the device (gated: CAPGATE.toml)
+"firmware/ew_system/debug_mark.c" = "sdk"        # the mark on every screen while Debug Mode is on (gated: CAPGATE.toml)
 "firmware/ew_system/ew_http.h" = "sdk"          # the request and the reply of net.http, shared by the Wi-Fi provider and the borrowed one
 "firmware/ew_system/ew_inbox.c" = "sdk"          # the input queue (moves are coalesced); pure, no time source, no lock
 "firmware/ew_system/ew_inbox.h" = "sdk"

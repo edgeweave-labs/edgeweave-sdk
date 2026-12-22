@@ -25,6 +25,8 @@ extern "C" {
 #define EW_DB_BY_CAP 32u                 /* by 的容量（含 NUL）：主機使用者名、來源位址或「裝置本機」 */
 #define EW_DB_FROM_CAP 16u               /* from 的容量（含 NUL）：cli／workbench／device */
 
+#define EW_DB_FROM_DEVICE "device"       /* 在裝置上實體操作打開的（設定頁）：這個值只有裝置自己寫得進來，node_core 拒絕網路來的 enable 用它 */
+
 typedef struct {
     int enabled;                     /* 現在開著嗎 */
     int32_t left_s;                  /* 電池額度剩幾秒（接電源時停在這裡不扣） */
@@ -36,6 +38,7 @@ typedef struct {
     uint32_t hour_bucket;            /* 現在是哪一個小時桶（now_s / 3600，呼叫端給的秒） */
     uint32_t sectors_this_hour;      /* 這一桶已經抹過幾個 sector（flash 節流） */
     int dirty;                       /* 有變動、該存回持久層了（enable／disable／電源切換／走到整分鐘） */
+    int usb;                         /* USB 線上的電腦可以控制這台（usb_remote.c）：只有在裝置上開的（from＝EW_DB_FROM_DEVICE）才是 1；從 Hub 開的只有 log。關閉、到期都清掉；開著時 Hub 再 enable 一次不影響它 */
 } ew_db_state;
 
 /* 本次 tick 的結果。 */
