@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -107,6 +107,12 @@ BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio
 $(BUILD)/fw/blob-test: $(BLOB_TEST_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) $(BLOB_TEST_SRC) -o $@
+
+# The installer on two storages in memory whose power goes, or whose writes fail, at any step (tests/test_install_power.py)
+INSTALL_TEST_SRC = tests/c/install_test.c $(addprefix firmware/ew_system/,install.c appcat.c app_package.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c)
+$(BUILD)/fw/install-test: $(INSTALL_TEST_SRC) $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) $(INSTALL_TEST_SRC) -o $@
 
 # sys.firmware.last_crash / ack_crash and the way the manifest declares them (tests/test_node_crash.py); the driver includes node_core.c itself, like the one above
 $(BUILD)/fw/node-crash-test: tests/c/node_crash_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testmono.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h

@@ -77,7 +77,7 @@ int ew_system_start(ew_system *s)
 {
     const char *home = s->p.home_id != NULL ? s->p.home_id : "home";
     ew_res_start(s);                       /* 24 小時電源帳：讀回上次存的 */
-    ew_install_recover(s);                 /* 上次安裝、退回中斷留下的 .new、.swap：先收拾，掃描才看得到一致的樣子 */
+    ew_install_recover(s);                 /* 上次安裝、退回、移除中斷留下的資料夾（install.c）：先收拾，掃描才看得到一致的樣子 */
     ew_appcat_scan(s);                     /* 內建的、SD 卡的、內建儲存的 app：同一支解析器、同一張目錄 */
     if (ew_app_find(s, home) == NULL) {
         return -1;

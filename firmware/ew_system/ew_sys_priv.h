@@ -861,7 +861,7 @@ uint32_t ew_fg_heap_limit(const ew_system *s, const ew_app_def *def);   /* fgapp
 int ew_install_call(ew_system *s, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);   /* sys.install 的方法（net task）；-1＝沒有這個方法 */
 int ew_install_request(ew_system *s, int op, const char *id, char *err, size_t err_cap);   /* remove／rollback 的請求（OP_REMOVE、OP_ROLLBACK）：Hub（sys.install）與設定頁（sys.settings.app_remove／app_rollback）同一個入口；0＝排上了，-1＝拒絕、err 是 "代碼: 原因" */
 void ew_install_step(ew_system *s);                                              /* ui task：排好的 commit／remove／rollback 在這裡動手 */
-void ew_install_recover(ew_system *s);                                           /* 開機：收拾上次中斷留下的 .new、.swap */
+void ew_install_recover(ew_system *s);                                           /* 開機：收拾上次中斷留下的 .new、.ready、.swap、.gone */
 
 /* ew_system.c */
 void ew_app_data_drop(ew_system *s, const char *app_id);                          /* app 的資料（存放、設定、權限、小工具、通知）全清；app 已經不在前景 */
