@@ -39,7 +39,8 @@ def sdk_version():
         pass
     return "unknown"
 
-# 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法
+# 韌體（firmware/node_core）實作了哪些方法；其餘的能力種類只有資料點或沒有方法。
+# What node_core can serve, not what a device announces: the manifest leaves out what the platform gives no callback for on this boot (node_core.c method_declared, cap_declared).
 FW_METHODS = {
     "display.scene": ["show", "snapshot"],
     "display.backlight": ["set", "get", "off", "idle", "wake"],

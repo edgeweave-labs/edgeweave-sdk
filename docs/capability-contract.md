@@ -194,8 +194,8 @@ Strictness is unchanged for known fields and for app and CI checks. It was only 
 | `sense.temperature`, `sense.humidity`, `sense.battery` | A published reading (battery also reports raw millivolts) | Device | `read` |
 | `actuator.led` | Set an LED colour | Device | `control` |
 | `audio.tone` | Play a tone | Device | `control` |
-| `audio.mic` | Record with the microphone into a blob (`start`, `stop` returns the blob handle, `cancel` drops a recording that was not taken, `discard` gives a blob back, `read` streams chunks on lite nodes); `level` and `ended` data points | Device system layer only (not announced to the Hub; a board declares it only with the driver) | `mic` |
-| `audio.speaker` | Play a blob the app holds (`play`, streaming `chunk` on lite nodes, `stop`, `set_volume`); `ended` data point | Device system layer only (not announced to the Hub) | `speaker` |
+| `audio.mic` | Record with the microphone into a blob (`start`, `stop` returns the blob handle, `cancel` drops a recording that was not taken, `discard` gives a blob back, `read` streams chunks on lite nodes); `level` and `ended` data points | Device: its system layer (blobs; not announced to the Hub), or streaming on a node that has the streaming driver (announced) | `mic` |
+| `audio.speaker` | Play a blob the app holds (`play`, streaming `chunk` on lite nodes, `stop`, `set_volume`); `ended` data point | Device, like `audio.mic` | `speaker` |
 | `camera.still` | Take one still picture (`take` starts a shot, `done` tells it, `get` returns the JPEG blob, `cancel`, `discard` gives a blob back) | Device system layer only (not announced to the Hub) | `camera` |
 | `node.sleep` | "Come back in N seconds" hints, the `woke` data point, `hold` for debugging | Device that sleeps, simulated sleepy device | `control` |
 | `sys.clock` | Current date and time with its source (RTC, SNTP, host), and the `minute` event | Device, host services | `read` |

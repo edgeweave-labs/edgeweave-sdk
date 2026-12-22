@@ -3,9 +3,10 @@
  * node-caps-test: the tables that hold a board's capabilities, on the SDK's board that declares every kind (tests/fixtures/boards/test-full.toml).
  * One command per run, JSON lines for tests/test_node_caps.py:
  *   init <n>      node_init on a board of n capabilities (the fixture's, repeated): the return value, and the topic of the first data point of each capability
- *   manifest [n]  what the node announces for that board, as hex (empty: it did not fit)
+ *   manifest [n] [callback]...   what the node announces for that board, as hex (empty: it did not fit). The platform has every callback a capability needs, except the ones named here (mic_read, led_set, ...; `all` = none of them)
+ *   outputs - [callback]...      the same for a board of an LED and a buzzer (that fixture has neither)
  *   window        the ids of messages that wait for an ACK: the room in the node and the capacity that BorrowLink's client was told
- *   local         the capabilities that the device system layer (apphost.c) offers to apps when the platform gives every optional driver
+ *   local         the capabilities that the device system layer (apphost.c) offers to apps when its own optional drivers are there (and none of node_core's callbacks)
  * The driver includes node_core.c itself (build_manifest and session_start are static).
  */
 #include <stdio.h>
@@ -38,7 +39,45 @@ static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
 static int p_get(void *c, const char *key, void *b, size_t cap) { (void)c; (void)key; (void)b; (void)cap; return -1; }
 static int p_put(void *c, const char *key, const void *b, size_t len) { (void)c; (void)key; (void)b; (void)len; return 0; }
 
-static int init(unsigned ncaps)
+/* The callbacks that a capability of the board header needs. They are never called here: only whether they are there is looked at. */
+static int d_mic_start(void *c, uint32_t s) { (void)c; (void)s; return -1; }
+static int d_mic_read(void *c, int16_t *pcm, uint32_t t) { (void)c; (void)pcm; (void)t; return -1; }
+static int d_stop(void *c) { (void)c; return -1; }
+static int d_spk_chunk(void *c, const int16_t *pcm, size_t n) { (void)c; (void)pcm; (void)n; return -1; }
+static int d_int(void *c, int v) { (void)c; (void)v; return -1; }
+static int d_led(void *c, const char *color, int on) { (void)c; (void)color; (void)on; return -1; }
+static int d_tone(void *c, int hz, int ms) { (void)c; (void)hz; (void)ms; return -1; }
+static int d_clock(void *c, node_clock *o) { (void)c; (void)o; return -1; }
+static int d_ext(void *c, const char *k, const char *m, const uint8_t *a, size_t an, uint8_t *o, size_t cap, size_t *on) { (void)c; (void)k; (void)m; (void)a; (void)an; (void)o; (void)cap; (void)on; return -1; }
+static int d_log(void *c, int has, uint32_t after, uint32_t epoch, uint32_t max, char *t, size_t cap, node_logline *l, uint32_t lcap, node_logread *r)
+{
+    (void)c; (void)has; (void)after; (void)epoch; (void)max; (void)t; (void)cap; (void)l; (void)lcap; (void)r;
+    return -1;
+}
+static int d_debug(void *c, node_debug_status *o) { (void)c; (void)o; return -1; }
+
+static int without(int argc, char **argv, const char *name)
+{
+    int i;
+
+    for (i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], name) == 0 || strcmp(argv[i], "all") == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void drivers(node_platform *p, int argc, char **argv)
+{
+#define GIVE(field, f) p->field = without(argc, argv, #field) ? NULL : (f)
+    GIVE(mic_start, d_mic_start); GIVE(mic_read, d_mic_read); GIVE(mic_stop, d_stop);
+    GIVE(speaker_chunk, d_spk_chunk); GIVE(speaker_stop, d_stop); GIVE(speaker_set_volume, d_int);
+    GIVE(led_set, d_led); GIVE(tone_play, d_tone); GIVE(clock_now, d_clock); GIVE(ext_call, d_ext); GIVE(log_tail, d_log); GIVE(debug_status, d_debug);
+#undef GIVE
+}
+
+static int init(unsigned ncaps, int argc, char **argv)
 {
     node_config cfg;
     node_platform plat;
@@ -60,6 +99,7 @@ static int init(unsigned ncaps)
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.wake_reason = p_wake; plat.deep_sleep = p_sleep;
+    drivers(&plat, argc, argv);
     return node_init(&N, &cfg, &plat, fb, sizeof(fb));
 }
 
@@ -70,21 +110,29 @@ static int o_motion(void *c, int *x, int *y, int *z) { (void)c; *x = *y = *z = 0
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "";
-    const unsigned n = argc > 2 ? (unsigned)atoi(argv[2]) : EDGEWEAVE_BOARD.ncaps;
+    const unsigned n = argc > 2 && strcmp(argv[2], "-") != 0 ? (unsigned)atoi(argv[2]) : EDGEWEAVE_BOARD.ncaps;
     unsigned i;
     int rc;
 
     if (n > sizeof(caps) / sizeof(caps[0])) {
         return 2;
     }
-    rc = init(n);
+    rc = init(n, argc, argv);
     if (strcmp(cmd, "init") == 0) {
         printf("{\"rc\":%d,\"max\":%u,\"topics\":[", rc, (unsigned)NODE_MAX_CAPS);
         for (i = 0; rc == 0 && i < n; ++i) {
             printf("%s[%u,%u]", i > 0u ? "," : "", (unsigned)N.topic_base[i], caps[i].ndata);
         }
         printf("]}\n");
-    } else if (strcmp(cmd, "manifest") == 0) {
+    } else if (strcmp(cmd, "manifest") == 0 || strcmp(cmd, "outputs") == 0) {
+        static const uint8_t spec[] = {0xa0};
+        static const char *const set[] = {"set"}, *const play[] = {"play"};
+
+        if (strcmp(cmd, "outputs") == 0) {
+            caps[0] = (node_cap_desc){"led", "actuator.led", spec, sizeof(spec), NULL, 0, set, 1};
+            caps[1] = (node_cap_desc){"tone", "audio.tone", spec, sizeof(spec), NULL, 0, play, 1};
+            board.ncaps = 2u;
+        }
         const size_t len = rc == 0 ? build_manifest(&N, N.out, sizeof(N.out)) : 0u;
 
         printf("{\"rc\":%d,\"room\":%u,\"cbor\":\"", rc, (unsigned)sizeof(N.out));

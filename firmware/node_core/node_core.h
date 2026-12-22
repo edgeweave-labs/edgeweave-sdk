@@ -294,9 +294,9 @@ typedef struct {
     /* 按鍵喚醒（wake_reason＝NODE_WAKE_BUTTON）時是哪一顆叫醒的（可為 NULL）：0 起算；-1＝不知道（當作第 0 顆）。
      * 核心在醒來之後補發那一顆的 down、up、click（板子醒來時按鍵多半已經放開，平台看不到它）。 */
     int (*wake_key)(void *ctx);
-    /* actuator.led（可為 NULL；宣告了 actuator.led 卻沒給，set 回 no_led）：color 已由核心對能力 spec 的 colors 檢查過，on 是 1／0。0 成功。 */
+    /* actuator.led（可為 NULL；板子寫了 actuator.led 卻沒給：不宣告給 Hub，本機叫到回 no_led）：color 已由核心對能力 spec 的 colors 檢查過，on 是 1／0。0 成功。 */
     int (*led_set)(void *ctx, const char *color, int on);
-    /* audio.tone（可為 NULL；宣告了 audio.tone 卻沒給，play 回 no_tone）：hz（NODE_TONE_HZ_MIN 到 NODE_TONE_HZ_MAX）、
+    /* audio.tone（可為 NULL；板子寫了 audio.tone 卻沒給：不宣告給 Hub，本機叫到回 no_tone）：hz（NODE_TONE_HZ_MIN 到 NODE_TONE_HZ_MAX）、
      * ms（1 到 NODE_TONE_MS_MAX）已由核心檢查。阻塞到響完。0 成功。 */
     int (*tone_play)(void *ctx, int hz, int ms);
     /* 觸控：0 沒有事件；否則 kind 是 1 tap、2 down、3 move、4 up（和契約的 TouchKind 同順序），x、y 是觸控座標。 */
@@ -354,7 +354,7 @@ typedef struct {
     /* screen_is_on（可為 NULL）：螢幕現在亮不亮（1／0）。電池模式（cfg.battery_mode）用它決定這一輪要不要繼續開著：
      *   螢幕亮著＝不收尾、不深睡；螢幕一滅就照常收尾。沒給就不會有電池模式的「亮著不睡」。 */
     int (*screen_is_on)(void *ctx);
-    /* audio.mic／audio.speaker 串流版（lite 節點；可為 NULL＝這台不提供，方法回 no_microphone／no_speaker）：
+    /* audio.mic／audio.speaker 串流版（lite 節點；可為 NULL＝這台不提供：不宣告給 Hub，本機叫到回 no_microphone／no_speaker。錄音要 mic_start、mic_read、mic_stop 三個，播音要 speaker_chunk、speaker_stop）：
      * 精簡版沒有 ew_system，app 跑在 Hub：錄音由 Hub 每 ~100ms 取一塊（read），播音由 Hub 一塊一塊送下來（chunk）。
      * mic_start：開始錄音（max_seconds 上限秒數，0＝用平台預設）；回 0 成功、-1 忙或打不開（busy 由 node_core 先判，不必平台分）。
      * mic_read：取一塊（1600 樣本 s16le＝3200 bytes；和契約 CHUNK 同）；回 1600（滿一塊）／0（timeout_ms 內沒滿）／<0（錯）。
@@ -367,7 +367,7 @@ typedef struct {
     int (*speaker_chunk)(void *ctx, const int16_t *pcm, size_t samples);
     int (*speaker_stop)(void *ctx);
     int (*speaker_set_volume)(void *ctx, int vol_0_100);
-    /* sys.log（可為 NULL＝這台不提供 tail；宣告了 sys.log 卻沒給，tail 會回 no_log_buffer）：
+    /* sys.log（可為 NULL＝這台不提供 tail；板子寫了 sys.log 卻沒給：不宣告給 Hub，本機叫到回 no_log_buffer）：
      * 從平台的 log 緩衝讀行。緩衝本身（環形、序號、溢位、色碼清理）不在 node_core：它在 Molt（molt/logring.h，
      * ESP-IDF 版由 molt/remote_log.hpp 從 ESP_LOG 餵進去），node_core 不認識 Molt，只認這個函式。
      * 參數與結果的語意見契約 sys.log.tail；成功回 0。text 區放各行文字（以 NUL 結尾），lines[i] 指出序號與位置。 */
@@ -408,10 +408,10 @@ typedef struct {
     int (*scene_gate)(void *ctx, int origin);
     /* scene_stash：gate 回 STASH 時，把原始場景的 CBOR（show 的 args 裡 scene 的那一段，已通過驗證）交出；位元組只在呼叫期間有效，要自己複製。 */
     void (*scene_stash)(void *ctx, const uint8_t *cbor, size_t len);
-    /* sys.clock（可為 NULL＝這台沒有時鐘；宣告了 sys.clock 卻沒給，now 回 no_clock）：填 *out 並回 0。
+    /* sys.clock（可為 NULL＝這台沒有時鐘；板子寫了 sys.clock 卻沒給：不宣告給 Hub，本機叫到回 no_clock）：填 *out 並回 0。
      * 平台負責換算（UTC 秒、時區、本地時間欄位）；來源不可信（還沒有時間）時 source 填 "none"、數字欄位填 0，仍回 0。 */
     int (*clock_now)(void *ctx, node_clock *out);
-    /* ext_call（可為 NULL＝這種能力一律 no_such_method）：板子宣告了、但 node_core 自己不處理的能力種類（ui.widget：首頁的小工具；sys.install：Hub 推送安裝 app）
+    /* ext_call（可為 NULL＝這種能力不宣告給 Hub、一律 no_such_method）：板子宣告了、但 node_core 自己不處理的能力種類（ui.widget：首頁的小工具；sys.install：Hub 推送安裝 app）
      * 的呼叫交給平台的系統層。kind 是能力種類，args 是 CBOR map；平台把「回覆的 result map」寫進 out 並設 *out_len，回 0；
      * 回非 0＝這個方法不支援（node_core 回 no_such_method）。在持有 plat.lock 的狀態下被呼叫（網路 task）：不要在裡面呼叫 node_local_*。 */
     int (*ext_call)(void *ctx, const char *kind, const char *method, const uint8_t *args, size_t args_len, uint8_t *out, size_t out_cap, size_t *out_len);
