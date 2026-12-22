@@ -77,6 +77,8 @@
 # 一個 App 只在某幾台裝置停止（2026-11-26，工作台「在哪裡跑」取消勾選）：
 #   - hub.deploy.stop 加選用的 nodes（list<text>?）：只把這些裝置從這個 App 的上線清單拿掉，其他裝置不重裝、不重啟；清單空了＝整個停止。不帶＝全部停（和以前一樣）。
 #     是呼叫端（工具、工作台）送給 Hub 的選用參數，不是裝置送的，舊呼叫端不帶照舊，所以 contract_version 不變。
+# App 圖示（2026-12-22，工作台的 App 清單、首頁、裝置頁）：
+#   - hub.control 加 app_icon：App 清單（apps_list、hub.deploy.status）的每一列只帶圖示的編號 icon{id、color}，圖本身用這個方法拿一次。新方法，是工具和工作台呼叫 Hub 的，不是裝置送的，所以 contract_version 不變。
 # 電子紙的局部刷新與「沒變就不刷新」（2026-11-23，E1002 先用）：
 #   - 列舉 RefreshMode；display.scene.show 加選用的 refresh；display.scene.spec 加選用的 partial_max（int?，省略或 0＝不支援局部刷新）。
 #   - 都是選用欄位或新名字：舊節點不帶 partial_max 照舊通過，舊 app 不帶 refresh 就是 auto，所以 contract_version 不變。
@@ -1760,6 +1762,11 @@ permission = "control"
   summary = "apps 目錄裡每個 app：名稱、說明、狀態（stopped／waiting／running／failed）、需要的能力各綁到誰、最近一次錯誤。"
   args   = {}
   result = { apps = "list<any>" }
+
+  [capability."hub.control".methods.app_icon]
+  summary = "The PNG (base64) of an app icon. `id` is the `icon.id` of a row of apps_list or hub.deploy.status (the content of the picture: the same id is always the same picture). ok=false: this Hub has not listed an app with it."
+  args   = { id = "text" }
+  result = { ok = "bool", png_base64 = "text?" }
 
   [capability."hub.control".methods.app_start]
   args   = { id = "text" }
