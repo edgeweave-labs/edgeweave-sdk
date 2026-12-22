@@ -63,27 +63,6 @@ env        = "edgeweave-e1002-1.env"
 usb_by_id  = "usb-1a86_USB_Serial"
 ```
 
-### `[firmware]`
-
-What the SDK's firmware build has to be told, because neither the chip nor the memory sizes say it. Every key has a default, and most boards need no such table. What a chip has is in
-[`contract/chips.toml`](../../contract/chips.toml); a value the chip of this board does not have is an error of the profile (`not_on_chip`), as is `psram_mb` on a chip that cannot have PSRAM. A board with a `[device]` table whose
-`chip` is not in that file is an error too (`unknown_chip`); a board for the simulator may name any chip.
-
-| field | type | default | meaning |
-| --- | --- | --- | --- |
-| `links` | list of `"wifi"`, `"ethernet"`, `"ble"` | Wi-Fi when the chip has it, else the chip's first link | How this board reaches the Hub, best first. Only these are compiled. Ethernet needs a PHY on the board, so it is only used when it is listed. |
-| `psram` | `"quad"`, `"octal"`, `"hex"` or `"off"` | the one mode of the chip | Which kind of PSRAM `psram_mb` is. Needed on an ESP32-S3, which can have two kinds. `"off"`: it is on the board and the firmware does not use it. |
-| `console` | `"usb_serial_jtag"`, `"usb_otg"` or `"uart"` | the built-in USB serial of the chip, else UART 0 | Where the log goes. |
-
-```toml
-[firmware]
-links = ["wifi", "ble"]
-psram = "octal"
-```
-
-`firmware/tools/gen_board.py board.toml <out>/board_<key>.h --build` writes the build files that follow from the profile next to the header (sdkconfig, partition table, capacities, pin macros, CMake facts), and
-`firmware/tools/board_build.py check board.toml sdkconfig.defaults` says where a hand-written sdkconfig disagrees with the profile.
-
 ### `[[capability]]`
 
 | field | type | required | meaning |
@@ -111,6 +90,27 @@ kind = "display.scene"
   refresh = "slow"            # slow = full-page refresh (e-paper), fast = LCD
   sleepy = false
 ```
+
+### `[firmware]`
+
+What the SDK's firmware build has to be told, because neither the chip nor the memory sizes say it. Every key has a default, and most boards need no such table. What a chip has is in
+[`contract/chips.toml`](../../contract/chips.toml); a value the chip of this board does not have is an error of the profile (`not_on_chip`), as is `psram_mb` on a chip that cannot have PSRAM. A board with a `[device]` table whose
+`chip` is not in that file is an error too (`unknown_chip`); a board for the simulator may name any chip.
+
+| field | type | default | meaning |
+| --- | --- | --- | --- |
+| `links` | list of `"wifi"`, `"ethernet"`, `"ble"` | Wi-Fi when the chip has it, else the chip's first link | How this board reaches the Hub, best first. Only these are compiled. Ethernet needs a PHY on the board, so it is only used when it is listed. |
+| `psram` | `"quad"`, `"octal"`, `"hex"` or `"off"` | the one mode of the chip | Which kind of PSRAM `psram_mb` is. Needed on an ESP32-S3, which can have two kinds. `"off"`: it is on the board and the firmware does not use it. |
+| `console` | `"usb_serial_jtag"`, `"usb_otg"` or `"uart"` | the built-in USB serial of the chip, else UART 0 | Where the log goes. |
+
+```toml
+[firmware]
+links = ["wifi", "ble"]
+psram = "octal"
+```
+
+`firmware/tools/gen_board.py board.toml <out>/board_<key>.h --build` writes the build files that follow from the profile next to the header (sdkconfig, partition table, capacities, pin macros, CMake facts), and
+`firmware/tools/board_build.py check board.toml sdkconfig.defaults` says where a hand-written sdkconfig disagrees with the profile.
 
 ## Status, todo and sources
 
