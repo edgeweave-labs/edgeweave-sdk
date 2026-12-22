@@ -36,6 +36,9 @@ EdgeWeave's own code only carries the semantics that are specific to EdgeWeave. 
    (the two libraries do not know each other, and neither knows any layer above)
 ```
 
+The board layer of a new board is mostly shared: `firmware/idf/kit/` generates the build from the board profile and brings the links, the picture store, sleep and the crash record; the board pack adds its drivers
+([board-support.md](board-support.md)).
+
 The Linux platform layer `firmware/host` sits at the same level as the glue layer: it is also an implementation of node_core's platform, and it may include Molt's pure-C parts so they can be tested.
 
 ## What each layer does

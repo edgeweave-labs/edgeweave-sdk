@@ -73,6 +73,25 @@ KBOOT = '''    config BOOTLOADER_OFFSET_IN_FLASH
 '''
 
 
+class Page(unittest.TestCase):
+    def test_the_table_of_the_design_page_is_what_the_code_works_out(self):
+        rows = {}
+        for line in (Path(ROOT) / "docs/design/board-support.md").read_text(encoding="utf-8").splitlines():
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) == 4 and cells[0].startswith("ESP32"):
+                rows[cells[0]] = cells
+        names = {"wifi": "Wi-Fi", "ethernet": "Ethernet", "ble": "Bluetooth"}
+        self.assertEqual(set(rows), {c["name"] for c in chips.load().values()})
+        for chip, c in chips.load().items():
+            _, level, links, _ = rows[c["name"]]
+            self.assertEqual(level.split("`")[1], chips.support(chip, psram_mb=8 if c["psram"] else 0)["level"], chip)
+            self.assertEqual([x for x in names if names[x] in links], [x for x in names if x in c["links"]], chip)
+            if not c["psram"]:
+                self.assertIn("PSRAM", rows[c["name"]][3], chip)
+            if not c["rtc_kb"]:
+                self.assertIn("RTC memory", rows[c["name"]][3], chip)
+
+
 class CheckChips(unittest.TestCase):
     def tree(self, caps=CAPS):
         """An ESP-IDF tree in which every chip of the table looks like an ESP32-C3."""
