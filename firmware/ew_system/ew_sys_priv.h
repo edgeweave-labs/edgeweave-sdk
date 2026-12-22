@@ -511,6 +511,7 @@ struct ew_system {
     ew_cam cam;
 #endif
     char banner[48];                     /* sys.overlay.close{notice}: the one line the next draw of the foreground puts at its top (scene_compose.c); empty = none */
+    char banner_on[48];                  /* the line the last draw put there (empty = none): the redraw of the home page for new widgets keeps it (ew_app_widgets_changed) */
     uint8_t banner_slim;                 /* the banner is the system's own one-line hint (16 px, ew_update.c: why the old image came back), not an overlay's notice (28 px) */
     uint8_t banner_hold;                 /* the draw in progress is not a present (capture, inspect): leave the banner for the next one */
     ew_keyroute kr;
@@ -623,7 +624,9 @@ struct ew_system {
 
     /* 小工具快照更新（widget_pass.c） */
     int pass_open;                       /* 一輪開著、還沒跑完 */
-    unsigned pass_i;                     /* 跑到目錄裡第幾個 app */
+    unsigned pass_i;                     /* 輪到目錄裡第幾個 app */
+    unsigned pass_left;                  /* 這一輪還有幾個 app 沒輪到 */
+    uint32_t pass_since;                 /* 這一輪什麼時候開始的 */
     unsigned pass_gen;                   /* 這一輪（或上一輪）開始時的 status_gen：不一樣＝狀態變過，快照過期了 */
     int pass_run;                        /* 現在正在跑的 app 是快照更新，不是前景（ew_lock 保護） */
     int pass_yield;                      /* 使用者有動作：正在跑的那個要停下來讓路（ew_lock 保護） */
@@ -915,7 +918,6 @@ void ew_sess_swap(ew_system *s, ew_sess *out, const ew_sess *in);
 void ew_pass_ask(ew_system *s);
 void ew_pass_apps_changed(ew_system *s);
 void ew_pass_give_way(ew_system *s, const ew_ev *e);
-void ew_pass_before_home(ew_system *s);
 void ew_pass_home_reads(ew_system *s);
 int ew_pass_wait_ms(ew_system *s);
 void ew_pass_step(ew_system *s);

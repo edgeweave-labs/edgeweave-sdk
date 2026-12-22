@@ -174,14 +174,13 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
 
 static void launch_ex(ew_system *s, const char *id, const char *notice);
 static void start_app(ew_system *s, const ew_app_def *def, const char *notice, int pass);
-static void lock_set(ew_system *s, int on);
 
 int ew_fg_home_in_front(const ew_system *s)
 {
     return s->fg_kind == EW_FG_APP && s->fg_def != NULL && !ew_overlay_is_open(s) && ew_fg_is_home(s, s->fg_def->id);
 }
 
-/* 停掉前景之前的共同步驟：先給它一輪存狀態；記下它是誰（sys.app.get 的 from） */
+/* 停掉前景：先給它一輪存狀態；記下它是誰（sys.app.get 的 from） */
 static void leave_front(ew_system *s, const char *to)
 {
     if (s->fg_kind != EW_FG_NONE) {
@@ -191,27 +190,12 @@ static void leave_front(ew_system *s, const char *to)
     ew_fg_stop(s);
 }
 
-/* 回首頁。該更新的小工具（widget_pass.c）：首頁還沒在畫面上就先更新再開；已經在畫面上就馬上重開，更新在它後面跑 */
+/* 回首頁：馬上開，畫的是現有的快照；該更新的小工具在它後面跑（widget_pass.c） */
 void ew_fg_go_home(ew_system *s, const char *notice)
 {
-    char n[sizeof(s->notice)];
-
-    snprintf(n, sizeof(n), "%s", notice != NULL ? notice : "");
-    if (ew_fg_home_in_front(s)) {
-        ew_pass_ask(s);
-    } else {
-        ew_overlay_close(s, "switch");
-        lock_set(s, 0);
-        leave_front(s, home_id(s));
-        ew_pass_before_home(s);
-    }
-    while (s->home_taken != s->home_posted) {       /* 更新的時候又按了左鍵：這就是在回首頁了，不用等一下再回一次 */
-        ++s->home_taken;
-        ++s->home_skip;
-        s->home_panel = 0;
-    }
+    ew_pass_ask(s);
     ew_pass_home_reads(s);
-    launch_ex(s, home_id(s), n[0] != '\0' ? n : NULL);
+    launch_ex(s, home_id(s), notice);
 }
 
 void ew_fg_launch(ew_system *s, const char *id, const char *notice)

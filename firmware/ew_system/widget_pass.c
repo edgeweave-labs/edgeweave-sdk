@@ -1,9 +1,10 @@
 /* 小工具快照更新（widget pass）：宣告了 [widget] pass 的 app 安靜地跑一下，只發布快照、不畫整頁（app 從 weave.settings.pass 看得出來）。一輪＝每個這樣的 app 跑一次。
  *
  * 規則只有一條：更新不擋使用者。一個 app 要 0.5 到 1 秒，一輪好幾秒；這段時間 ui task 在跑它，輸入只能排著。所以：
- *   - 首頁已經在畫面上（整分鐘、連線翻轉、在首頁按左鍵）：首頁照常，這一輪在它後面跑（ew_pass_step：一步最多跑一個 app，跑的時候首頁那一塊收在一旁，session.c），跑完有快照變了才告訴首頁。
- *   - 從別的 app 回首頁、開機、解鎖：先更新、再開首頁（ew_pass_before_home），首頁第一眼就是新的，不先畫舊的。
- *   - 兩種情形都一樣：使用者一按鍵、一碰螢幕、一鎖定，正在跑的那個馬上停下來讓路（ew_pass_give_way，由投遞輸入的 task 呼叫），輸入先處理；手停下來 EW_PASS_QUIET_MS 之後，從被打斷的那一個接著跑，不跳過。 */
+ *   - 一輪只在開著的首頁後面跑（ew_pass_step：一步最多跑一個 app，跑的時候首頁那一塊收在一旁，session.c），跑完有快照變了才告訴首頁。不管首頁是怎麼來的（從別的 app 回來、開機、解鎖、整分鐘、連線翻轉）都一樣：
+ *     首頁先開，畫的是上一次的快照（存在 kv 裡，重開機也在），新的幾秒後換上去。沒有「先更新再開首頁」這條路：那是使用者按了鍵在等。
+ *   - 使用者一按鍵、一碰螢幕、一鎖定，正在跑的那個馬上停下來讓路（ew_pass_give_way，由投遞輸入的 task 呼叫），輸入先處理；手停下來 EW_PASS_QUIET_MS 之後，從被打斷的那一個接著跑，不跳過。
+ *   - 做到一半就離開首頁，很久以後才回來：先前做完的那幾個也舊了，每一個再做一次（ew_pass_ask），仍從被打斷的那一個開始。 */
 #include <stdio.h>
 #include <string.h>
 
@@ -27,13 +28,20 @@ static int pass_due(const ew_system *s)
     return !s->pass_ever || s->status_gen != s->pass_gen || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
 }
 
-/* 該更新了就開一輪（還沒跑）；已經開著的那一輪，連線又翻轉過就從頭來 */
+/* 開著的這一輪，已經做完的那幾個又過期了嗎：連線翻轉過，或這一輪是很久以前開始的 */
+static int round_stale(const ew_system *s)
+{
+    return s->status_gen != s->pass_gen || (uint32_t)(s->p.now_ms(s->p.ctx) - s->pass_since) >= EW_PASS_MIN_MS;
+}
+
+/* 該更新了就開一輪（還沒跑）；已經開著、做完的又過期了，就每一個都再輪一次 */
 void ew_pass_ask(ew_system *s)
 {
-    if (s->pass_open ? s->status_gen != s->pass_gen : pass_due(s)) {
+    if (s->pass_open ? round_stale(s) : pass_due(s)) {
         s->pass_open = 1;
-        s->pass_i = 0;
+        s->pass_left = ew_app_count(s);
         s->pass_gen = s->status_gen;
+        s->pass_since = s->p.now_ms(s->p.ctx);
     }
 }
 
@@ -41,6 +49,7 @@ void ew_pass_ask(ew_system *s)
 void ew_pass_apps_changed(ew_system *s)
 {
     s->pass_i = 0;
+    s->pass_left = ew_app_count(s);
 }
 
 /* 這是使用者在等的動作嗎？放開鍵本身不做事（點擊、長按才做）；滑動解鎖那一下接觸剩下的部分系統會吃掉（ew_system.c 的 swallow），也不是。 */
@@ -123,33 +132,28 @@ static int run_one(ew_system *s, const ew_app_def *def)
     return yielded ? -1 : 0;
 }
 
-/* 接著跑這一輪，最多 max 個 app。1＝這一輪做完了 */
-static int run_round(ew_system *s, unsigned max)
+/* 接著跑這一輪的下一個 app（沒有要跑的就跳過）。1＝這一輪做完了 */
+static int run_next(ew_system *s)
 {
-    while (s->pass_i < ew_app_count(s)) {
+    int ran = 0;
+
+    while (s->pass_left > 0u) {
         const ew_app_def *d = ew_app_at(s, s->pass_i);
 
         if (d->widget_pass) {
-            if (max-- == 0u || run_one(s, d) != 0) {
+            if (ran || run_one(s, d) != 0) {
                 return 0;
             }
+            ran = 1;
         }
-        ++s->pass_i;
+        s->pass_i = (s->pass_i + 1u) % ew_app_count(s);
+        --s->pass_left;
     }
     s->pass_open = 0;
     s->last_pass_ms = s->p.now_ms(s->p.ctx);
     s->pass_ever = 1;
     ++s->passes;
     return 1;
-}
-
-/* 首頁要開了，它現在不在畫面上（舊的前景已經停掉）：先把該更新的更新完；使用者一有動作就不等了，剩下的在首頁後面跑 */
-void ew_pass_before_home(ew_system *s)
-{
-    ew_pass_ask(s);
-    if (s->pass_open) {
-        (void)run_round(s, EW_MAX_APPS);
-    }
 }
 
 /* 首頁接下來要讀快照（它要開了）：到現在為止的都算看過 */
@@ -180,7 +184,7 @@ int ew_pass_wait_ms(ew_system *s)
 /* ew_system_step 的最後一件事：輸入都處理完了、首頁閒著，才跑一個 */
 void ew_pass_step(ew_system *s)
 {
-    if (ew_pass_wait_ms(s) != 0 || ew_system_queued(s) || !run_round(s, 1)) {
+    if (ew_pass_wait_ms(s) != 0 || ew_system_queued(s) || !run_next(s)) {
         return;
     }
     if (s->widget_gen != s->pass_seen) {

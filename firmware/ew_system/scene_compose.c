@@ -249,7 +249,8 @@ static int app_refresh_is(const uint8_t *src, size_t n, const char *what)
 }
 
 /* The one line an overlay left when it closed (sys.overlay.close{notice}): a white band right under the status bar, the text, a line below. It is part of this draw only: the line is taken out of
- * the system's state as it is put into the scene, so the next draw (any app, any redraw) does not have it and the node refreshes the band back to what the app drew. */
+ * the system's state as it is put into the scene, so the next draw (any app, any redraw) does not have it and the node refreshes the band back to what the app drew. One redraw keeps it: the
+ * home page's for new widgets, which nobody asked for and which comes seconds after the line (ew_app_widgets_changed puts banner_on back). */
 #define BANNER_PX 28
 #define BANNER_H 44
 #define BANNER_SLIM_PX 16                            /* the system's own hint (banner_slim): a line of 16 px text in a band of 30 px */
@@ -267,8 +268,8 @@ static void build_banner(ew_items *c)
     ew_items_rect(c, 0, y, w, h, "white", 1, 0);
     (void)ew_items_text(c, slim ? BANNER_SLIM_PX : BANNER_PX, s->banner, 20, y + (slim ? 5 : 6), w - 40, 0, NULL);
     ew_items_rect(c, 20, y + h - 2, w - 40, 2, "black", 1, 0);
+    memcpy(s->banner_on, s->banner, sizeof(s->banner_on));
     s->banner[0] = '\0';
-    s->banner_slim = 0;
 }
 
 /* The elements the foreground may use (the app's own and the system's chrome): the app-visible spec.max_elements of the screen. The node takes more than that when the board declares
@@ -315,8 +316,11 @@ size_t ew_scene_compose(ew_system *s, const uint8_t *src, size_t n, const char *
     if (s->fg_kind == EW_FG_APP) {
         ew_chrome_build(&c);
         ew_lock_build(&c);
-        if (s->banner[0] != '\0' && !s->banner_hold) {
-            build_banner(&c);
+        if (!s->banner_hold) {
+            s->banner_on[0] = '\0';
+            if (s->banner[0] != '\0') {
+                build_banner(&c);
+            }
         }
     }
     if (!c.ok) {                                     /* something did not fit: add nothing at all */

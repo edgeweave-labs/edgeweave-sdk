@@ -60,7 +60,7 @@ typedef struct {
     const ew_app_file *files;
     unsigned nfiles;
     uint8_t widget_sizes;        /* app.toml 的 [widget] sizes：EW_WSIZE_* 的位元組合；0＝沒有小工具 */
-    uint8_t widget_pass;         /* [widget] pass：系統可以讓它安靜地跑一下（開首頁之前，或首頁在畫面上的時候），只發布快照不畫整頁（widget_pass.c） */
+    uint8_t widget_pass;         /* [widget] pass：系統可以讓它安靜地跑一下（在開著的首頁後面），只發布快照不畫整頁（widget_pass.c） */
     const ew_setting_decl *decls;   /* 宣告式設定（設定頁依它畫）；值的預設在 settings 裡 */
     unsigned ndecls;
     uint8_t chrome;              /* app.toml 的 [ui] chrome：EW_CHROME_*（狀態列與標題列的預設，ui.chrome.set 可以在執行中改） */

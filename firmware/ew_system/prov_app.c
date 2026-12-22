@@ -200,8 +200,16 @@ void ew_app_foreground(ew_system *s)
 void ew_app_widgets_changed(ew_system *s)
 {
     if (ew_fg_home_in_front(s)) {
+        const int keep = s->banner[0] == '\0' && s->banner_on[0] != '\0';
+
+        if (keep) {                                  /* 頂端那一行一次性的提示還在畫面上：這次重畫不是使用者要的，不把它拿掉 */
+            memcpy(s->banner, s->banner_on, sizeof(s->banner));
+        }
         deliver_life(s, "foreground", "widgets");
         ew_fg_after_turn(s);
+        if (keep) {                                  /* 首頁停在別片、沒有重畫：提示照樣在畫面上，不留給之後的某一次畫 */
+            s->banner[0] = '\0';
+        }
     }
 }
 
