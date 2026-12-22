@@ -44,6 +44,7 @@ struct rt {
     unsigned limit_hits;
     const char *init_error;
     char init_error_buf[160];
+    int fn_message, fn_tick, fn_timeout;   /* weave._on_message, _tick, _timeout as weave.lua made them, kept in the registry: the table they came from is the app's to change */
 };
 
 static rt *rt_of(lua_State *L)
@@ -102,11 +103,17 @@ static void trip(rt *r, lua_State *L)
     }
 }
 
+/* A hook belongs to one coroutine, the limit to the app. So each coroutine brings itself in line when its hook comes: every instruction once the limit was hit anywhere (a coroutine that kept its
+ * interval went on behind pcall while another one had taken the hit), the normal interval again in the turn after. */
 static void limit_hook(lua_State *L, lua_Debug *ar)
 {
     rt *r = rt_of(L);
+    const int every = lua_gethookcount(L) == 1;
     (void)ar;
-    r->instr += r->tripped ? 1u : HOOK_STEP;
+    r->instr += every ? 1u : HOOK_STEP;
+    if (r->tripped != every) {
+        lua_sethook(L, limit_hook, LUA_MASKCOUNT, r->tripped ? 1 : HOOK_STEP);
+    }
     if (r->abort_req) {
         r->turn_hit = 1;
         trip(r, L);
@@ -386,43 +393,54 @@ static void run_builtin(lua_State *L, const builtin_chunk *c)
     lua_call(L, 1, 0);
 }
 
-/* 表（第 1 個參數）的 __index：key 對上某個 lazy_def 就載入那一組，之後回 rawget(t, key)。upvalue 1、2：lazy_def 陣列與筆數。 */
+/* 表的 __index：key 對上某個 lazy_def 就載入那一組，之後回 rawget(t, key)。upvalue 1、2：lazy_def 陣列與筆數；upvalue 3：the table this was installed on.
+ * It works on that table and never on its first argument: a function an app can reach is called with whatever the app likes, and the raw calls below take any value for a table
+ * (a number was read as the address of one). The metatable is closed (__metatable) so that the app neither gets this function nor replaces it. */
 static int lazy_index(lua_State *L)
 {
     const lazy_def *defs = (const lazy_def *)lua_touserdata(L, lua_upvalueindex(1));
     unsigned n = (unsigned)lua_tointeger(L, lua_upvalueindex(2)), i, j;
-    const char *key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
+    const int self = lua_upvalueindex(3);
+    const char *key;
 
+    lua_settop(L, 2);
+    key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : NULL;
     for (i = 0; i < n; ++i) {
         if (defs[i].name == NULL || (key != NULL && strcmp(defs[i].name, key) == 0)) {
             if (defs[i].name == NULL) {
                 lua_pushnil(L);                          /* 只載一次：先拿掉 metatable，載入中讀到還沒有的名稱就不會再進來 */
-                lua_setmetatable(L, 1);
+                lua_setmetatable(L, self);
             }
             for (j = 0; j < defs[i].nchunks; ++j) {
                 run_builtin(L, &defs[i].chunks[j]);
             }
             if (defs[i].sub != NULL) {
-                lua_getfield(L, 1, defs[i].name);
-                install_lazy(L, defs[i].sub, defs[i].nsub);
+                lua_pushstring(L, defs[i].name);
+                lua_rawget(L, self);
+                if (lua_istable(L, -1)) {                /* what the chunks just made; anything else gets no metatable (on a number it would be the metatable of every number) */
+                    install_lazy(L, defs[i].sub, defs[i].nsub);
+                }
                 lua_pop(L, 1);
             }
             break;
         }
     }
     lua_pushvalue(L, 2);
-    lua_rawget(L, 1);
+    lua_rawget(L, self);
     return 1;
 }
 
 /* 堆疊頂端的表裝上 lazy __index */
 static void install_lazy(lua_State *L, const lazy_def *defs, unsigned n)
 {
-    lua_createtable(L, 0, 1);
+    lua_createtable(L, 0, 2);
     lua_pushlightuserdata(L, (void *)defs);
     lua_pushinteger(L, (lua_Integer)n);
-    lua_pushcclosure(L, lazy_index, 2);
+    lua_pushvalue(L, -4);                                /* the table itself */
+    lua_pushcclosure(L, lazy_index, 3);
     lua_setfield(L, -2, "__index");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
     lua_setmetatable(L, -2);
 }
 
@@ -485,6 +503,12 @@ rt *rt_new(const rt_platform *p, const rt_limits *lim, int virtual_clock)
     }
     lua_pushvalue(L, -1);
     lua_setfield(L, LUA_REGISTRYINDEX, "weave.module");
+    lua_getfield(L, -1, "_on_message");
+    r->fn_message = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_getfield(L, -1, "_tick");
+    r->fn_tick = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_getfield(L, -1, "_timeout");
+    r->fn_timeout = luaL_ref(L, LUA_REGISTRYINDEX);
     install_lazy(L, LAZY_WEAVE, sizeof LAZY_WEAVE / sizeof LAZY_WEAVE[0]);       /* weave.nav／weave.layout／weave.forecast／weave.ui：第一次用到才載入 */
     lua_pop(L, 1);
     lua_sethook(L, limit_hook, LUA_MASKCOUNT, HOOK_STEP);
@@ -514,22 +538,45 @@ void rt_free(rt *r)
 
 /* ---- 事件處理 ------------------------------------------------------------------- */
 
-void rt_emit_error(rt *r, const char *where, const char *msg)
+/* Everything below that can raise a Lua error (an allocation, mostly: the app's memory may be full) runs inside lua_pcall. Outside of one nobody catches the error, and Lua ends the process then;
+ * on a device that is a restart of the device, for something an app did. */
+typedef struct {
+    rt *r;
+    const char *where, *msg;
+} error_job;
+
+static int emit_error_body(lua_State *L)
 {
-    lua_State *L = r->L;
+    const error_job *j = (const error_job *)lua_touserdata(L, 1);
     wbuf b = {NULL, 0, 0};
+
     lua_createtable(L, 0, 3);
     lua_pushstring(L, "error");
     lua_setfield(L, -2, "op");
-    lua_pushstring(L, where);
+    lua_pushstring(L, j->where);
     lua_setfield(L, -2, "where");
-    lua_pushstring(L, msg);
+    lua_pushstring(L, j->msg);
     lua_setfield(L, -2, "msg");
     if (wcbor_encode(L, -1, &b) != NULL) {
-        r->p.send(r->p.ctx, b.p, b.n);
+        j->r->p.send(j->r->p.ctx, b.p, b.n);
     }
     wbuf_free(&b);
-    lua_pop(L, 1);
+    return 0;
+}
+
+void rt_emit_error(rt *r, const char *where, const char *msg)
+{
+    lua_State *L = r->L;
+    error_job j;
+    int top = lua_gettop(L);
+
+    j.r = r;
+    j.where = where;
+    j.msg = msg;
+    lua_pushcfunction(L, emit_error_body);
+    lua_pushlightuserdata(L, &j);
+    (void)lua_pcall(L, 1, 0, 0);             /* no room even for the report: it is not sent */
+    lua_settop(L, top);
 }
 
 /* 一輪失敗（pcall 沒過，錯誤訊息在堆疊頂）：把錯誤送給 Hub。記憶體超過上限時暫時多給一點空間讓訊息配得出來，並補上是哪個上限。 */
@@ -537,23 +584,24 @@ static void emit_failure(rt *r)
 {
     lua_State *L = r->L;
     const char *msg = lua_tostring(L, -1);
+    char full[256];
+
     r->mem_slack = OOM_SLACK;
     if (msg != NULL && strstr(msg, "not enough memory") != NULL) {
-        lua_pushfstring(L, "%s（記憶體超過上限，這個 app 最多 %I 位元組）", msg, (lua_Integer)r->lim.mem_limit);
-        msg = lua_tostring(L, -1);
+        snprintf(full, sizeof full, "%.120s（記憶體超過上限，這個 app 最多 %llu 位元組）", msg, (unsigned long long)r->lim.mem_limit);
+        msg = full;
     }
     rt_emit_error(r, "runtime", msg != NULL ? msg : "未知的錯誤");
     r->mem_slack = 0;
 }
 
-/* 呼叫 weave.<fn>(arg？)；回傳 pcall 狀態，錯誤訊息或結果留在堆疊頂。這一輪的上限從這裡重新計。 */
-static int call_weave(rt *r, const char *fn, int has_arg)
+/* 呼叫 weave.<fn>(arg？)（fn＝rt_new 留在 registry 的那一個）；回傳 pcall 狀態，錯誤訊息或結果留在堆疊頂。這一輪的上限從這裡重新計。
+ * The function is not looked up in the weave table: that lookup was outside the protected call and ran whatever the app had put there (an __index that raises ended the process). */
+static int call_weave(rt *r, int fn, int has_arg)
 {
     lua_State *L = r->L;
     int argidx = has_arg ? lua_gettop(L) : 0, st;
-    lua_getfield(L, LUA_REGISTRYINDEX, "weave.module");
-    lua_getfield(L, -1, fn);
-    lua_remove(L, -2);                       /* module 拿掉，函式在頂端 */
+    lua_rawgeti(L, LUA_REGISTRYINDEX, fn);
     if (has_arg) {
         lua_pushvalue(L, argidx);
     }
@@ -577,19 +625,43 @@ static int call_weave(rt *r, const char *fn, int has_arg)
     return st;
 }
 
+typedef struct {
+    const uint8_t *cbor;
+    size_t n;
+    const char *err;
+} decode_job;
+
+static int decode_body(lua_State *L)
+{
+    decode_job *j = (decode_job *)lua_touserdata(L, 1);
+    size_t used;
+
+    j->err = wcbor_decode(L, j->cbor, j->n, &used);
+    return j->err == NULL ? 1 : 0;
+}
+
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
 {
     lua_State *L = r->L;
-    const char *err;
-    size_t used;
+    decode_job j;
     int top = lua_gettop(L);
-    err = wcbor_decode(L, cbor, n, &used);
-    if (err != NULL) {
-        rt_emit_error(r, "runtime", err);
+
+    j.cbor = cbor;
+    j.n = n;
+    j.err = NULL;
+    lua_pushcfunction(L, decode_body);
+    lua_pushlightuserdata(L, &j);
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {   /* the message does not fit in what the app has left */
+        emit_failure(r);
         lua_settop(L, top);
         return -1;
     }
-    if (call_weave(r, "_on_message", 1) != LUA_OK) {
+    if (j.err != NULL) {
+        rt_emit_error(r, "runtime", j.err);
+        lua_settop(L, top);
+        return -1;
+    }
+    if (call_weave(r, r->fn_message, 1) != LUA_OK) {
         emit_failure(r);
     }
     lua_settop(L, top);
@@ -600,7 +672,7 @@ void rt_tick(rt *r)
 {
     lua_State *L = r->L;
     int top = lua_gettop(L);
-    if (call_weave(r, "_tick", 0) != LUA_OK) {
+    if (call_weave(r, r->fn_tick, 0) != LUA_OK) {
         emit_failure(r);
     }
     lua_settop(L, top);
@@ -613,7 +685,7 @@ int rt_timeout_ms(rt *r)
     if (r->virtual_clock) {
         return -1;                 /* 虛擬時鐘：只在 advance 時才有睡眠到期 */
     }
-    if (call_weave(r, "_timeout", 0) == LUA_OK && lua_isnumber(L, -1)) {
+    if (call_weave(r, r->fn_timeout, 0) == LUA_OK && lua_isnumber(L, -1)) {
         double d = lua_tonumber(L, -1) * 1000.0;
         ms = d > 3600000.0 ? 3600000 : (int)(d + 0.999);
     }

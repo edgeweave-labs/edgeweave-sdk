@@ -74,6 +74,10 @@ static const char *enc(lua_State *L, int idx, wbuf *b, int depth)
     if (depth > MAX_DEPTH) {
         return "巢狀太深（可能有循環引用）";
     }
+    if (!lua_checkstack(L, 4)) {             /* a table keeps a key and a value on the stack while its inside is encoded: two slots a level, and a C function is promised twenty in all.
+                                              * The form that returns: luaL_checkstack would leave by longjmp with the caller's buffer still allocated. */
+        return "巢狀太深（Lua 的堆疊不夠）";
+    }
     switch (lua_type(L, idx)) {
     case LUA_TNIL:
         return wbuf_put(b, "\xf6", 1) ? "" : NULL;
