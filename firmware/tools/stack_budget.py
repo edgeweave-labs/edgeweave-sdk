@@ -6,9 +6,11 @@ stack of that service's task, not on the stack of the task the product code is p
 arrays of scan results in its frame overflows it the first time the event comes, and the host simulator never notices because it does not model task stacks.
 
 How it checks. For every callback named in the configuration the tool computes the worst stack depth that can be reached from it, on the image that is
-really going to run: the sum of the frames (the `entry a1, N` of the Xtensa windowed ABI) along the deepest call path, plus the frames the service itself
-always has on the stack (`base`), plus a `margin`. The call graph comes from the disassembly (`objdump -d`) of the ELF: direct calls, and calls whose target
-the compiler loaded from the literal pool just before (how it reaches a function in another section). The deepest path is printed, so a failure says which
+really going to run: the sum of the frames along the deepest call path, plus the frames the service itself always has on the stack (`base`), plus a `margin`.
+Both architectures of the ESP32 family are read, and the image says which one it is: on Xtensa (ESP32, S2, S3) a frame is the `entry a1, N` of the windowed ABI, on
+RISC-V (C2, C3, C5, C6, C61, H2, P4) it is how far the function moves `sp` down, followed along its branches (the compiler gives an early return no frame, allocates a big one in
+steps and puts cold code behind the epilogue). The call graph comes from the disassembly (`objdump -d`) of the ELF: direct calls, and calls whose target
+the compiler loaded just before (from the literal pool on Xtensa, with `lui`/`auipc` on RISC-V: how it reaches a function in another section). The deepest path is printed, so a failure says which
 function to look at. Measuring the image and not the source means the compiler's inlining is already in the answer.
 
 Two choices keep the number meaningful. (1) The walk follows `levels` calls deep (default 10) and never enters a function twice on one path: the C library
@@ -21,7 +23,7 @@ What it does not see (stated, not hidden):
     say what it holds with `[[edge]] via = "<variable>"`. Other pointers (a vtable, a struct field) cannot be named: `[[edge]] from = "<function>"` adds
     the targets for that function; without one the path stops there (the report counts such calls on the worst path, so a path that is "too good" is visible);
   * interrupt and exception frames, and functions that are not in the ELF (ROM): `margin` is the allowance for the first, ROM code is small;
-  * Xtensa windowed ABI only (ESP32, ESP32-S2, ESP32-S3). A RISC-V image has no `entry` instructions and is refused.
+  * RISC-V: a frame whose size is only known at run time (a variable-length array, `alloca`). The functions on the path that have one are named (`dynamic` in the JSON).
 So the number is a lower bound of the real depth, and a configuration that keeps `margin` generous stays honest.
 
 Configuration (TOML), owned by the product, because only the product knows which callbacks it registers:
@@ -76,6 +78,14 @@ INS_RE = re.compile(r"^\s*([0-9a-f]+):\s+([a-z0-9_.]+)\s*(.*?)\s*$")
 TARGET_RE = re.compile(r"<(.+?)(\+0x[0-9a-f]+)?>$")
 L32R_RE = re.compile(r"^(a\d+),.*\([0-9a-f]{8} <(.+?)(\+0x[0-9a-f]+)?>\)$")
 LOAD_RE = re.compile(r"^(a\d+),\s*(a\d+),")
+FORMAT_RE = re.compile(r"file format elf32-(\w+)")
+ARCH = {"xtensa": "xtensa", "littleriscv": "riscv"}                       # what objdump calls the format -> the name contract/chips.toml uses
+ELF_MACHINE = {94: "xtensa", 243: "riscv"}
+OBJDUMPS = {"xtensa": ("xtensa-esp32s3-elf-objdump", "xtensa-esp-elf-objdump", "xtensa-esp32-elf-objdump"), "riscv": ("riscv32-esp-elf-objdump",)}
+RV_SYMBOL_RE = re.compile(r"<([^<>]+(?:<.*>)?[^<>]*)>$")                    # the `# 42002100 <name>` objdump adds to an address it worked out, or the target of a jump
+RV_BRANCHES = {"beq", "bne", "blt", "bge", "bltu", "bgeu", "bgt", "ble", "bgtu", "bleu", "beqz", "bnez", "blez", "bgez", "bltz", "bgtz"}
+RV_NO_DEST = {"sw", "sh", "sb", "fsw", "fsd", "nop", "fence", "fence.i", "ecall", "ebreak", "wfi", "unimp", "csrw", "csrs", "csrc", "csrwi", "csrsi", "csrci"}
+RV_CALLER_SAVED = {"ra"} | {"a%d" % i for i in range(8)} | {"t%d" % i for i in range(7)}
 
 
 class Problem(Exception):
@@ -83,7 +93,7 @@ class Problem(Exception):
 
 
 class Func:
-    __slots__ = ("name", "frame", "calls", "indirect", "via")
+    __slots__ = ("name", "frame", "calls", "indirect", "via", "dynamic")
 
     def __init__(self, name):
         self.name = name
@@ -91,6 +101,7 @@ class Func:
         self.calls = []     # names of the functions it calls directly
         self.indirect = 0   # calls through a pointer the tool could not name at all
         self.via = []       # variables whose content it calls through (a registered hook)
+        self.dynamic = False   # part of the frame has a size that only the running code knows (RISC-V: `sub sp,sp,reg`)
 
 
 def parse_disassembly(lines, sizes=None):
@@ -156,6 +167,170 @@ def parse_disassembly(lines, sizes=None):
             mm = TARGET_RE.search(rest)
             if mm and not mm.group(2) and mm.group(1) != cur.name:
                 cur.calls.append(mm.group(1))
+    return funcs
+
+
+def architecture(lines):
+    """"xtensa" or "riscv", from the "file format" line objdump starts with. A text without that line is read as Xtensa (what this tool knew first)."""
+    for line in lines[:20]:
+        m = FORMAT_RE.search(line)
+        if m:
+            arch = ARCH.get(m.group(1).split("_")[0])
+            if arch is None:
+                raise Problem("the image is %s: this check knows Xtensa and RISC-V (the ESP32 family)" % m.group(1))
+            return arch
+    return "xtensa"
+
+
+def split_functions(lines, sizes=None):
+    """[(name, [(address, op, operands), ...])] of a disassembly; `sizes` as in parse_disassembly."""
+    out, end = [], None
+    for raw in lines:
+        m = FUNC_RE.match(raw.rstrip("\n"))
+        if m:
+            size = (sizes or {}).get(int(m.group(1), 16))
+            end = int(m.group(1), 16) + size if size else None
+            out.append((m.group(2), []))
+            continue
+        m = INS_RE.match(raw) if out else None
+        if m and (end is None or int(m.group(1), 16) < end):
+            out[-1][1].append((int(m.group(1), 16), m.group(2), m.group(3)))
+    return out
+
+
+def _rv_symbol(rest):
+    """(symbol, inside) of the address in an operand text: `# 40389366 <esp_log+0x4>` is ("esp_log", True); (None, False) when objdump names none."""
+    m = RV_SYMBOL_RE.search(rest)
+    if not m:
+        return None, False
+    name, _, off = m.group(1).rpartition("+0x")
+    if name and re.fullmatch(r"[0-9a-f]+", off):
+        return name, True
+    return m.group(1), False
+
+
+def _rv_imm(text):
+    try:
+        return int(text, 0)
+    except ValueError:
+        return None
+
+
+def _rv_constants(body):
+    """{index: value} of the register an `add sp,sp,reg` uses, for a frame that does not fit an immediate (`li t0,-N`, or `lui t0,X` and `addi t0,t0,Y`): the value the register has there."""
+    known, out = {}, {}
+    for i, (_, op, rest) in enumerate(body):
+        a = [x.strip() for x in rest.split("#")[0].split(",")]
+        if op == "li" and len(a) == 2:
+            known[a[0]] = _rv_imm(a[1])
+        elif op == "lui" and len(a) == 2:
+            v = _rv_imm(a[1])
+            known[a[0]] = None if v is None else ((v << 12) & 0xFFFFFFFF) - ((v & 0x80000) << 13)
+        elif op == "addi" and len(a) == 3 and a[0] != "sp":
+            base, imm = known.get(a[1]), _rv_imm(a[2])
+            known[a[0]] = None if base is None or imm is None else base + imm
+        elif op in ("add", "sub") and a[:2] == ["sp", "sp"] and len(a) == 3:
+            out[i] = known.get(a[2])
+        elif op not in RV_NO_DEST and op not in RV_BRANCHES and a:
+            known.pop(a[0], None)
+    return out
+
+
+def _rv_frame(body):
+    """(deepest `sp` movement in bytes, {index: depth before the instruction}, dynamic) of one function: every path is followed from the first instruction, so paths that exclude each other are not added up."""
+    at = {addr: i for i, (addr, _, _) in enumerate(body)}
+    constants = _rv_constants(body)
+    depth_at, todo, deepest, dynamic = {}, [(0, 0)], 0, False
+    while todo:
+        i, depth = todo.pop()
+        while i < len(body) and depth > depth_at.get(i, -1):          # a place reached again deeper is walked again; the depth only grows, so this ends (a loop does not move sp)
+            if i in depth_at and depth > deepest + 65536:
+                dynamic = True                                         # `sp` keeps falling in a loop: not a frame
+                break
+            depth_at[i] = depth
+            _, op, rest = body[i]
+            args = [x.strip() for x in rest.split("#")[0].split(",")]
+            move = 0
+            if op == "addi" and args[:2] == ["sp", "sp"] and len(args) == 3:
+                move = -(_rv_imm(args[2]) or 0)
+            elif op in ("add", "sub") and args[:2] == ["sp", "sp"]:
+                v = constants.get(i)
+                if v is None:
+                    dynamic = True
+                else:
+                    move = -v if op == "add" else v
+            elif op == "cm.push":
+                move = -(_rv_imm(args[-1]) or 0)
+            elif op == "cm.pop":
+                move = -(_rv_imm(args[-1]) or 0)
+            depth = max(0, depth + move)
+            deepest = max(deepest, depth)
+            if op in ("ret", "mret", "jr", "cm.popret", "cm.popretz", "cm.jt", "unimp", "ebreak"):
+                if op in ("jr", "cm.jt"):                              # a jump table: the cases are the code that nothing else reaches; they run with this frame
+                    todo.extend((k, depth) for k in range(len(body)) if k not in depth_at and body[k - 1][1] in ("ret", "j", "jr", "cm.popret", "cm.popretz"))
+                break
+            if op == "j" or op in RV_BRANCHES:
+                m = re.search(r"\b([0-9a-f]+) <", rest)
+                target = at.get(int(m.group(1), 16)) if m else None
+                if op == "j":
+                    if target is None:
+                        break
+                    i = target
+                    continue
+                if target is not None:
+                    todo.append((target, depth))
+            i += 1
+    return deepest, depth_at, dynamic
+
+
+def parse_riscv(lines, sizes=None):
+    """parse_disassembly for RISC-V."""
+    funcs = {}
+    for name, body in split_functions(lines, sizes):
+        f = funcs.setdefault(name, Func(name))
+        deepest, depth_at, dynamic = _rv_frame(body)
+        f.dynamic = f.dynamic or dynamic
+        if deepest or f.frame is None:
+            f.frame = max(f.frame or 0, deepest) or None
+        loaded = {}                                                     # register -> ("addr", symbol, inside) an address; ("ptr", symbol, inside) the value of that variable
+        for i, (_, op, rest) in enumerate(body):
+            args = [x.strip() for x in rest.split("#")[0].split(",")]
+            symbol, inside = _rv_symbol(rest)
+            leaves = op in ("jal", "jalr", "j", "jr", "tail", "call")
+            if not leaves and op not in RV_BRANCHES:
+                if op in RV_NO_DEST or not args or not args[0]:
+                    continue
+                if op == "addi" and symbol is not None:
+                    loaded[args[0]] = ("addr", symbol, inside)
+                elif op == "lw" and symbol is not None:
+                    loaded[args[0]] = ("ptr", symbol, inside)
+                elif op == "mv" and args[1] in loaded:
+                    loaded[args[0]] = loaded[args[1]]
+                else:
+                    loaded.pop(args[0], None)
+                continue
+            if symbol is not None:                                      # a near or far call, a tail call, a branch into another function; a jump inside the function targets <self+0x..>
+                if symbol != name:
+                    if inside:
+                        f.indirect += 1                                 # the middle of another function: a function without a symbol of its own, its frame is unknown
+                    else:
+                        f.calls.append(symbol)
+                elif op in ("jal", "jalr") and not inside:
+                    f.calls.append(symbol)
+            elif op in ("jalr", "jr"):
+                reg = re.sub(r"^-?\d*\((\w+)\)$", r"\1", args[-1])
+                kind = loaded.get(reg)
+                if op == "jr" and (kind is None or kind[0] != "addr") and depth_at.get(i, 0) > 0:
+                    pass                                                # the frame is still there: the jump table of a switch, not a tail call
+                elif kind is None or kind[2]:
+                    f.indirect += 1
+                elif kind[0] == "addr":
+                    f.calls.append(kind[1])
+                else:
+                    f.via.append(kind[1])
+            if op in ("jal", "jalr", "call"):
+                for reg in RV_CALLER_SAVED:
+                    loaded.pop(reg, None)
     return funcs
 
 
@@ -296,7 +471,8 @@ def check(graph, config, sdkconfig=None, require_optional=False):
                 d = graph.depth(fn)
                 need = base + d[0] + margin
                 rows.append({"task": tname, "callback": cb, "function": fn, "frames": d[0], "base": base, "margin": margin, "need": need, "stack": stack,
-                             "ok": need <= stack, "path": d[1], "indirect": d[2]})
+                             "ok": need <= stack, "path": d[1], "indirect": d[2],
+                             "dynamic": [n for n in (p.rsplit(":", 1)[0] for p in d[1]) if graph.funcs[n].dynamic]})
     return rows, notes
 
 
@@ -354,7 +530,7 @@ def tool_beside(objdump, name):
     """binutils' `objcopy`/`nm` that sit next to the given objdump (the toolchain's own: same prefix)."""
     base = os.path.basename(objdump)
     if "objdump" not in base:
-        raise Problem("cannot find %s next to %s (the objdump has to be a toolchain's xtensa-...-objdump)" % (name, objdump))
+        raise Problem("cannot find %s next to %s (the objdump has to be a toolchain's own, xtensa-...-objdump or riscv32-esp-elf-objdump)" % (name, objdump))
     cand = os.path.join(os.path.dirname(objdump), base.replace("objdump", name))
     if not os.path.exists(cand):
         found = shutil.which(base.replace("objdump", name))
@@ -394,11 +570,25 @@ def disassemble(objdump, elf):
     return dis.stdout.splitlines(), sizes
 
 
-def find_objdump(given):
-    for cand in (given, os.environ.get("OBJDUMP"), "xtensa-esp32s3-elf-objdump", "xtensa-esp-elf-objdump", "xtensa-esp32-elf-objdump"):
+def elf_architecture(elf):
+    """"xtensa" or "riscv" from the header of the ELF file."""
+    try:
+        with open(elf, "rb") as f:
+            head = f.read(20)
+    except OSError as e:
+        raise Problem("cannot read %s: %s" % (elf, e)) from None
+    machine = int.from_bytes(head[18:20], "little") if head[:4] == b"\x7fELF" and len(head) == 20 else None
+    if machine not in ELF_MACHINE:
+        raise Problem("%s is not an ELF image of an Xtensa or RISC-V chip" % elf)
+    return ELF_MACHINE[machine]
+
+
+def find_objdump(given, arch="xtensa"):
+    names = OBJDUMPS[arch]
+    for cand in (given, os.environ.get("OBJDUMP")) + names:
         if cand and (os.path.isfile(cand) or shutil.which(cand)):
             return cand if os.path.isfile(cand) else shutil.which(cand)
-    raise Problem("no objdump for Xtensa: pass --objdump <path> (ESP-IDF's toolchain has xtensa-esp32s3-elf-objdump)")
+    raise Problem("no objdump for %s: pass --objdump <path> (ESP-IDF's toolchain has %s)" % ("Xtensa" if arch == "xtensa" else "RISC-V", names[0]))
 
 
 def render(rows, notes, verbose):
@@ -408,6 +598,8 @@ def render(rows, notes, verbose):
         out.append("%s %-10s %-34s %5d of %5d bytes  (frames %d + task base %d + margin %d)" % (mark, r["task"], r["callback"], r["need"], r["stack"], r["frames"], r["base"], r["margin"]))
         if not r["ok"] or verbose:
             out.append("       deepest path: " + " > ".join(r["path"][:12]) + (" > ..." if len(r["path"]) > 12 else ""))
+            if r["dynamic"]:
+                out.append("       the frame of %s has a part whose size is only known at run time: it is not in the number" % ", ".join(r["dynamic"]))
             if r["indirect"]:
                 out.append("       %d call(s) on that path go through a pointer the tool did not follow (declare what it holds with [[edge]] if it matters)" % r["indirect"])
         if not r["ok"]:
@@ -427,9 +619,11 @@ def load_config(path):
 
 
 def analyse(lines, config, sdkconfig=None, sizes=None, require_optional=False):
-    funcs = parse_disassembly(lines, sizes)
+    arch = architecture(lines)
+    funcs = parse_riscv(lines, sizes) if arch == "riscv" else parse_disassembly(lines, sizes)
     if not any(f.frame is not None for f in funcs.values()):
-        raise Problem("no `entry` instruction in the image: this check is for the Xtensa windowed ABI (ESP32, ESP32-S2, ESP32-S3)")
+        raise Problem("no function with a stack frame in the image: is it a linked RISC-V firmware?" if arch == "riscv"
+                      else "no `entry` instruction in the image: an Xtensa image (ESP32, ESP32-S2, ESP32-S3) uses the windowed ABI")
     edges = list(config.get("edge", []))
     for e in edges:
         if "to" not in e or ("from" in e) == ("via" in e):
@@ -445,7 +639,7 @@ def main(argv=None):
     ap.add_argument("--disasm", help="the text of `objdump -C -d --no-show-raw-insn` instead of --elf (tests)")
     ap.add_argument("--config", required=True, help="the product's stack budget file (TOML)")
     ap.add_argument("--sdkconfig", help="the build's sdkconfig (for a `stack` given as an option name)")
-    ap.add_argument("--objdump", help="the Xtensa objdump (default: $OBJDUMP, then the ESP-IDF toolchain's on PATH)")
+    ap.add_argument("--objdump", help="the toolchain's objdump for the image's architecture (default: $OBJDUMP, then the ESP-IDF toolchain's on PATH)")
     ap.add_argument("--require-optional", action="store_true", help="the image has every component: the `optional` callbacks must be there too (the main image; the rescue image leaves this off)")
     ap.add_argument("-v", "--verbose", action="store_true", help="print the deepest path of every callback, not only of the failing ones")
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -466,7 +660,7 @@ def main(argv=None):
             with open(a.disasm, encoding="utf-8", errors="replace") as f:
                 lines = f.read().splitlines()
         elif a.elf:
-            lines, sizes = disassemble(find_objdump(a.objdump), a.elf)
+            lines, sizes = disassemble(find_objdump(a.objdump, elf_architecture(a.elf)), a.elf)
         else:
             raise Problem("pass --elf (or --disasm, or --check-sources)")
         rows, notes = analyse(lines, config, a.sdkconfig, sizes, a.require_optional)
