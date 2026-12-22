@@ -29,6 +29,7 @@
 #define DEFAULT_CPU_BUDGET_S 2.0
 #define GUARD_EXIT 70                   /* the status of a process that the outer layer ended (on_guard) */
 #define MAX_LINE (32u * 1024u * 1024u)
+#define MAX_OUT_LINE (64u * 1024u * 1024u)      /* the longest line the parent has to take (the Hub: the limit of its reader in hub/apphost.py); a message is two digits a byte */
 #define MAX_MODULE_BYTES (4L * 1024L * 1024L)
 
 typedef struct {
@@ -318,9 +319,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    memset(&lim, 0, sizeof lim);
     lim.mem_limit = DEFAULT_MEM_LIMIT;
-    lim.instr_limit = 0;
     lim.time_limit_s = DEFAULT_CPU_BUDGET_S;
+    lim.send_max = (MAX_OUT_LINE - 2u) / 2u;
     {
         int i;
         for (i = 2; i < argc; ++i) {
@@ -341,6 +343,7 @@ int main(int argc, char **argv)
             }
         }
     }
+    memset(&plat, 0, sizeof plat);
     plat.ctx = &ctx;
     plat.now = l_now;
     plat.cpu = l_cpu;

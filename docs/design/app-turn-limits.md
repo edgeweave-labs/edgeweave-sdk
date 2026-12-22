@@ -48,12 +48,18 @@ function that has a pass inside a loop tells `lua_meter`; anything else needs no
 1. The code of an app runs in coroutines. The scheduler of `weave.lua` runs on the main thread, and nothing of the app runs there: it reads no table that the app can reach, calls no global that the app can replace,
    and the text of an error is made in a coroutine too.
 2. **The meter raises only in coroutines, never on the main thread.** So no limit cuts the scheduler in half.
-3. All that is to run is in one of three linked lists: ready, sleeping, waiting for a reply. An entry is made before it is needed, and one assignment puts it in or takes it out. A change is made or it is not, also when the
-   memory is full, and also in `weave.every`, which runs in the coroutine of the app.
+3. All that is to run is in one of three linked lists: ready, sleeping, waiting for a reply. An entry is made before it is needed, and one assignment puts it in or takes it out. A change is made or it is not,
+   also in `weave.every`, which runs in the coroutine of the app. A full memory does not cut the scheduler in half either: in Lua even the call of a function may need memory, so the runtime has 64 KB of its own beyond the
+   limit of the app (`OWN_ROOM`). The code of the app never runs with it (`P.resume`, `P.close`), a message becomes values without it, and what the scheduler makes for the app to keep (an entry for an event, a
+   coroutine) it makes only while the app is within its limit (`P.fits`). `tests/test_rt_scheduler.py` lets the memory be full from each allocation of the scheduler on. What is left is a device whose memory is really
+   gone, not only the share of the app: that is an error like any other there, and it stops the app.
 4. The scheduler takes one entry at a time and asks before each whether the turn is over. If it is, the rest stays in the lists and runs in the next turn: other timers, a sleeping main program, the second subscriber of
    the same event.
 5. The limit counts from the start of each entry, so a callback is ended for what it did itself. A turn is over when all of it together has used the limit. A turn is therefore at most two limits long.
 6. The runtime reports the end, not the app: once, even if the code caught the error or yielded out of it. The coroutine is dropped. A timer of `weave.every` goes on, as after any other error.
+7. A coroutine that fails without being ended is closed: its `<close>` variables run, in every kind of callback, within the same limits. They cannot wait there (no `weave.sleep`, no call). After an end by the limit nothing of
+   the app runs any more in that turn, so they do not run either.
+8. A built-in module that is loaded at its first use (`weave.ui`, the page layouts) and is cut off in the middle is as if the load had not begun: the next use loads it.
 
 ## Time
 

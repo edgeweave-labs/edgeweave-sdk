@@ -350,7 +350,7 @@ static void store_set(ew_solo *s, const ew_app_msg *m)
 
 /* ---- the runtime's platform */
 
-static double rt_now(void *ctx) { return (double)solo_now((ew_solo *)ctx) / 1000.0; }
+static uint32_t rt_now_ms(void *ctx) { return solo_now((ew_solo *)ctx); }
 static void *rt_raw(void *ctx, void *p, size_t n) { ew_solo *s = (ew_solo *)ctx; return s->c.alloc(s->c.ctx, p, n); }
 static void rt_unload(void *ctx, const char *buf) { (void)ctx; (void)buf; }
 
@@ -636,16 +636,15 @@ static void start_app(ew_solo *s)
     store_load(s, s->def->id);
     limit = s->def->heap_limit != 0 ? s->def->heap_limit : s->info.app_max;
     memset(&pl, 0, sizeof(pl));
+    memset(&lim, 0, sizeof(lim));
     pl.ctx = s;
-    pl.now = rt_now;
+    pl.now_ms = rt_now_ms;
     pl.send = rt_send;
     pl.load = rt_file;
     pl.unload = rt_unload;
-    pl.cpu = NULL;
     pl.raw_alloc = rt_raw;
     lim.mem_limit = limit;
     lim.instr_limit = s->c.instr_limit != 0 ? s->c.instr_limit : RT_DEFAULT_INSTR_LIMIT;
-    lim.time_limit_s = 0.0;
     s->fail[0] = '\0';
     solo_logf(s, "app %s %s: starting; it can have %u KB of memory, this device can give %u KB", s->def->id, s->def->version, (unsigned)(limit / 1024u), (unsigned)(s->info.app_max / 1024u));
     r = rt_new(&pl, &lim, 0);
