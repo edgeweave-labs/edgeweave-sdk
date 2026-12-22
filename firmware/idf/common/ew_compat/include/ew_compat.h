@@ -28,6 +28,12 @@ constexpr size_t kEwLogRingBytes = 4096;
 
 void ew_compat_init();
 void ew_compat_attach(node_platform *plat);
+// 現在跑的映像還在試用嗎（剛更新來的、還沒標成有效）：這時重開機，bootloader 會換回上一版。不需要 node，app_main 一開始就能問（有 node 之後問 node_on_trial）。讀不出分區狀態＝否。
+bool ew_compat_on_trial();
+// 這個映像起不來（記憶體配不到、node_init 失敗）、自己也走不下去的時候叫它：在試用就把原因寫進 log、做一次計畫內的重開機，換回上一版（裝置上不返回）；不在試用就直接返回——重開還是同一個
+// 映像、同一個結果，停在原地讓 USB 還能燒錄才對。沒有它的話，試用中的映像停在那裡就永遠沒有退路：沒當機、沒重開機，bootloader 不會動。只在「真的走不下去」的地方叫，不是逾時或看門狗。
+// plat 給得出 restart 就經過它（試開機的 log 會先寫完）；還沒有 plat 給 nullptr。
+void ew_compat_give_up(const node_platform *plat, const char *why);
 // OTA 寫入進行中嗎（Molt 的 PushUpdate::active）。電源政策用它：寫 flash 的時候不進待機、不睡。
 bool ew_compat_ota_active();
 // 推來的 OTA 要不要現在收：板子登記一個閘門（0＝收；非 0＝現在不要，理由寫進 why），ew_compat_attach 把它接到 node 的 ota_gate；node_core 回 `ota_deferred: <理由>`，Hub 晚點再推。

@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "esp_attr.h"
+#include "esp_log.h"
 #include "esp_system.h"
 #include "molt/ota.hpp"
 #include "molt/ota_push.hpp"
@@ -69,6 +70,20 @@ int log_tail(void *, int has_after, uint32_t after, uint32_t epoch, uint32_t max
 void ew_compat_init() {
   remote_log::install_persistent(g_log_store);
   ota::PushUpdate::report_boot();
+}
+
+bool ew_compat_on_trial() { return ota::PushUpdate::status().pending; }
+
+void ew_compat_give_up(const node_platform *plat, const char *why) {
+  if (!ew_compat_on_trial()) {
+    return;
+  }
+  ESP_LOGE("ew_compat", "trial: this image cannot start (%s), restarting into the one before it", why);
+  if (plat != nullptr && plat->restart != nullptr) {
+    plat->restart(plat->ctx);
+  } else {
+    restart(nullptr);
+  }
 }
 
 bool ew_compat_ota_active() { return g_push.active(); }

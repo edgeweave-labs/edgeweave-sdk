@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/compat-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -240,6 +240,14 @@ $(BUILD)/fw/ble-gatt-test: tests/c/ble_gatt_test.cpp tests/c/idf_stub.h $(BLE_GA
 	@mkdir -p $(BUILD)/fw
 	@for h in $$(sed -n 's/^#include "\(.*\)"/\1/p' $(BLE_GATT_DIR)/ew_ble_gatt.cpp | grep -v '^ew_ble_'); do mkdir -p $$(dirname $(BUILD)/idf_stub/$$h) && echo '#include "idf_stub.h"' > $(BUILD)/idf_stub/$$h; done
 	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-unused-parameter -Itests/c -I$(BUILD)/idf_stub -I$(BLE_GATT_DIR) -I$(BLE_GATT_DIR)/include tests/c/ble_gatt_test.cpp -o $@
+
+# ---- node_core's platform on top of Molt (tests/test_compat.py): the real ew_compat.cpp with a Molt and an ESP-IDF made by the test
+COMPAT_DIR = firmware/idf/common/ew_compat
+$(BUILD)/fw/compat-test: tests/c/compat_test.cpp tests/c/compat_stub.h $(COMPAT_DIR)/ew_compat.cpp $(COMPAT_DIR)/include/ew_compat.h firmware/node_core/node_core.h $(BUILD)/gen/weave_contract.h $(wildcard deps/molt/include/molt/*)
+	@mkdir -p $(BUILD)/fw $(BUILD)/compat_stub/soc
+	@for h in esp_attr esp_err esp_log esp_ota_ops esp_system sdkconfig soc/soc_caps; do echo '#include "compat_stub.h"' > $(BUILD)/compat_stub/$$h.h; done
+	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-unused-function -Itests/c -I$(BUILD)/compat_stub -I$(COMPAT_DIR) -I$(COMPAT_DIR)/include -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/molt/include \
+	  -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common tests/c/compat_test.cpp -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic

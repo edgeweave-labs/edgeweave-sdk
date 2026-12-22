@@ -4,6 +4,8 @@
 
 void ew_node_compat_start(void) { ew_compat_init(); }
 
+void ew_node_compat_give_up(const node_platform *plat, const char *why) { ew_compat_give_up(plat, why); }
+
 void ew_node_compat_attach(node_platform *plat) {
   ew_compat_attach(plat);
   plat->ota_boot_factory = nullptr;   // a generated partition table has no rescue image; a board that has one sets it again

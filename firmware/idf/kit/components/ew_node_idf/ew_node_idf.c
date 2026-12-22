@@ -317,6 +317,7 @@ void ew_node_idf_run(const ew_node_idf_cfg *cfg, const node_platform *plat)
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (node_init(&g_node, &c, plat, fb, fb_size) != 0) {
         ESP_LOGE(TAG, "the node does not start: no memory for the framebuffer (%u bytes) or a callback is missing", (unsigned)node_fb_needed(cfg->board));
+        ew_node_compat_give_up(plat, "the node does not start");
         esp_sleep_enable_timer_wakeup((uint64_t)START_FAILED_SLEEP_S * 1000000ULL);
         esp_deep_sleep_start();
     }
