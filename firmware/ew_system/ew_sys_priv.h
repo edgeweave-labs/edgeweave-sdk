@@ -635,11 +635,66 @@ struct ew_system {
 /* ew_system.c：把一個事件放進投遞佇列（任何 task 都可以呼叫） */
 void ew_push_event(ew_system *s, const ew_ev *e);
 
+/* app_package.c: what an app package is (pure functions, also used by firmware/ew_solo) */
+typedef struct {                             /* the arguments of sys.install.begin */
+    char id[EW_APP_ID_MAX];
+    char rev[EW_INST_REV_MAX];
+    int target;                              /* EW_STORE_SD 或 EW_STORE_INTERNAL */
+    int perms[EW_PERM_COUNT];                /* -1＝不指定（先問我） */
+    ew_inst_file files[EW_INST_MAX_FILES];
+    unsigned nfiles;
+    uint32_t total;
+} ew_pkg_begin;
+int ew_ver_cmp(const char *a, const char *b);                                     /* 版本比較（點分隔的數字）：-1、0、1 */
+int ew_app_id_ok(const char *id);                                                 /* app id 的規則：英數開頭、英數與 - _，少於 EW_APP_ID_MAX 位元組 */
+/* A manifest as an ew_app_def with its strings and tables, in one allocation with the def first (releasing it releases all). in_place = 1: the manifest itself stays where it is for as long as the def is used (flash), so
+ * no copy of it is kept. NULL: `why` has the reason. */
+ew_app_def *ew_manifest_build(void *(*alloc)(void *, size_t), void (*release)(void *, void *), void *ctx, const uint8_t *blob, size_t len, int in_place, char *why, size_t whycap);
+int ew_pkg_begin_parse(const uint8_t *args, size_t n, ew_pkg_begin *a, char *why, size_t wc);     /* 0 = the request is in order; -1: why = the error for the reply */
+int ew_pkg_chunk_parse(const uint8_t *args, size_t n, int64_t *offset, const uint8_t **data, size_t *len, char *why, size_t wc);
+int ew_pkg_arg_id(const uint8_t *args, size_t n, char *id, size_t cap);           /* the `id` of remove and rollback */
+int ew_pkg_files_match(const uint8_t *blob, size_t len, const ew_inst_file *files, unsigned nfiles, const char *rev, char *why, size_t wc);
+int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
+const char *ew_perm_name(int perm);
+int ew_perm_of_kind(const char *kind);                                            /* the class that using a kind asks for (EW_PERM_*), -1 = none */
+
+/* app_msg.c: the messages between an app and its host (pure functions, also used by firmware/ew_solo) */
+typedef struct {                             /* one message of the app; the pointers are into the message */
+    char op[16], method[40], name[16];
+    int64_t id, handle;
+    const char *msg, *key;                   /* log and error; store_set */
+    size_t msg_len, key_len;
+    const uint8_t *args, *value;             /* call; store_set (NULL: not in the message) */
+    size_t args_len, value_len;
+} ew_app_msg;
+const ew_kind_def *ew_kind_find(const char *kind);                                /* the kind in the contract catalogue; NULL = not there */
+int ew_msg_parse(const uint8_t *cbor, size_t n, ew_app_msg *m);
+void ew_msg_put_cap(ncbor_w *w, unsigned handle, int online, const char *node, const char *id, const char *kind, const uint8_t *spec, size_t spec_len, const ew_kind_def *d);
+void ew_msg_put_need(ncbor_w *w, const ew_app_need *nd, unsigned ncaps);          /* the name of a need and its map, up to and including the head of `caps`: ncaps x ew_msg_put_cap follow */
+void ew_msg_put_metrics(ncbor_w *w);
+#define EW_MSG_REPLY_HEAD 40u            /* the head of a reply, at most */
+void ew_msg_reply_head(ncbor_w *w, int64_t id, int ok);                           /* a reply up to its `result` (or `error`), which the caller writes next */
+size_t ew_msg_reply(uint8_t *out, size_t cap, int64_t id, const uint8_t *result, size_t len, const char *error);     /* error NULL = ok with `result`; 0 = does not fit */
+size_t ew_msg_data(uint8_t *out, size_t cap, int handle, const char *name, const uint8_t *value, size_t len);
+
 /* ew_cbor.c */
 int ew_r_str(ncbor_r *r, const char **s, size_t *len);
 int ew_cbor_text_fix(const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *outlen);
 int ew_cbor_map_find(const uint8_t *m, size_t n, const char *key, const uint8_t **v, size_t *vlen);
 int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char *val, uint8_t *out, size_t cap, size_t *outlen);
+int ew_cbor_map_set(const uint8_t *m, size_t n, const char *key, size_t klen, const uint8_t *val, size_t val_len, uint8_t *out, size_t cap, size_t *outlen);     /* any CBOR item; val NULL = take the key out */
+
+/* raster_text.c */
+#define EW_RASTER_HEAD 32u              /* what the reply has around the picture, at most */
+typedef struct {
+    const char *text;
+    size_t len;
+    const ew_font *font;
+    int max_w, w, h;                    /* w, h: the size of the picture */
+    size_t room;                        /* the bytes the reply needs, at most */
+} ew_raster_job;
+const char *ew_raster_plan(ew_raster_job *j, const ew_font *(*font_for_px)(void *, int), void *ctx, const uint8_t *args, size_t n);     /* NULL = planned; otherwise the error for the reply */
+const char *ew_raster_result(const ew_raster_job *j, uint8_t *out, size_t cap, size_t *len);
 int ew_where_match(const uint8_t *spec, size_t spec_len, const uint8_t *where, size_t where_len);
 
 /* 小工具 */
@@ -696,9 +751,6 @@ void ew_store_drop(ew_system *s, const char *app_id);                           
 int ew_perm_state(ew_system *s, const ew_app_def *def, int perm);                 /* EW_PERM_* */
 int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state);        /* 0＝存好了 */
 void ew_perm_load(ew_system *s, const ew_app_def *def);                           /* 啟動時讀進 s->fg_perm */
-int ew_perm_key(const char *key, size_t n);                                       /* "net"／"notify"／"control" → EW_PERM_*；其他 -1 */
-const char *ew_perm_name(int perm);
-int ew_perm_of_kind(const char *kind);                                            /* the class that using a kind asks for (EW_PERM_*), -1 = none */
 const char *ew_perm_state_label(int state);                                       /* 自動／先問我／不允許 */
 /* 檢查前景 app 能不能用這類權限：回 NULL＝可以；否則回錯誤文字（"denied: …" 或 "ask: …"，後者同時排好詢問頁） */
 const char *ew_perm_gate(ew_system *s, int perm);
@@ -745,8 +797,6 @@ int ew_settings_boot_wait_ms(const ew_system *s, uint32_t now);
 int ew_setting_check_cbor(const ew_setting_decl *d, const uint8_t *val, size_t n);   /* 測試用：一個 CBOR 值合不合宣告 */
 
 /* appcat.c：app 目錄 */
-int ew_ver_cmp(const char *a, const char *b);                                     /* 版本比較（點分隔的數字）：-1、0、1 */
-int ew_app_id_ok(const char *id);                                                 /* app id 的規則：英數開頭、英數與 - _，少於 EW_APP_ID_MAX 位元組 */
 const ew_app_def *ew_app_find(const ew_system *s, const char *id);               /* NULL＝沒有 */
 int ew_app_exists(ew_system *s, const char *id);                                  /* 同 ew_app_find，但任何 task 都可以呼叫（經 ew_lock） */
 unsigned ew_app_count(const ew_system *s);

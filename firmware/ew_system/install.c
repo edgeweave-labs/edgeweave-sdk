@@ -57,52 +57,6 @@ static int reply_error(uint8_t *out, size_t cap, size_t *out_len, const char *er
 /* ---- 路徑 */
 #define PATHBUF 192                          /* "apps/<id>.new/<相對路徑>" 放得下的暫存（id 最長 27、相對路徑最長 47） */
 
-static int path_ok(const char *p, size_t n)
-{
-    size_t i, seg = 0, depth = 1;
-
-    if (n == 0 || n >= EW_INST_PATH_MAX) {
-        return 0;
-    }
-    for (i = 0; i < n; ++i) {
-        const char c = p[i];
-        if (c == '/') {
-            if (seg == 0 || ++depth > 3) {
-                return 0;
-            }
-            seg = 0;
-            continue;
-        }
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-' || (c == '.' && seg > 0))) {
-            return 0;                        /* 段不能以點開頭：沒有 "." 與 ".."，也沒有隱藏檔 */
-        }
-        ++seg;
-    }
-    return seg > 0;
-}
-
-static int hex_nibble(char c)
-{
-    return c >= '0' && c <= '9' ? c - '0' : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1));
-}
-
-static int hex_to_sha(const char *h, size_t n, uint8_t out[32])
-{
-    size_t i;
-
-    if (n != 64) {
-        return -1;
-    }
-    for (i = 0; i < 32; ++i) {
-        const int a = hex_nibble(h[2 * i]), b = hex_nibble(h[2 * i + 1]);
-        if (a < 0 || b < 0) {
-            return -1;
-        }
-        out[i] = (uint8_t)(a << 4 | b);
-    }
-    return 0;
-}
-
 static int exists(const ew_fs *fs, const char *path)
 {
     int is_dir;
@@ -288,125 +242,6 @@ static void fail_staging(ew_system *s, const char *why)
     drop_staging(s);
 }
 
-/* begin 的參數 */
-typedef struct {
-    char id[EW_APP_ID_MAX];
-    char rev[EW_INST_REV_MAX];
-    int target;                              /* EW_STORE_SD 或 EW_STORE_INTERNAL */
-    int perms[EW_PERM_COUNT];                /* -1＝不指定（先問我） */
-    ew_inst_file files[EW_INST_MAX_FILES];
-    unsigned nfiles;
-    uint32_t total;
-} begin_args;
-
-static int parse_files(ncbor_r *r, begin_args *a, char *why, size_t wc)
-{
-    uint64_t cnt, i;
-
-    if (ncbor_r_array(r, &cnt) != 0 || cnt == 0 || cnt > EW_INST_MAX_FILES) {
-        snprintf(why, wc, "bad_args: files (1 to %d)", EW_INST_MAX_FILES);
-        return -1;
-    }
-    for (i = 0; i < cnt; ++i) {
-        uint64_t pairs, j;
-        ew_inst_file *f = &a->files[i];
-        int have_p = 0, have_h = 0, have_n = 0;
-        memset(f, 0, sizeof(*f));
-        if (ncbor_r_map(r, &pairs) != 0) {
-            snprintf(why, wc, "bad_args: files");
-            return -1;
-        }
-        for (j = 0; j < pairs; ++j) {
-            const char *k;
-            size_t kl;
-            if (ncbor_r_text(r, &k, &kl) != 0) {
-                snprintf(why, wc, "bad_args: files");
-                return -1;
-            }
-            if (ncbor_text_is(k, kl, "p")) {
-                const char *v;
-                size_t vl;
-                if (ncbor_r_text(r, &v, &vl) != 0 || !path_ok(v, vl)) {
-                    snprintf(why, wc, "bad_args: file path");
-                    return -1;
-                }
-                memcpy(f->path, v, vl);
-                f->path[vl] = '\0';
-                have_p = 1;
-            } else if (ncbor_text_is(k, kl, "n")) {
-                int64_t v;
-                if (ncbor_r_int(r, &v) != 0 || v < 0 || v > (int64_t)EW_INST_MAX_BYTES) {
-                    snprintf(why, wc, "too_large: a file");
-                    return -1;
-                }
-                f->size = (uint32_t)v;
-                have_n = 1;
-            } else if (ncbor_text_is(k, kl, "h")) {
-                const char *v;
-                size_t vl;
-                if (ncbor_r_text(r, &v, &vl) != 0 || hex_to_sha(v, vl, f->sha) != 0) {
-                    snprintf(why, wc, "bad_args: sha256");
-                    return -1;
-                }
-                have_h = 1;
-            } else if (ncbor_r_skip(r) != 0) {
-                snprintf(why, wc, "bad_args: files");
-                return -1;
-            }
-        }
-        if (!have_p || !have_n || !have_h) {
-            snprintf(why, wc, "bad_args: a file needs p, n and h");
-            return -1;
-        }
-        a->total += f->size;
-    }
-    a->nfiles = (unsigned)cnt;
-    if (a->total > EW_INST_MAX_BYTES) {
-        snprintf(why, wc, "too_large: %u bytes (at most %u)", (unsigned)a->total, (unsigned)EW_INST_MAX_BYTES);
-        return -1;
-    }
-    return 0;
-}
-
-static int parse_perms(ncbor_r *r, begin_args *a)
-{
-    uint64_t pairs, i;
-
-    if (ncbor_r_map(r, &pairs) != 0) {
-        return -1;
-    }
-    for (i = 0; i < pairs; ++i) {
-        const char *k, *v;
-        size_t kl, vl;
-        int p;
-        if (ncbor_r_text(r, &k, &kl) != 0 || ncbor_r_text(r, &v, &vl) != 0 || (p = ew_perm_key(k, kl)) < 0) {
-            return -1;
-        }
-        if (ncbor_text_is(v, vl, "auto")) {
-            a->perms[p] = EW_PERM_AUTO;
-        } else if (ncbor_text_is(v, vl, "ask")) {
-            a->perms[p] = EW_PERM_ASK;
-        } else if (ncbor_text_is(v, vl, "deny")) {
-            a->perms[p] = EW_PERM_DENY;
-        } else {
-            return -1;
-        }
-    }
-    return 0;
-}
-
-static int in_sequence_has(const begin_args *a, const char *p)
-{
-    unsigned i;
-
-    for (i = 0; i < a->nfiles; ++i) {
-        if (strcmp(a->files[i].path, p) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* 跳過大小是 0 的檔案、把剛收滿的檔案收尾：建空檔、驗 sha256、換下一個。回 0＝正常，-1＝sha256 不對（why 填原因） */
 static int advance(ew_system *s, const ew_fs *fs, char *why, size_t wc)
 {
@@ -455,88 +290,17 @@ static int mkdirs_for(ew_system *s, const ew_fs *fs, const char *rel)
 
 static int m_begin(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, size_t cap, size_t *out_len)
 {
-    begin_args *a;
-    ncbor_r r;
-    uint64_t pairs, i;
+    ew_pkg_begin *a;
     char why[96] = "";
     int st, fallback = 0;
     const ew_fs *fs;
-    unsigned k;
     uint32_t now = s->p.now_ms(s->p.ctx);
 
-    a = (begin_args *)ew_alloc(s, sizeof(*a));
+    a = (ew_pkg_begin *)ew_alloc(s, sizeof(*a));
     if (a == NULL) {
         return reply_error(out, cap, out_len, "busy: out of memory");
     }
-    memset(a, 0, sizeof(*a));
-    a->target = EW_STORE_SD;
-    for (k = 0; k < EW_PERM_COUNT; ++k) {
-        a->perms[k] = -1;
-    }
-    ncbor_r_init(&r, args, n);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        ew_free(s, a);
-        return reply_error(out, cap, out_len, "bad_args: need a map");
-    }
-    for (i = 0; i < pairs; ++i) {
-        const char *key;
-        size_t kl;
-        if (ncbor_r_text(&r, &key, &kl) != 0) {
-            snprintf(why, sizeof(why), "bad_args");
-            break;
-        }
-        if (ncbor_text_is(key, kl, "id")) {
-            const char *v;
-            size_t vl;
-            if (ncbor_r_text(&r, &v, &vl) != 0 || vl >= sizeof(a->id)) {
-                snprintf(why, sizeof(why), "bad_args: id");
-                break;
-            }
-            memcpy(a->id, v, vl);
-        } else if (ncbor_text_is(key, kl, "rev")) {
-            const char *v;
-            size_t vl;
-            if (ncbor_r_text(&r, &v, &vl) != 0 || vl >= sizeof(a->rev)) {
-                snprintf(why, sizeof(why), "bad_args: rev");
-                break;
-            }
-            memcpy(a->rev, v, vl);
-        } else if (ncbor_text_is(key, kl, "target")) {
-            const char *v;
-            size_t vl;
-            if (ncbor_r_text(&r, &v, &vl) != 0 || !(ncbor_text_is(v, vl, "sd") || ncbor_text_is(v, vl, "internal"))) {
-                snprintf(why, sizeof(why), "bad_args: target is sd or internal");
-                break;
-            }
-            a->target = ncbor_text_is(v, vl, "sd") ? EW_STORE_SD : EW_STORE_INTERNAL;
-        } else if (ncbor_text_is(key, kl, "perms")) {
-            if (parse_perms(&r, a) != 0) {
-                snprintf(why, sizeof(why), "bad_args: perms");
-                break;
-            }
-        } else if (ncbor_text_is(key, kl, "files")) {
-            if (parse_files(&r, a, why, sizeof(why)) != 0) {
-                break;
-            }
-        } else if (ncbor_r_skip(&r) != 0) {
-            snprintf(why, sizeof(why), "bad_args");
-            break;
-        }
-    }
-    if (why[0] == '\0' && !ew_app_id_ok(a->id)) {
-        snprintf(why, sizeof(why), "bad_args: id");
-    }
-    if (why[0] == '\0' && (!in_sequence_has(a, "app.cbor") || !in_sequence_has(a, "main.lua"))) {
-        snprintf(why, sizeof(why), "bad_args: a package has app.cbor and main.lua");
-    }
-    for (k = 0; why[0] == '\0' && k < a->nfiles; ++k) {
-        unsigned j;
-        for (j = k + 1; j < a->nfiles; ++j) {
-            if (strcmp(a->files[k].path, a->files[j].path) == 0) {
-                snprintf(why, sizeof(why), "bad_args: a file twice");
-            }
-        }
-    }
+    (void)ew_pkg_begin_parse(args, n, a, why, sizeof(why));
     if (why[0] != '\0') {
         ew_free(s, a);
         return reply_error(out, cap, out_len, why);
@@ -615,8 +379,6 @@ static int m_begin(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
 
 static int m_chunk(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, size_t cap, size_t *out_len)
 {
-    ncbor_r r;
-    uint64_t pairs, i;
     int64_t offset = -1;
     const uint8_t *data = NULL;
     size_t dlen = 0, done = 0;
@@ -624,23 +386,8 @@ static int m_chunk(ew_system *s, const uint8_t *args, size_t n, uint8_t *out, si
     char why[64] = "";
     ew_inst *in = &s->inst;
 
-    ncbor_r_init(&r, args, n);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        return reply_error(out, cap, out_len, "bad_args: need a map");
-    }
-    for (i = 0; i < pairs; ++i) {
-        const char *k;
-        size_t kl;
-        if (ncbor_r_text(&r, &k, &kl) != 0) {
-            return reply_error(out, cap, out_len, "bad_args");
-        }
-        if (ncbor_text_is(k, kl, "offset")) {
-            if (ncbor_r_int(&r, &offset) != 0) { return reply_error(out, cap, out_len, "bad_args: offset"); }
-        } else if (ncbor_text_is(k, kl, "data")) {
-            if (ncbor_r_bytes(&r, &data, &dlen) != 0) { return reply_error(out, cap, out_len, "bad_args: data"); }
-        } else if (ncbor_r_skip(&r) != 0) {
-            return reply_error(out, cap, out_len, "bad_args");
-        }
+    if (ew_pkg_chunk_parse(args, n, &offset, &data, &dlen, why, sizeof(why)) != 0) {
+        return reply_error(out, cap, out_len, why);
     }
     ew_lock(s);
     if (in->state != INST_STAGING) {
@@ -706,12 +453,7 @@ static int manifest_matches(ew_system *s, const ew_fs *fs, char *why, size_t wc)
     char p[PATHBUF];
     size_t len = 0;
     uint8_t *buf;
-    ncbor_r r;
-    uint64_t pairs, i;
-    unsigned listed = 0, k;
-    int ok = 0;
-    char mrev[EW_INST_REV_MAX] = "";
-    int has_files = 0;
+    int ok;
 
     staging_path(s, p, sizeof(p), "app.cbor");
     {
@@ -731,88 +473,9 @@ static int manifest_matches(ew_system *s, const ew_fs *fs, char *why, size_t wc)
         ew_free(s, buf);
         return -1;
     }
-    ncbor_r_init(&r, buf, len);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        ew_free(s, buf);
-        snprintf(why, wc, "bad_manifest");
-        return -1;
-    }
-    ok = 1;
-    for (i = 0; ok && i < pairs; ++i) {
-        const char *k2;
-        size_t kl;
-        if (ncbor_r_text(&r, &k2, &kl) != 0) { ok = 0; break; }
-        if (ncbor_text_is(k2, kl, "rev")) {
-            const char *v;
-            size_t vl;
-            if (ncbor_r_text(&r, &v, &vl) != 0 || vl >= sizeof(mrev)) { ok = 0; break; }
-            memcpy(mrev, v, vl);
-            mrev[vl] = '\0';
-        } else if (ncbor_text_is(k2, kl, "files")) {
-            uint64_t cnt, j;
-            has_files = 1;
-            if (ncbor_r_array(&r, &cnt) != 0) { ok = 0; break; }
-            for (j = 0; ok && j < cnt; ++j) {
-                uint64_t fp, q;
-                char path[EW_INST_PATH_MAX] = "";
-                int64_t size = -1;
-                uint8_t sha[32];
-                int have_sha = 0;
-                if (ncbor_r_map(&r, &fp) != 0) { ok = 0; break; }
-                for (q = 0; q < fp; ++q) {
-                    const char *fk;
-                    size_t fl;
-                    if (ncbor_r_text(&r, &fk, &fl) != 0) { ok = 0; break; }
-                    if (ncbor_text_is(fk, fl, "p")) {
-                        const char *v;
-                        size_t vl;
-                        if (ncbor_r_text(&r, &v, &vl) != 0 || vl >= sizeof(path)) { ok = 0; break; }
-                        memcpy(path, v, vl);
-                        path[vl] = '\0';
-                    } else if (ncbor_text_is(fk, fl, "n")) {
-                        if (ncbor_r_int(&r, &size) != 0) { ok = 0; break; }
-                    } else if (ncbor_text_is(fk, fl, "h")) {
-                        const char *v;
-                        size_t vl;
-                        if (ncbor_r_text(&r, &v, &vl) != 0 || hex_to_sha(v, vl, sha) != 0) { ok = 0; break; }
-                        have_sha = 1;
-                    } else if (ncbor_r_skip(&r) != 0) { ok = 0; break; }
-                }
-                if (ok) {
-                    int found = 0;
-                    for (k = 0; k < s->inst.nfiles; ++k) {
-                        const ew_inst_file *f = &s->inst.files[k];
-                        if (strcmp(f->path, path) == 0) {
-                            found = have_sha && size == (int64_t)f->size && node_ct_equal(sha, f->sha, 32);
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        snprintf(why, wc, "bad_manifest: %s does not match what was sent", path);
-                        ew_free(s, buf);
-                        return -1;
-                    }
-                    ++listed;
-                }
-            }
-        } else if (ncbor_r_skip(&r) != 0) {
-            ok = 0;
-        }
-    }
+    ok = ew_pkg_files_match(buf, len, s->inst.files, s->inst.nfiles, s->inst.rev, why, wc) == 0;
     ew_free(s, buf);
-    if (!ok || !has_files) {
-        snprintf(why, wc, "bad_manifest");
-        return -1;
-    }
-    if (listed + 1u != s->inst.nfiles) {                         /* 收到的檔案 = 清單列的 + app.cbor 本身 */
-        snprintf(why, wc, "bad_manifest: the file list and what was sent differ");
-        return -1;
-    }
-    if (s->inst.rev[0] != '\0' && strcmp(s->inst.rev, mrev) != 0) {
-        snprintf(why, wc, "bad_manifest: the revision differs from the request");
-        return -1;
-    }
-    return 0;
+    return ok ? 0 : -1;
 }
 
 static int m_commit(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
@@ -874,37 +537,6 @@ static int m_abort(ew_system *s, uint8_t *out, size_t cap, size_t *out_len)
 
 /* ---- remove、rollback：只排請求 */
 
-static int arg_id(const uint8_t *args, size_t n, char *id, size_t cap)
-{
-    ncbor_r r;
-    uint64_t pairs, i;
-
-    id[0] = '\0';
-    ncbor_r_init(&r, args, n);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        return -1;
-    }
-    for (i = 0; i < pairs; ++i) {
-        const char *k;
-        size_t kl;
-        if (ncbor_r_text(&r, &k, &kl) != 0) {
-            return -1;
-        }
-        if (ncbor_text_is(k, kl, "id")) {
-            const char *v;
-            size_t vl;
-            if (ncbor_r_text(&r, &v, &vl) != 0 || vl >= cap) {
-                return -1;
-            }
-            memcpy(id, v, vl);
-            id[vl] = '\0';
-        } else if (ncbor_r_skip(&r) != 0) {
-            return -1;
-        }
-    }
-    return ew_app_id_ok(id) ? 0 : -1;
-}
-
 /* id 目前贏的那一份外部複本的資訊（在目錄表裡，經 ew_lock 讀）；回 0＝有 */
 static int find_external(ew_system *s, const char *id, int *src, int *has_prev)
 {
@@ -963,7 +595,7 @@ static int m_queue(ew_system *s, int op, const uint8_t *args, size_t n, uint8_t 
     char id[EW_APP_ID_MAX], err[96];
     ncbor_w w;
 
-    if (arg_id(args, n, id, sizeof(id)) != 0) {
+    if (ew_pkg_arg_id(args, n, id, sizeof(id)) != 0) {
         return reply_error(out, cap, out_len, "bad_args: id");
     }
     if (ew_install_request(s, op, id, err, sizeof(err)) != 0) {

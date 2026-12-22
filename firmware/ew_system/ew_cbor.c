@@ -160,13 +160,12 @@ int ew_cbor_map_find(const uint8_t *m, size_t n, const char *key, const uint8_t 
     return -1;
 }
 
-/* map 複製一份，key 設成 text 值 val（原本有的拿掉）。m 為 NULL／0＝從空 map 開始。 */
-int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char *val, uint8_t *out, size_t cap, size_t *outlen)
+/* A copy of the map with `key` set (an entry it had is replaced): to the text `text`, or to the CBOR item `val`; with neither the key is taken out. m NULL or n 0 = an empty map. */
+static int map_set(const uint8_t *m, size_t n, const char *key, size_t klen, const char *text, const uint8_t *val, size_t val_len, uint8_t *out, size_t cap, size_t *outlen)
 {
     ncbor_r r;
     ncbor_w w;
     uint64_t pairs = 0, i, keep = 0;
-    const size_t klen = strlen(key);
 
     memset(&r, 0, sizeof(r));
     ncbor_w_init(&w, out, cap);
@@ -187,7 +186,7 @@ int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char
             }
         }
     }
-    ncbor_w_map(&w, keep + 1u);
+    ncbor_w_map(&w, keep + (text != NULL || val != NULL ? 1u : 0u));
     if (m != NULL && n != 0) {
         ncbor_r_init(&r, m, n);
         (void)ncbor_r_map(&r, &pairs);
@@ -207,13 +206,29 @@ int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char
             }
         }
     }
-    ncbor_w_text(&w, key);
-    ncbor_w_text(&w, val);
+    if (text != NULL || val != NULL) {
+        ncbor_w_textn(&w, key, klen);
+        if (text != NULL) {
+            ncbor_w_text(&w, text);
+        } else {
+            ncbor_w_raw(&w, val, val_len);
+        }
+    }
     if (r.err || w.overflow) {
         return -1;
     }
     *outlen = w.len;
     return 0;
+}
+
+int ew_cbor_map_set_text(const uint8_t *m, size_t n, const char *key, const char *val, uint8_t *out, size_t cap, size_t *outlen)
+{
+    return map_set(m, n, key, strlen(key), val, NULL, 0u, out, cap, outlen);
+}
+
+int ew_cbor_map_set(const uint8_t *m, size_t n, const char *key, size_t klen, const uint8_t *val, size_t val_len, uint8_t *out, size_t cap, size_t *outlen)
+{
+    return map_set(m, n, key, klen, NULL, val, val_len, out, cap, outlen);
 }
 
 /* ---- 規格條件（和 hub/directory.py 的 match_where 同一套：值相等；值是 map 時支援 min／max／has） */

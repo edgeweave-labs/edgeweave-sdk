@@ -9,24 +9,6 @@
 
 #include "ew_sys_priv.h"
 
-static const char *const k_key[EW_PERM_COUNT] = {"net", "notify", "control", "overlay", "mic", "speaker", "camera"};
-
-const char *ew_perm_name(int perm)
-{
-    return perm >= 0 && perm < EW_PERM_COUNT ? k_key[perm] : "";
-}
-
-int ew_perm_key(const char *key, size_t n)
-{
-    int i;
-    for (i = 0; i < EW_PERM_COUNT; ++i) {
-        if (strlen(k_key[i]) == n && memcmp(k_key[i], key, n) == 0) {
-            return i;
-        }
-    }
-    return -1;
-}
-
 const char *ew_perm_state_label(int state)
 {
     return state == EW_PERM_AUTO ? "自動" : (state == EW_PERM_ASK ? "先問我" : "不允許");
@@ -97,7 +79,7 @@ int ew_perm_set(ew_system *s, const ew_app_def *def, int perm, int state)
     ncbor_w_init(&w, blob, sizeof(blob));
     ncbor_w_map(&w, EW_PERM_COUNT);
     for (i = 0; i < EW_PERM_COUNT; ++i) {
-        ncbor_w_text(&w, k_key[i]);
+        ncbor_w_text(&w, ew_perm_name(i));
         ncbor_w_uint(&w, st[i]);
     }
     kv_name(key, sizeof(key), def->id);
@@ -141,21 +123,6 @@ const char *ew_perm_gate(ew_system *s, int perm)
     }
     ew_perm_ask(s, perm);
     return "ask: asking the owner first; the app restarts after the answer";
-}
-
-/* The permission class that using a kind asks for (the contract's category of the kind: control, network, overlay, mic, speaker; reading data asks for nothing): -1 = none. One table for the device and the Hub (hub/devbind.py). */
-int ew_perm_of_kind(const char *kind)
-{
-    unsigned i;
-
-    for (i = 0; i < ew_catalog_count; ++i) {
-        if (strcmp(ew_catalog[i].kind, kind) == 0) {
-            const char *c = ew_catalog[i].permission;
-
-            return strcmp(c, "control") == 0 ? EW_PERM_CONTROL : (strcmp(c, "network") == 0 ? EW_PERM_NET : (strcmp(c, "overlay") == 0 ? EW_PERM_OVERLAY : (strcmp(c, "mic") == 0 ? EW_PERM_MIC : (strcmp(c, "speaker") == 0 ? EW_PERM_SPEAKER : (strcmp(c, "camera") == 0 ? EW_PERM_CAMERA : -1)))));
-        }
-    }
-    return -1;
 }
 
 static int has_local_kind(const ew_system *s, const char *kind)
