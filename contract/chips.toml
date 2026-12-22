@@ -1,0 +1,159 @@
+# The chips EdgeWeave firmware can be built for: one table per chip family, and the only place in the SDK that says what a chip has.
+# A board profile names its chip (`chip = "esp32c6"`); everything else about the silicon is read from here (contract/chips.py) and never written again in a board, a tool or a component.
+#
+# The facts are ESP-IDF's own (components/soc/<chip>/include/soc/soc_caps.h, soc.h, the bootloader's Kconfig): `python3 tools/check_chips.py --idf $IDF_PATH` compares every field with them and
+# fails on a difference, so a new ESP-IDF release or a typing error cannot leave this file wrong. Checked with ESP-IDF v5.5.3.
+#
+#   arch            "xtensa" (windowed ABI) or "riscv": which stack check, which exception causes, which toolchain
+#   cores           application CPU cores
+#   dram_kb         the internal RAM the data bus sees (SOC_DRAM_LOW to SOC_DRAM_HIGH); part of it holds code, the caches and the radio's memory, so the heap is always smaller
+#   rtc_kb          the RTC / LP memory that keeps variables over a restart and a deep sleep (RTC_NOINIT_ATTR); 0 = the chip has none
+#   psram           the external RAM modes the chip supports ([] = the chip cannot have PSRAM)
+#   radio           "wifi", "ble", "bt_classic", "ieee802154"
+#   ethernet        the chip has an Ethernet MAC (a board adds the PHY)
+#   usb             "serial_jtag" (console and flashing without a driver chip), "otg"
+#   peripherals     optional blocks a board's drivers may need: i2s, sdmmc, i80 (parallel LCD), rgb (RGB LCD), dsi, dvp (parallel camera, through LCD_CAM or the I2S block), csi, touch, dac, pcnt. SPI, I2C, UART, ADC and LEDC are on every chip
+#   bootloader_offset  where the ROM expects the second-stage bootloader
+#   links           how a node on this chip can reach the Hub with what the SDK ships, best first: "wifi", "ethernet", "ble" (through the host's GATT bridge)
+#
+# What a board can run (the support level) is computed from these facts and the board's memory: contract/chips.py support(), docs/design/board-support.md.
+
+[chip.esp32]
+name = "ESP32"
+arch = "xtensa"
+cores = 2
+dram_kb = 328
+rtc_kb = 8
+psram = ["quad"]
+radio = ["wifi", "ble", "bt_classic"]
+ethernet = true
+usb = []
+peripherals = ["i2s", "sdmmc", "i80", "dvp", "touch", "dac", "pcnt"]
+bootloader_offset = 0x1000
+links = ["wifi", "ethernet", "ble"]
+
+[chip.esp32s2]
+name = "ESP32-S2"
+arch = "xtensa"
+cores = 1
+dram_kb = 320
+rtc_kb = 8
+psram = ["quad"]
+radio = ["wifi"]
+ethernet = false
+usb = ["otg"]
+peripherals = ["i2s", "i80", "dvp", "touch", "dac", "pcnt"]
+bootloader_offset = 0x1000
+links = ["wifi"]
+
+[chip.esp32s3]
+name = "ESP32-S3"
+arch = "xtensa"
+cores = 2
+dram_kb = 480
+rtc_kb = 8
+psram = ["quad", "octal"]
+radio = ["wifi", "ble"]
+ethernet = false
+usb = ["serial_jtag", "otg"]
+peripherals = ["i2s", "sdmmc", "i80", "rgb", "dvp", "touch", "pcnt"]
+bootloader_offset = 0x0
+links = ["wifi", "ble"]
+
+[chip.esp32c2]
+name = "ESP32-C2"
+arch = "riscv"
+cores = 1
+dram_kb = 256
+rtc_kb = 0
+psram = []
+radio = ["wifi", "ble"]
+ethernet = false
+usb = []
+peripherals = []
+bootloader_offset = 0x0
+links = ["wifi", "ble"]
+
+[chip.esp32c3]
+name = "ESP32-C3"
+arch = "riscv"
+cores = 1
+dram_kb = 384
+rtc_kb = 8
+psram = []
+radio = ["wifi", "ble"]
+ethernet = false
+usb = ["serial_jtag"]
+peripherals = ["i2s"]
+bootloader_offset = 0x0
+links = ["wifi", "ble"]
+
+[chip.esp32c5]
+name = "ESP32-C5"
+arch = "riscv"
+cores = 1
+dram_kb = 384
+rtc_kb = 16
+psram = ["quad"]
+radio = ["wifi", "ble", "ieee802154"]
+ethernet = false
+usb = ["serial_jtag"]
+peripherals = ["i2s", "pcnt"]
+bootloader_offset = 0x2000
+links = ["wifi", "ble"]
+
+[chip.esp32c6]
+name = "ESP32-C6"
+arch = "riscv"
+cores = 1
+dram_kb = 512
+rtc_kb = 16
+psram = []
+radio = ["wifi", "ble", "ieee802154"]
+ethernet = false
+usb = ["serial_jtag"]
+peripherals = ["i2s", "pcnt"]
+bootloader_offset = 0x0
+links = ["wifi", "ble"]
+
+[chip.esp32c61]
+name = "ESP32-C61"
+arch = "riscv"
+cores = 1
+dram_kb = 320
+rtc_kb = 0
+psram = ["quad"]
+radio = ["wifi", "ble"]
+ethernet = false
+usb = ["serial_jtag"]
+peripherals = ["i2s"]
+bootloader_offset = 0x0
+links = ["wifi", "ble"]
+
+[chip.esp32h2]
+name = "ESP32-H2"
+arch = "riscv"
+cores = 1
+dram_kb = 320
+rtc_kb = 4
+psram = []
+radio = ["ble", "ieee802154"]
+ethernet = false
+usb = ["serial_jtag"]
+peripherals = ["i2s", "pcnt"]
+bootloader_offset = 0x0
+links = ["ble"]
+
+[chip.esp32p4]
+name = "ESP32-P4"
+arch = "riscv"
+cores = 2
+dram_kb = 768
+rtc_kb = 32
+psram = ["hex"]
+radio = []
+ethernet = true
+usb = ["serial_jtag", "otg"]
+peripherals = ["i2s", "sdmmc", "i80", "rgb", "dsi", "dvp", "csi", "touch", "pcnt"]
+bootloader_offset = 0x2000
+links = ["ethernet"]
