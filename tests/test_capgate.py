@@ -66,18 +66,21 @@ class ContractShape(unittest.TestCase):
         self.assertEqual(sorted(caps["sys.overlay"]["methods"]), ["close", "open", "show"])
         self.assertEqual(sorted(caps["sys.overlay"]["data"]), ["closed", "key", "touch"])
         self.assertEqual(list(caps["sys.inspect"]["methods"]), ["at"])
-        self.assertEqual(list(caps["sys.capture"]["methods"]), ["screen"])
+        self.assertEqual(sorted(caps["sys.capture"]["methods"]), ["discard", "screen"])
         self.assertIn("page", caps["sys.app"]["methods"])
         self.assertIn("launch", caps["sys.app"]["methods"]["get"]["result"])
         self.assertEqual(set(caps["sys.capture"]["methods"]["screen"]["result"]), {"ok", "error", "w", "h", "blob"})        # the bytes are a blob, never in the result
-        self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["read", "start", "stop"])       # read: lite streaming (no on-device blob store); ew_system ignores it
+        self.assertEqual(sorted(caps["audio.mic"]["methods"]), ["cancel", "discard", "read", "start", "stop"])       # read: lite streaming (no on-device blob store); ew_system ignores it
         self.assertEqual(sorted(caps["audio.mic"]["data"]), ["ended", "level"])
         self.assertEqual(sorted(caps["audio.speaker"]["methods"]), ["chunk", "play", "set_volume", "stop"])   # chunk: lite streaming down; ew_system ignores it
         self.assertEqual(sorted(caps["audio.speaker"]["data"]), ["ended"])
         self.assertEqual(caps["audio.speaker"]["methods"]["play"]["args"]["blob"], "Blob?")            # streaming nodes accept volume-only play (no blob to hand); on-device still requires the handle
-        self.assertEqual(sorted(caps["camera.still"]["methods"]), ["cancel", "get", "take"])
+        self.assertEqual(sorted(caps["camera.still"]["methods"]), ["cancel", "discard", "get", "take"])
         self.assertEqual(list(caps["camera.still"]["data"]), ["done"])
         self.assertIn("blob", caps["camera.still"]["methods"]["get"]["result"])       # the picture is a blob, never in the result
+        for kind in ("audio.mic", "camera.still", "sys.capture"):                     # every kind that hands out a blob takes it back, in the same words
+            self.assertEqual(caps[kind]["methods"]["discard"]["args"], {"blob": "Blob"}, kind)
+            self.assertEqual(caps[kind]["methods"]["discard"]["result"], {"ok": "bool", "error": "text?"}, kind)
         self.assertEqual(sorted(caps["hub.blob"]["methods"]), ["abort", "begin", "chunk", "commit"])
         self.assertEqual(list(caps["sense.motion"]["methods"]), ["read"])
         self.assertEqual(set(caps["sense.motion"]["methods"]["read"]["result"]), {"ok", "error", "x", "y", "z"})     # acceleration in milli-g, one reading per call; nothing is streamed

@@ -203,6 +203,9 @@ size_t ew_prov_capture(ew_system *s, const char *method, const uint8_t *args, si
     rect_args ra;
     size_t rlen;
 
+    if (strcmp(method, "discard") == 0) {
+        return ew_blob_discard(s, args, n);
+    }
     if (strcmp(method, "screen") != 0) {
         return ew_result_not_supported(s, "sys.capture", method);
     }

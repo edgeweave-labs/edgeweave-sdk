@@ -1,4 +1,4 @@
-"""Who holds the bytes of a blob, and that they are given back (docs/design/blob.md): the real blob.c, audio_mic.c, audio_speaker.c and camera_still.c (tests/c/blob_test.c) on an allocator that counts.
+"""Who holds the bytes of a blob, and that they are given back (docs/design/blob.md): the real blob.c, audio_mic.c, audio_speaker.c, camera_still.c and capture.c (tests/c/blob_test.c) on an allocator that counts.
 
 The numbers are those of a board with a 30 second microphone: a recording reserves 960,000 bytes when it starts and the store has room for 1.5 MB and four blobs. So a reservation that is not given back
 is seen at the next `start`. Every reply carries what the store accounts for (`blobs`, `held`) and what is really allocated (`blocks`, `bytes`): the two have to be the same.
@@ -29,7 +29,7 @@ class Device:
         return self.proc.wait(timeout=10)
 
 
-class BlobStore(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         self.d = Device()
         self.addCleanup(lambda: self.assertEqual(self.d.close(), 0))        # 5 = something is still allocated after ew_blob_free_all
@@ -49,6 +49,8 @@ class BlobStore(unittest.TestCase):
         self.assertEqual(self.d.now["mic_open"], 0)
         return r
 
+
+class BlobStore(Case):
     # ---- nothing was recorded
     def test_a_recording_that_fails_at_once_gives_its_reservation_back_before_stop(self):
         self.assertTrue(self.d("start")["ok"])
@@ -140,6 +142,107 @@ class BlobStore(unittest.TestCase):
         self.d("step")
         self.assertEqual(self.d("get")["bytes"], 5000)
         self.holds(1, 5000)
+
+
+class Discard(Case):
+    """An app lets go of what it does not want: `discard` with the handle (every kind that hands one out), `cancel` for a recording that it has not taken yet."""
+
+    OK = {"ok": True}
+
+    def shot(self, size=5000):
+        self.d("take %d" % size)
+        self.d("step")
+        return self.d("get")["blob"]["$blob"]
+
+    def refused(self, line, code):
+        before = self.d.now and (self.d.now["blobs"], self.d.now["bytes"])
+        r = self.d(line)
+        self.assertFalse(r["ok"], r)
+        self.assertEqual(r["error"].split(":")[0], code, r)
+        self.assertEqual((self.d.now["blobs"], self.d.now["bytes"]), before)          # nothing was let go
+
+    def test_a_long_recording_that_nobody_wants_makes_room_for_the_next(self):
+        rec = self.record(20 * 16000)                          # 640,000 bytes: with the 960,000 of the next reservation more than the store may hold
+        self.assertEqual(self.d("start")["error"], "busy: not enough room for blobs")
+        self.assertEqual(self.d("discard mic %d" % rec["blob"]["$blob"]), self.OK)
+        self.holds(0, 0)
+        self.assertEqual(self.record(16000)["blob"]["size"], 32000)
+
+    def test_the_pictures_of_the_camera_and_of_the_screen_go_the_same_way(self):
+        self.assertEqual(self.d("discard camera %d" % self.shot()), self.OK)
+        self.holds(0, 0)
+        pic = self.d("screen")
+        self.assertTrue(pic["ok"], pic)
+        self.assertEqual(pic["blob"]["type"], "image/1bpp")
+        self.holds(1, pic["blob"]["size"])
+        self.assertEqual(self.d("discard capture %d" % pic["blob"]["$blob"]), self.OK)
+        self.holds(0, 0)
+
+    def test_one_of_several_goes_and_the_others_stay(self):
+        shot, rec = self.shot(), self.record(100)["blob"]["$blob"]
+        self.assertEqual(self.d("discard mic %d" % rec), self.OK)
+        self.holds(1, 5000)
+        self.assertTrue(self.d("upload %d" % shot) is None)    # and is still whole: it may be sent
+
+    def test_a_handle_that_was_used_or_never_was_is_no_such_blob(self):
+        rec = self.record(100)["blob"]["$blob"]
+        self.refused("discard mic %d" % (rec + 1), "no_such_blob")
+        self.refused("discard mic 0", "no_such_blob")
+        self.d("discard mic %d" % rec)
+        self.refused("discard mic %d" % rec, "no_such_blob")   # twice
+        rec = self.record(100)["blob"]["$blob"]
+        self.d("play %d" % rec)
+        self.refused("discard mic %d" % rec, "no_such_blob")   # the speaker's now: it goes on playing
+        self.d("end")
+
+    def test_only_the_session_that_holds_a_blob_may_discard_it(self):
+        rec = self.record(100)["blob"]["$blob"]
+        self.d("session 8")                                    # an overlay over the app
+        self.refused("discard mic %d" % rec, "no_such_blob")
+        self.d("session 7")
+        self.assertEqual(self.d("discard mic %d" % rec), self.OK)
+        self.holds(0, 0)
+
+    def test_a_blob_that_is_being_sent_is_busy_until_the_hub_has_it(self):
+        first, second = self.record(100)["blob"]["$blob"], self.shot()
+        other = self.shot(300)
+        self.d("upload %d %d" % (first, second))
+        self.refused("discard mic %d" % first, "busy")
+        self.refused("discard camera %d" % second, "busy")     # its turn has not come, but the call names it
+        self.d("discard camera %d" % other)                    # the call does not name this one
+        self.d("sent")
+        self.refused("discard mic %d" % first, "no_such_blob")
+        self.refused("discard camera %d" % second, "busy")
+        self.d("sent")
+        self.refused("discard camera %d" % second, "no_such_blob")
+
+    def test_without_a_handle_nothing_goes(self):
+        self.record(100)
+        for kind in ("mic", "camera", "capture"):
+            with self.subTest(kind=kind):
+                self.refused("bare %s" % kind, "bad_args")
+
+    def test_a_recording_that_runs_or_has_ended_by_itself_is_cancelled_without_a_stop(self):
+        self.d("start")
+        self.d("feed 5000")
+        self.d("step")
+        self.assertEqual(self.d("cancel"), self.OK)            # while it records
+        self.holds(0, 0)
+        self.assertEqual(self.d.now["mic_open"], 0)
+        self.assertEqual(self.d("stop")["error"], "not_recording: no recording was started")
+        self.d("start")
+        self.d("feed %d" % (LONGEST // 2))
+        self.d("step")                                         # it reached its longest: it waits for `stop`
+        self.holds(1, LONGEST)
+        self.assertEqual(self.d("cancel"), self.OK)
+        self.holds(0, 0)
+        self.assertTrue(self.d("start")["ok"])
+
+    def test_cancel_leaves_a_recording_that_was_taken_alone(self):
+        self.assertEqual(self.d("cancel"), self.OK)            # nothing to cancel is not an error
+        self.record(100)
+        self.assertEqual(self.d("cancel"), self.OK)
+        self.holds(1, 200)
 
 
 if __name__ == "__main__":

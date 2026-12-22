@@ -51,37 +51,9 @@ static int parse_play(const uint8_t *args, size_t n, uint32_t *id, int64_t *volu
     const uint8_t *v;
     size_t vn;
     ncbor_r r;
-    uint64_t pairs, i;
-    int found = 0;
 
     *volume = -1;
-    if (n == 0 || ew_cbor_map_find(args, n, "blob", &v, &vn) != 0) {
-        return -1;
-    }
-    ncbor_r_init(&r, v, vn);
-    if (ncbor_r_map(&r, &pairs) != 0) {
-        return -1;
-    }
-    for (i = 0; i < pairs; ++i) {
-        const char *key;
-        size_t klen;
-
-        if (ncbor_r_text(&r, &key, &klen) != 0) {
-            return -1;
-        }
-        if (klen == 5 && memcmp(key, "$blob", 5) == 0) {
-            uint64_t u;
-
-            if (ncbor_r_uint(&r, &u) != 0 || u > 0xffffffffu) {
-                return -1;
-            }
-            *id = (uint32_t)u;
-            found = 1;
-        } else if (ncbor_r_skip(&r) != 0) {
-            return -1;
-        }
-    }
-    if (!found) {
+    if (ew_blob_arg(args, n, id) != 0) {
         return -1;
     }
     if (ew_cbor_map_find(args, n, "volume", &v, &vn) == 0 && v[0] != 0xf6) {

@@ -4,7 +4,7 @@
  *
  * What it does:
  *   - The store: a few entries (the shell says how many and how many bytes together). A blob belongs to the session that made it (`gen`, the foreground generation): it is dropped when that
- *     session stops (an app that stops, an overlay that closes) and the blobs of a parked foreground app stay until it comes back.
+ *     session stops (an app that stops, an overlay that closes) and the blobs of a parked foreground app stay until it comes back. The session may let one go before that (ew_blob_discard).
  *   - The upload: a remote call whose arguments contain a handle `{ "$blob" = id }` is held while the system layer sends the blobs to the Hub (hub.blob: begin, chunk, commit; the same shape as the
  *     push of an app to a device, with a few chunks in flight at once) and goes out when the last one is committed. The Hub puts the bytes where the handle is before it forwards the call
  *     (hub/blob.py). A blob that was committed is released here: the bytes have been handed over.
@@ -45,6 +45,18 @@ static void drop_entry(ew_system *s, ew_blob *b)         /* ew_lock held */
 {
     ew_free(s, b->data);
     memset(b, 0, sizeof(*b));
+}
+
+static int being_sent(const ew_system *s, uint32_t id)   /* ew_lock held: a call that is waiting for its upload names this blob */
+{
+    unsigned i;
+
+    for (i = 0; s->bup.active && i < s->bup.n; ++i) {
+        if (s->bup.id[i] == id) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* ---- the store */
@@ -150,7 +162,6 @@ const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint
 {
     const ew_blob *b;
     const char *err = NULL;
-    unsigned i;
 
     ew_lock(s);
     b = find(s, id);
@@ -160,11 +171,8 @@ const char *ew_blob_check_take(ew_system *s, uint32_t id, const char *type, uint
         err = "bad_args: the blob is not a finished recording of the type this takes";
     } else if (b->len < unit || b->len % unit != 0u) {
         err = "bad_args: the blob has no whole sample or ends in half of one";
-    }
-    for (i = 0; err == NULL && s->bup.active && i < s->bup.n; ++i) {
-        if (s->bup.id[i] == id) {
-            err = "busy: the blob is being sent";
-        }
+    } else if (being_sent(s, id)) {
+        err = "busy: the blob is being sent";
     }
     if (err == NULL) {
         *data = b->data;
@@ -196,6 +204,74 @@ void ew_blob_release(ew_system *s, uint32_t id)
         drop_entry(s, b);
     }
     ew_unlock(s);
+}
+
+int ew_blob_arg(const uint8_t *args, size_t n, uint32_t *id)
+{
+    const uint8_t *v;
+    size_t vn;
+    ncbor_r r;
+    uint64_t pairs, i;
+    int found = 0;
+
+    if (n == 0 || ew_cbor_map_find(args, n, "blob", &v, &vn) != 0) {
+        return -1;
+    }
+    ncbor_r_init(&r, v, vn);
+    if (ncbor_r_map(&r, &pairs) != 0) {
+        return -1;
+    }
+    for (i = 0; i < pairs; ++i) {
+        const char *key;
+        size_t klen;
+
+        if (ncbor_r_text(&r, &key, &klen) != 0) {
+            return -1;
+        }
+        if (ncbor_text_is(key, klen, "$blob")) {
+            uint64_t u;
+
+            if (ncbor_r_uint(&r, &u) != 0 || u > 0xffffffffu) {
+                return -1;
+            }
+            *id = (uint32_t)u;
+            found = 1;
+        } else if (ncbor_r_skip(&r) != 0) {
+            return -1;
+        }
+    }
+    return found ? 0 : -1;
+}
+
+/* The method `discard` of every kind that hands out a blob. Which of them made the blob does not matter: the store knows only whose it is. */
+size_t ew_blob_discard(ew_system *s, const uint8_t *args, size_t n)
+{
+    const char *err = NULL;
+    uint32_t id = 0u;
+    ew_blob *b;
+    ncbor_w w;
+
+    if (ew_blob_arg(args, n, &id) != 0) {
+        return ew_result_error(s, "bad_args: blob is the handle of a blob");
+    }
+    ew_lock(s);
+    b = find(s, id);
+    if (b == NULL || b->gen != s->fg_gen || b->state != BLOB_READY) {      /* one that is still being filled has no handle yet */
+        err = "no_such_blob: the app does not hold that blob";
+    } else if (being_sent(s, id)) {
+        err = "busy: the blob is being sent";
+    } else {
+        drop_entry(s, b);
+    }
+    ew_unlock(s);
+    if (err != NULL) {
+        return ew_result_error(s, err);
+    }
+    ncbor_w_init(&w, s->outbuf, EW_OUT_MAX);
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "ok");
+    ncbor_w_bool(&w, 1);
+    return w.len;
 }
 
 void ew_blob_session_end(ew_system *s)
