@@ -1383,7 +1383,7 @@ static int hexval(char c)
 static void usage(const char *a0)
 {
     fprintf(stderr,
-            "usage: %s --port N [--host H] [--name NAME] [--token T | --key-hex HEX] [--deep] [--state-dir DIR]\n"
+            "usage: %s --port N [--host H] [--name NAME] [--token T [--trust-unproven-hub] | --key-hex HEX] [--deep] [--state-dir DIR]\n"
             "          [--temp C] [--humidity P] [--battery P] [--battery-mv MV] [--wake REASON] [--reset NAME] [--boot N] [--power-record 1] [--wait-ms MS] [--linger-ms MS]\n"
             "          [--default-interval S] [--min-sleep S]\n"
             "          [--backoff-base S] [--backoff-max S] [--standby-checkin S] [--usb] [--fw-version V] [--verbose]\n"
@@ -1431,6 +1431,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--no-fb-store") == 0) { G.no_fb_store = 1; }
         else if (strcmp(a, "--no-fb-scratch") == 0) { G.no_fb_scratch = 1; }
         else if (strcmp(a, "--on-publish-events") == 0) { G.on_publish_events = 1; }
+        else if (strcmp(a, "--trust-unproven-hub") == 0) { cfg.trust_unproven_hub = 1; }   /* with --token only: the peer, which proved nothing, may write firmware and use Debug Mode (a simulation, a test) */
         else if (strcmp(a, "--fw-version") == 0 && v != NULL) { cfg.fw_version = v; ++i; }
         else if (v == NULL) { usage(argv[0]); return 2; }
         else if (strcmp(a, "--host") == 0) { G.host = v; ++i; }

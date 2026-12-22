@@ -82,6 +82,7 @@ static void boot(int hooks)
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "crash-test";
     cfg.token = "";
+    cfg.trust_unproven_hub = 1;      /* no key here, and the calls "from the Hub" of this driver are about the firmware and Debug Mode: said on purpose (node_core.h) */
     cfg.awake_forever = 1;
     cfg.fw_version = "crash-test";
     memset(&plat, 0, sizeof(plat));

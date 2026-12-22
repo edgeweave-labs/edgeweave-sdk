@@ -6,6 +6,7 @@ import json
 import subprocess
 import unittest
 
+from contract import cbor
 from tests.support import build
 
 DONE = ("debug_enable", "ota_begin", "log_tail", "ext_call", "data")
@@ -46,8 +47,38 @@ class APeerThatMayCommandTheNode(unittest.TestCase):
     def test_the_hub_that_proved_the_key(self):
         self.check("good")
 
-    def test_a_node_without_a_key_serves_its_local_hub(self):
-        self.check("nokey")
+    def test_a_node_without_a_key_serves_its_peer_when_it_was_told_to(self):
+        self.check("nokey_open")
+
+
+WRITES = {"fw": {"begin", "chunk", "finish", "abort", "restart", "rescue"}, "debug": {"enable", "disable", "log", "ack_log"}}
+
+
+def announced(r):
+    """capability id -> the methods the manifest of this round declared"""
+    return {c["id"]: set(c["methods"]) for c in cbor.loads(bytes.fromhex(r["manifest"]))["caps"]}
+
+
+class ANodeWithoutAKey(unittest.TestCase):
+    """Its peer is whoever answers at the address of the Hub: nothing was proved. Such a peer gets what a Hub on the same machine needs (the screen, the keys, the apps) and not the firmware or
+    Debug Mode: those are neither announced to it nor done for it. A simulation or a test says so when it wants them (node_config.trust_unproven_hub)."""
+
+    def test_firmware_and_debug_mode_are_not_announced_and_not_done(self):
+        r = run("nokey")
+        self.assertEqual(r["connected"], 1, r)
+        m = announced(r)
+        self.assertEqual((m["fw"] & WRITES["fw"], m["debug"] & WRITES["debug"]), (set(), set()))
+        self.assertLessEqual({"status"}, m["fw"])                              # what it reads stays: the version, the record of a crash
+        self.assertEqual(m["debug"], {"status"})
+        self.assertEqual((r["ota_begin"], r["debug_enable"]), (0, 0), r)       # asked all the same: refused
+        self.assertEqual((r["log_tail"], r["ext_call"], r["data"]), (1, 1, 1), r)
+        self.assertEqual(r["replies"], 4, r)                                   # every request has its answer, two of them a refusal
+
+    def test_with_the_switch_and_with_a_key_they_are(self):
+        for mode in ("nokey_open", "good"):
+            m = announced(run(mode))
+            self.assertLessEqual({"begin", "chunk", "finish", "abort"}, m["fw"], mode)
+            self.assertLessEqual({"enable", "disable"}, m["debug"], mode)
 
 
 if __name__ == "__main__":

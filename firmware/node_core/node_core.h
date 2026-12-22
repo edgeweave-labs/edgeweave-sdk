@@ -447,6 +447,9 @@ typedef struct {
     const uint8_t *key;               /* 每個節點一把的金鑰（HMAC 模式）；NULL＝用明文 token（只給本機 Hub） */
     size_t key_len;
     const char *token;
+    int trust_unproven_hub;           /* A node without a key has a peer that proved nothing: whoever answers at the Hub's address. It is not told about, and not given, the methods that write firmware or
+                                       * belong to Debug Mode (sys.firmware begin/chunk/finish/abort/restart/rescue; sys.debug all but status); the device itself still calls them (a local call).
+                                       * 1 = give them to that peer all the same: a simulation or a test on this machine, which says so here. Without meaning on a node with a key. Default 0. */
     int deep;                         /* node.sleep 的 deep：1＝真的會睡、由「醒了」驅動 */
     int awake_forever;                /* 1＝不睡、也不發「醒了」，連著等指令（Linux 版當 C 版模擬節點用）；連線結束才返回 */
     uint32_t wait_ms;                 /* 醒來後等 app 回 show／hint 的時間（預設 20000） */

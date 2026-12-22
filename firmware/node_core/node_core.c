@@ -802,6 +802,30 @@ static int method_declared(const node *n, const node_cap_desc *c, const char *me
 
 int node_can(const node *n, const node_cap_desc *cap, const char *method) { return method_declared(n, cap, method); }
 
+/* May the peer of this node have the method? The peer of a node without a key proved nothing (do_auth is not run: whoever answers at the Hub's address is "the Hub"), so the methods that replace
+ * what the device runs, or open it up, are not its: writing and switching firmware, and Debug Mode. What it reads stays (the version, the record of a crash, the trial log), and so does everything a Hub on
+ * the same machine needs. One rule for the two places that must agree: what the manifest announces (announced) and what a request from the network is given (dispatch_req). A local call is not asked. */
+static int peer_may(const node *n, const char *kind, const char *method)
+{
+    if (n->cfg.key != NULL || n->cfg.trust_unproven_hub) {
+        return 1;
+    }
+    if (strcmp(kind, "sys.firmware") == 0) {
+        return strcmp(method, "begin") != 0 && strcmp(method, "chunk") != 0 && strcmp(method, "finish") != 0 && strcmp(method, "abort") != 0 && strcmp(method, "restart") != 0 &&
+               strcmp(method, "rescue") != 0;
+    }
+    if (strcmp(kind, "sys.debug") == 0) {
+        return strcmp(method, "status") == 0;
+    }
+    return 1;
+}
+
+/* What the manifest says the Hub may call: what this boot can do (method_declared), less what this peer may not have. */
+static int announced(const node *n, const node_cap_desc *c, const char *method)
+{
+    return method_declared(n, c, method) && peer_may(n, c->kind, method);
+}
+
 /* How many methods of the capability are declared; in *yes whether the capability is: one that has methods and can do none of them on this boot is not.
  * It keeps its topics (node_init gives them by the board table), so the numbers of the others do not depend on which drivers are there. */
 static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
@@ -809,7 +833,7 @@ static unsigned cap_declared(const node *n, const node_cap_desc *c, int *yes)
     unsigned j, count = 0u;
 
     for (j = 0; j < c->nmethods; ++j) {
-        count += method_declared(n, c, c->methods[j]) ? 1u : 0u;
+        count += announced(n, c, c->methods[j]) ? 1u : 0u;
     }
     *yes = c->nmethods == 0u || count > 0u;
     return count;
@@ -906,7 +930,7 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
         ncbor_w_text(&w, "methods");
         ncbor_w_array(&w, declared);
         for (j = 0; j < c->nmethods; ++j) {
-            if (method_declared(n, c, c->methods[j])) {
+            if (announced(n, c, c->methods[j])) {
                 ncbor_w_text(&w, c->methods[j]);
             }
         }
@@ -3290,6 +3314,9 @@ static int dispatch_req(node *n, const rpc_req *q)
     {
         const node_cap_desc *fw_cap = cap_of_kind(n, "sys.firmware");
         if (fw_cap != NULL && strcmp(q->cap, fw_cap->id) == 0) {
+            if (n->call_origin == NODE_ORIGIN_REMOTE && !peer_may(n, fw_cap->kind, q->method)) {
+                return reply_error(n, q->id, "denied: this node has no key, its peer may not change the firmware");
+            }
             if (strcmp(q->method, "status") == 0) { return rpc_fw_status(n, q); }
             if (strcmp(q->method, "begin") == 0) { return rpc_fw_begin(n, q); }
             if (strcmp(q->method, "chunk") == 0) { return rpc_fw_chunk(n, q); }
@@ -3306,6 +3333,9 @@ static int dispatch_req(node *n, const rpc_req *q)
     {
         const node_cap_desc *dbg_cap = cap_of_kind(n, "sys.debug");
         if (dbg_cap != NULL && strcmp(q->cap, dbg_cap->id) == 0) {
+            if (n->call_origin == NODE_ORIGIN_REMOTE && !peer_may(n, dbg_cap->kind, q->method)) {
+                return reply_error(n, q->id, "denied: this node has no key, its peer may not use Debug Mode");
+            }
             if (strcmp(q->method, "status") == 0) { return rpc_debug_status(n, q); }
             if (strcmp(q->method, "enable") == 0) { return rpc_debug_enable(n, q); }
             if (strcmp(q->method, "disable") == 0) { return rpc_debug_disable(n, q); }

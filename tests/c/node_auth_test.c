@@ -7,6 +7,7 @@
  *   noack      does not know the key: does not even ACK the hello, and sends the requests instead
  *   badproof   does not know the key: ACKs the hello, sends the requests and then a challenge with a wrong proof
  *   nokey      the node has no key (the token mode of a local Hub): the requests come after the manifest was accepted
+ *   nokey_open the same, and the node was told to let a peer without a proof write firmware and use Debug Mode (node_config.trust_unproven_hub: a simulation, a test)
  * The requests: sys.debug.enable, sys.firmware.begin, sys.log.tail, sys.install.begin (the system layer's), a reply to a call the node never made, and a data point.
  * Prints one JSON line for tests/test_node_auth.py: what the round ended as, how often the platform was asked to do each thing, and how many replies the peer got.
  */
@@ -18,7 +19,7 @@
 
 #include BOARD_HEADER
 
-enum { GOOD, NOPROOF, NOACK, BADPROOF, NOKEY };
+enum { GOOD, NOPROOF, NOACK, BADPROOF, NOKEY, NOKEY_OPEN };
 
 static node N;
 static int MODE;
@@ -35,6 +36,8 @@ static size_t H_msg_len;
 static uint16_t H_seq, H_node_max_rx, H_next_id;
 static int H_closed, H_said_hello, H_sent;
 static unsigned replies, debug_enables, ota_begins, log_tails, ext_calls, data_points;
+static uint8_t manifest[4096];
+static size_t manifest_len;
 
 static void h_frame(uint8_t ch, uint8_t opcode, const uint8_t *p, size_t n)
 {
@@ -169,6 +172,7 @@ static void h_on_message(void)
         return;
     }
     h_ack(h.id);
+    if (h.topic == WEAVE_TOPIC_MANIFEST && pl <= sizeof(manifest)) { memcpy(manifest, p, pl); manifest_len = pl; }
     if (h.topic == WEAVE_TOPIC_MANIFEST && !H_sent) { h_requests(); }   /* a peer that was let in (good, nokey) */
 }
 
@@ -280,7 +284,7 @@ static void p_remote_data(void *c, uint64_t source, uint16_t topic, const uint8_
 
 int main(int argc, char **argv)
 {
-    static const char *const NAMES[] = {"good", "noproof", "noack", "badproof", "nokey"};
+    static const char *const NAMES[] = {"good", "noproof", "noack", "badproof", "nokey", "nokey_open"};
     const size_t need = node_fb_needed(&EDGEWEAVE_BOARD);
     uint8_t *fb = (uint8_t *)calloc(1, need);
     node_config cfg;
@@ -288,11 +292,11 @@ int main(int argc, char **argv)
     int i, rc;
 
     MODE = -1;
-    for (i = 0; i < 5; ++i) {
+    for (i = 0; i < 6; ++i) {
         if (argc > 1 && strcmp(argv[1], NAMES[i]) == 0) { MODE = i; }
     }
     if (MODE < 0 || fb == NULL) {
-        fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey\n", argv[0]);
+        fprintf(stderr, "usage: %s good|noproof|noack|badproof|nokey|nokey_open\n", argv[0]);
         return 2;
     }
     memset(&plat, 0, sizeof(plat));
@@ -307,17 +311,20 @@ int main(int argc, char **argv)
     cfg.token = "";
     cfg.fw_version = "auth-test";
     cfg.deep = 1;
-    if (MODE != NOKEY) {
+    if (MODE != NOKEY && MODE != NOKEY_OPEN) {
         cfg.key = KEY;
         cfg.key_len = sizeof(KEY);
     }
+    cfg.trust_unproven_hub = MODE == NOKEY_OPEN;
     if (node_init(&N, &cfg, &plat, fb, need) != 0) {
         fprintf(stderr, "init failed\n");
         return 4;
     }
     rc = node_run_cycle(&N);
-    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u}\n",
+    printf("{\"rc\":%d,\"connected\":%d,\"fail_code\":%d,\"hello\":%d,\"requests_sent\":%d,\"replies\":%u,\"debug_enable\":%u,\"ota_begin\":%u,\"log_tail\":%u,\"ext_call\":%u,\"data\":%u,\"manifest\":\"",
            rc, N.result.connected, N.fail_code, H_said_hello, H_sent, replies, debug_enables, ota_begins, log_tails, ext_calls, data_points);
+    for (i = 0; i < (int)manifest_len; ++i) { printf("%02x", manifest[i]); }
+    printf("\"}\n");
     free(fb);
     return 0;
 }
