@@ -3724,25 +3724,6 @@ void node_set_ghost_scale(node *n, unsigned pct)
     }
 }
 
-/* 帳本的記帳：一次刷新交給面板之前呼叫，帳本在這裡改（整個刷新層只有這一個地方改帳本）。
- * 局部：外框內新舊畫面不同的像素記債（old＝存檔裡的舊畫面，沒有就 NULL：外框內每個像素都算）；整頁（含快速整頁）：覆蓋的區域歸零。
- * 失敗也不用回補：面板上是什麼不確定時（panel_unsure）下一次一定整頁，帳本隨它歸零。 */
-static void ghost_account(node *n, const node_refresh_plan *p, const uint8_t *old_packed, const node_rect *changed)
-{
-    if (!n->ghost_ok) {
-        return;
-    }
-    if (p->mode == NODE_PRESENT_FULL) {
-        node_ghost_clear_rect(&n->ghost, &p->rect);
-    } else if (p->mode == NODE_PRESENT_PARTIAL) {
-        if (old_packed != NULL) {
-            node_ghost_add_diff_packed(&n->ghost, old_packed, bpp_of(n->cfg.board), n->fb, changed);
-        } else {
-            node_ghost_add_rect(&n->ghost, changed);
-        }
-    }
-}
-
 static unsigned ghost_max_now(const node *n)
 {
     unsigned all = 0u, touched = 0u;
@@ -3753,6 +3734,25 @@ static unsigned ghost_max_now(const node *n)
         node_ghost_summary(&n->ghost, &none, &all, &touched);
     }
     return all;
+}
+
+/* 帳本的記帳：帳本在這裡改（整個刷新層只有這一個地方改帳本），這一輪的結果也在這裡記下刷新之後的債。
+ * 什麼時候：present_with 把畫面交給面板之後、persist_commit 把舊畫面（n->base）換掉之前。按了鍵的人等的是面板開始動；記帳要走過每個改變的像素（800×480 大面積約 70 ms），而這一次刷新用不到它：決策、
+ * 給面板與 log 的債（plan 的 ghost_max）都是記帳前的。整個過程都持鎖，中間沒有人看得到還沒記的帳；這時候斷電，帳本本來就只在 RAM，下次開機靠 fbmark 認出來。
+ * 局部：外框內新舊畫面不同的像素記債（old＝面板上的舊畫面，沒有就 NULL：外框內每個像素都算）；整頁（含快速整頁）：覆蓋的區域歸零。
+ * 失敗的刷新一樣記、不用回補：面板上是什麼不確定時（panel_unsure）下一次一定整頁，帳本隨它歸零。 */
+static void ghost_account(node *n, const node_refresh_plan *p, const uint8_t *old_packed, const node_rect *changed)
+{
+    if (n->ghost_ok && p->mode == NODE_PRESENT_FULL) {
+        node_ghost_clear_rect(&n->ghost, &p->rect);
+    } else if (n->ghost_ok && p->mode == NODE_PRESENT_PARTIAL) {
+        if (old_packed != NULL) {
+            node_ghost_add_diff_packed(&n->ghost, old_packed, bpp_of(n->cfg.board), n->fb, changed);
+        } else {
+            node_ghost_add_rect(&n->ghost, changed);
+        }
+    }
+    n->result.ghost_max = ghost_max_now(n);
 }
 
 /* The end of a refresh that was not waited for (lock held): 1 = still moving. The baseline was committed when the picture was handed over (the marker in the store says "behind" until the next flush, so a power loss
@@ -3778,7 +3778,7 @@ static int panel_settle(node *n, int wait)
     return 0;
 }
 
-/* 照 plan 把 framebuffer 交給面板（整頁或局部），並記帳：失敗＝面板上是什麼不確定，下一次一定整頁。殘影債的帳呼叫端在交出去之前用 ghost_account 記好了。
+/* 照 plan 把 framebuffer 交給面板（整頁或局部），並記下這一次刷新：失敗＝面板上是什麼不確定，下一次一定整頁。殘影債的帳由呼叫端接著用 ghost_account 記。
  * with_marker：離線標記只畫在交給面板的這一次，刷完還回去（framebuffer 還是乾淨的）。 */
 static void present_with(node *n, const node_refresh_plan *p, int with_marker)
 {
@@ -3823,11 +3823,10 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     n->result.presented = 1;
     n->result.present_mode = p->mode;
     n->result.present_rect = p->rect;
-    n->result.ghost_max = ghost_max_now(n);
 }
 
 /* A whole-page refresh at once (the screen is on and the connection is open: the picture of the app goes to the panel without waiting for the end of the round). It is a refresh like any other, so it
- * does what present_cycle does around it: the debt of the page is paid, the marker is written before the panel moves, and the baseline becomes what the panel shows. */
+ * does what present_cycle does around it: the marker is written before the panel moves, then the debt of the page is paid and the baseline becomes what the panel shows. */
 static void present_full(node *n)
 {
     const node_board *b = n->cfg.board;
@@ -3839,9 +3838,9 @@ static void present_full(node *n)
     p.fast = 0;
     p.area_pct = 100u;
     p.ghost_max = 0u;
-    ghost_account(n, &p, NULL, &p.rect);
     persist_mark(n);
     present_with(n, &p, 0);
+    ghost_account(n, &p, NULL, &p.rect);
     persist_commit(n);
 }
 
@@ -3917,9 +3916,9 @@ static void present_offline_marker(node *n)
     if (p.mode == NODE_PRESENT_SKIP) {                  /* 螢幕小到放不下標記：沒東西可畫 */
         return;
     }
-    ghost_account(n, &p, NULL, &in.changed);            /* there is no old picture to compare: every pixel of the marker counts as changed */
     persist_mark(n);
     present_with(n, &p, 1);
+    ghost_account(n, &p, NULL, &in.changed);            /* there is no old picture to compare: every pixel of the marker counts as changed */
     if (!n->fb_dirty) {
         persist_commit(n);                              /* the picture did not change, the ledger did: the store catches up with both at the next flush */
     } else {
@@ -3928,7 +3927,8 @@ static void present_offline_marker(node *n)
 }
 
 /* End of a round (or a local show): decide whether the panel moves and how (rules in node_refresh.h): compare with the picture of the panel that is in RAM (n->base), nothing changed = no
- * refresh. Order: diff, then the ghost accounting (it also needs the old picture), then the refresh, and only then the baseline is replaced by the new picture. Nothing in here reads or writes
+ * refresh. Order: diff and decision, the marker, the refresh, and only when the panel was told: the ghost accounting (it needs the old picture), then the baseline is replaced by the new picture.
+ * What a person waits for is the panel starting to move, so nothing that is not needed for that comes before it. Nothing in here reads or writes
  * flash except the one-byte marker that is written before the first refresh after a flush (persist_mark); the picture itself reaches the store later (node_persist_flush). */
 static void present_cycle(node *n)
 {
@@ -3941,7 +3941,7 @@ static void present_cycle(node *n)
      * the debt of the whole screen reached the low threshold: even without a new scene (or with an unchanged one) take the decision once, so that a full refresh washes the stains. */
     int clean_ok = b->partial_clean && !n->result.presented;
     int clean_due = 0;
-    uint32_t t0, t_diff, t_ghost, t_mark, t_pack;
+    uint32_t t0, t_diff, t_plan, t_mark, t_shown, t_ghost;
 
     if (!has_picture(n)) {                               /* n->offline is still counted and stored; there is no panel, or no picture, to put the marker on */
         return;
@@ -3989,6 +3989,11 @@ static void present_cycle(node *n)
         }
         return;
     }
+    t_plan = now(n);
+    persist_mark(n);                                     /* from here the store is behind the panel: written before the panel moves, so a power loss in the refresh is found at the next boot */
+    t_mark = now(n);
+    present_with(n, &p, 0);
+    t_shown = now(n);
     ghost_account(n, &p, have_old ? n->base : NULL, &in.changed);   /* partial: only the changed outline counts, nothing outside it changed; the old picture is still in n->base (it is replaced after the refresh); without an old picture the outline is the marker and every pixel of it counts */
     if (have_old && n->offline) {
         node_rect m = marker_rect(b);
@@ -3996,13 +4001,9 @@ static void present_cycle(node *n)
         ghost_account(n, &p, NULL, &m);                  /* a new scene that also erases the marker: the change of the marker is not in the picture difference, count it apart */
     }
     t_ghost = now(n);
-    persist_mark(n);                                     /* from here the store is behind the panel: written before the panel moves, so a power loss in the refresh is found at the next boot */
-    t_mark = now(n);
-    present_with(n, &p, 0);
-    t_pack = now(n);
     persist_commit(n);                                   /* the picture and the ledger as they are now are the baseline; flash is written later */
-    logf_(n, "epd cycle diff=%ums ghost=%ums mark=%ums | after the refresh pack=%ums", (unsigned)(t_diff - t0), (unsigned)(t_ghost - t_diff), (unsigned)(t_mark - t_ghost),
-          (unsigned)(now(n) - t_pack));
+    logf_(n, "epd cycle diff=%ums plan=%ums mark=%ums | after the refresh ghost=%ums pack=%ums", (unsigned)(t_diff - t0), (unsigned)(t_plan - t_diff), (unsigned)(t_mark - t_plan),
+          (unsigned)(t_ghost - t_shown), (unsigned)(now(n) - t_ghost));
 }
 
 /* ---- Persistence flush (see "The picture of the panel in RAM, and its persistence"). Never called with the lock held. */

@@ -371,7 +371,7 @@ class TheTimingOfAPresentIsLogged(Base):
         ev = n.show(rect(5, 5, 40, 34))
         lines = [e["line"] for e in kinds(ev, "log") if e["line"].startswith("epd cycle ")]
         self.assertEqual(len(lines), 1, lines)
-        self.assertRegex(lines[0], r"^epd cycle diff=\d+ms ghost=\d+ms mark=\d+ms \| after the refresh pack=\d+ms$")
+        self.assertRegex(lines[0], r"^epd cycle diff=\d+ms plan=\d+ms mark=\d+ms \| after the refresh ghost=\d+ms pack=\d+ms$")
 
     def test_the_flush_logs_snapshot_and_write(self):
         n = self.node
