@@ -9,6 +9,7 @@
  *   moving                  node_panel_moving
  *   cycle                   node_run_cycle (the Hub is unreachable: the round fails and the node sleeps)
  *   revert                  node_trial_revert (the image is on trial): a restart
+ *   rescue                  node_request_rescue: a restart into the rescue image
  *   no_settle               a platform without display_settle, from the next boot on          boot    a new node
  * Every answer: what the platform was asked since the last one, in order (`did`: present, present_nowait, wait, restart, deep_sleep, flush), `mode` full|partial of the last present, `panel` the first pixel the panel has,
  * `fb` the first pixel of the framebuffer, `due`, `open`, and `took` = the end of the last refresh less its start (node_last_present), as far as node_core knows it.
@@ -41,6 +42,7 @@ static int p_sensor(void *c, int which, double *v) { (void)c; (void)which; (void
 static int p_get(void *c, const char *key, void *buf, size_t cap) { (void)c; (void)key; (void)buf; (void)cap; return -1; }
 static int p_put(void *c, const char *key, const void *buf, size_t len) { (void)c; (void)buf; (void)len; if (strcmp(key, "fb") == 0) { note("flush"); } return 0; }
 static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; note("deep_sleep"); }
+static int p_factory(void *c) { (void)c; note("boot_factory"); return 0; }
 static void p_restart(void *c) { (void)c; note("restart"); }
 static void p_ota_info(void *c, char *slot, size_t sc, int *pending, char *image, size_t ic, int *rejected) { (void)c; snprintf(slot, sc, "ota_1"); snprintf(image, ic, "x"); *pending = 1; *rejected = 0; }
 
@@ -84,7 +86,7 @@ static void boot(void)
     memset(&plat, 0, sizeof(plat));
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close; plat.now_ms = p_now; plat.random = p_random;
     plat.display_present_ex = p_present; plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake; plat.deep_sleep = p_sleep;
-    plat.restart = p_restart; plat.ota_info = p_ota_info;
+    plat.restart = p_restart; plat.ota_boot_factory = p_factory; plat.ota_info = p_ota_info;
     if (!no_settle) { plat.display_settle = p_settle; }
     free(FB);
     FB = (uint8_t *)calloc(1, need);
@@ -122,6 +124,7 @@ int main(void)
         else if (strcmp(line, "moving") == 0) { rc = node_panel_moving(&N); }
         else if (strcmp(line, "cycle") == 0) { rc = node_run_cycle(&N); }
         else if (strcmp(line, "revert") == 0) { rc = node_trial_revert(&N); }
+        else if (strcmp(line, "rescue") == 0) { rc = node_request_rescue(&N); }
         else if (strcmp(line, "no_settle") == 0) { no_settle = 1; }
         else if (strcmp(line, "boot") == 0) { boot(); }
         else { rc = -99; }

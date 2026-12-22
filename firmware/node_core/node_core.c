@@ -5028,6 +5028,7 @@ int node_request_rescue(node *n)
     ota_drop(n, 0);
     logf_(n, "rescue: requested on the device, rebooting into the factory image");
     unlock_(n);
+    node_present_finish(n);
     (void)node_persist_flush(n);
     rc = n->plat.ota_boot_factory(n->plat.ctx);
     if (rc != 0) {
@@ -5037,7 +5038,6 @@ int node_request_rescue(node *n)
         return -1;
     }
     if (n->plat.restart != NULL) {
-        node_present_finish(n);
         n->plat.restart(n->plat.ctx);           /* 裝置上不返回 */
     }
     return 0;

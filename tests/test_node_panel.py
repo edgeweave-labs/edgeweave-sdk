@@ -130,6 +130,12 @@ class BeforeTheDeviceGoes(Base):
         r = self.n("revert")
         self.assertEqual((r["did"], r["panel"] == r["fb"]), (["wait", "present", "flush", "restart"], True))
 
+    def test_the_restart_into_the_rescue_image_too(self):
+        """The picture was stored first and the panel waited for after: what was drawn last was on the panel and not in the store, so the next start did not know the panel."""
+        self.drawn_while_moving()
+        r = self.n("rescue")
+        self.assertEqual((r["did"], r["panel"] == r["fb"]), (["wait", "present", "flush", "boot_factory", "restart"], True))
+
     def test_a_sleep_does_too(self):
         self.drawn_while_moving()
         r = self.n("cycle")
