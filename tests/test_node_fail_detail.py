@@ -137,7 +137,7 @@ class Windows(Base):
         self.assertEqual(self.C["types"]["PowerRecord"]["syncs_ok"], "int?")
         self.assertEqual(self.C["types"]["PowerRecord"]["ip"], "list<IpEntry>?")
         self.assertEqual(self.C["types"]["IpEntry"], {"ms": "int", "direct": "bool"})
-        self.assertEqual(contract.version(), 4)
+        self.assertEqual(contract.version(), 5)   # the fail fields landed in 4; Manifest.sdk_version (2026-12-20) took the still-unpublished line to 5
 
 
 class Rounds(Base):

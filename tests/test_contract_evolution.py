@@ -181,5 +181,37 @@ class FirmwareBeginDefer(unittest.TestCase):
         self.assertEqual(self.hub(None).fields(chunk, reply, "result"), reply)
 
 
+class SdkVersionManifest(unittest.TestCase):
+    """Manifest.sdk_version（契約 v5）：新 Hub 驗證它、舊 Hub（v4）只在對方宣告較新版本時容忍略過——升版號是部署順序的關鍵。"""
+
+    def setUp(self):
+        T.forget_unknown_fields()
+        self.manifest = {"auth": "", "name": "n1", "node_id": 7, "boot_id": "b", "board": "unit",
+                         "caps": [], "contract_version": 5, "sdk_version": "abc123def456"}
+
+    def old_contract(self):
+        old = copy.deepcopy(contract.load())
+        old["version"] = 4
+        old["types"]["Manifest"].pop("sdk_version", None)
+        return old
+
+    def test_the_current_contract_takes_sdk_version(self):
+        got = contract.checker(peer="n1", peer_version=5).check("Manifest", dict(self.manifest))
+        self.assertEqual(got["sdk_version"], "abc123def456")
+
+    def test_an_older_hub_tolerates_sdk_version_from_a_newer_peer(self):
+        got = T.Checker(self.old_contract(), peer="n1", peer_version=5).check("Manifest", dict(self.manifest))
+        self.assertNotIn("sdk_version", got)                     # 略過：能力仍以 caps 宣告為準，版別只是記錄
+
+    def test_an_older_hub_at_the_same_version_refuses_it(self):
+        with self.assertRaises(ValueError):
+            T.Checker(self.old_contract(), peer="n1", peer_version=4).check("Manifest", dict(self.manifest))
+
+    def test_a_manifest_without_sdk_version_is_fine_everywhere(self):
+        m = {k: v for k, v in self.manifest.items() if k != "sdk_version"}
+        self.assertNotIn("sdk_version", contract.checker().check("Manifest", dict(m)))
+        self.assertNotIn("sdk_version", T.Checker(self.old_contract(), peer="n1", peer_version=5).check("Manifest", dict(m)))
+
+
 if __name__ == "__main__":
     unittest.main()

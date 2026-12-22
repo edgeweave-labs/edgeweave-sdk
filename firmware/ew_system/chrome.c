@@ -7,16 +7,18 @@
  * 畫的方式：app 的每一次 show 經過 apphost 時，scene_compose.c 把外框的元素附加在場景的 elements 最後面（疊在最上面）才交給節點：先擦白（app 不小心畫進去的看不到）、再畫上去。
  * 場景最後一張（pre-compose）記在 s->lastshow：分鐘到了、未讀數或連線變了，系統拿它重畫外框（ew_chrome_refresh），不用 app 重畫。
  *
- * 版面（寬高是板子宣告的場景，1 bit；下面的 y 是由上往下的位置）：
- *   狀態列 y＝0–37：左邊時間；右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路（Wi-Fi 五張圖之一，或 4G）、鈴鐺與未讀數（有未讀才畫，沒有就沒有鈴鐺也點不到）；y＝36–37 一條粗線。
- *   標題列 y＝38–97（full）：28 px 標題（有返回箭頭時右移）、右邊的齒輪（app 有設定頁才有）、y＝96–97 一條線。
+ * 版面（寬高是板子宣告的場景，1 bit；下面的 y 是由上往下的位置，B＝狀態列的高 ew_chrome_bar_h：shell 的 chrome.bar_h，沒給是 38）：
+ *   狀態列 y＝0 到 B-1：左邊時間；右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路（Wi-Fi 五張圖之一，或 4G）、鈴鐺與未讀數（有未讀才畫，沒有就沒有鈴鐺也點不到）；最下面 2 px 一條粗線；上面的東西對著粗線以上那一塊的中線排（bar_layout），字的大小是 shell 的 chrome.bar_px（沒給是 16）。
+ *   標題列 y＝B 到 B+59（full）：28 px 標題（有返回箭頭時右移）、右邊的齒輪（app 有設定頁才有）、最下面 2 px 一條線。
  *   軟鍵窄帶（有標籤時）：最下面 36 px。 */
 #include <stdio.h>
 #include <string.h>
 
 #include "ew_sys_priv.h"
 
-#define BAR_TEXT_PX 16
+#define SK_TEXT_PX 16                /* 軟鍵標籤：窄帶的高是固定的（EW_SK_STRIP_H），不跟著狀態列的字級 */
+#define BAR_RULE_H 2
+#define BAR_TEXT_DROP 2              /* 狀態列的字比中線低這麼多：行盒上半是留白，數字的墨看起來才和圖示同一排 */
 #define TITLE_PX 28
 #define MARGIN 16
 #define STATUS_CACHE_MS 30000u
@@ -60,17 +62,29 @@ int ew_screen_h(const ew_system *s)
     return s->node->cfg.board->scene.height;
 }
 
-static unsigned top_h(const ew_system *s)
+int ew_chrome_bar_h(const ew_system *s)
+{
+    const int h = s->p.shell->chrome.bar_h;
+    return h > 0 ? h : EW_CHROME_DEFAULT_BAR_H;
+}
+
+static int bar_px(const ew_system *s)
+{
+    const int px = s->p.shell->chrome.bar_px;
+    return px > 0 ? px : EW_CHROME_DEFAULT_BAR_PX;
+}
+
+static int top_h(const ew_system *s)
 {
     if (s->chrome_mode == EW_CHROME_FULLSCREEN) {
         return 0;
     }
-    return s->chrome_mode == EW_CHROME_FULL ? EW_CHROME_BAR_H + EW_CHROME_TITLE_H : EW_CHROME_BAR_H;
+    return s->chrome_mode == EW_CHROME_FULL ? ew_chrome_bar_h(s) + EW_CHROME_TITLE_H : ew_chrome_bar_h(s);
 }
 
 void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h)
 {
-    const int top = (int)top_h(s);
+    const int top = top_h(s);
     const int bottom = ew_softkeys_usable_h(s);          /* 窄帶的上緣（沒有標籤＝整個螢幕高） */
 
     *x = 0;
@@ -232,60 +246,79 @@ static void set_hit(int16_t *hit, int x, int y, int w, int h)
     hit[3] = (int16_t)h;
 }
 
+/* 狀態列裡一排東西的垂直位置：全部由列高與字型的行高算出來 */
+typedef struct {
+    int mid;                                        /* 粗線以上那一塊的中線：電池與圖示對著它 */
+    int text_y;                                     /* 字的行盒頂端 */
+    int base_y;                                     /* 字的基線：漫遊的小 R 站在上面 */
+} bar_layout;
+
+static bar_layout layout_bar(const ew_system *s)
+{
+    const ew_font *f = s->p.font_for_px != NULL ? s->p.font_for_px(s->p.ctx, bar_px(s)) : NULL;
+    bar_layout l;
+
+    l.mid = (ew_chrome_bar_h(s) - BAR_RULE_H) / 2;
+    l.text_y = l.mid + BAR_TEXT_DROP - (f != NULL ? (int)ew_font_line_height(f) / 2 : 0);
+    l.base_y = l.text_y + (f != NULL ? (int)f->ascent : 0);
+    return l;
+}
+
 /* 狀態列：左邊時間，右邊由右往左 電量％、電池（有外部供電時左邊多一個閃電）、網路、鈴鐺與未讀數；擦白在前、粗線在後 */
 static void build_bar(ew_items *c, const bar_data *d)
 {
     ew_system *s = c->s;
-    const int W = ew_screen_w(s);
+    const int W = ew_screen_w(s), px = bar_px(s), bar_h = ew_chrome_bar_h(s);
+    const bar_layout l = layout_bar(s);
     int x = W - MARGIN, w;
     char buf[16];
 
-    ew_items_rect(c, 0, 0, W, (int)top_h(s), "white", 1, 0);                      /* 先擦白：app 不小心畫進外框的東西看不到 */
+    ew_items_rect(c, 0, 0, W, top_h(s), "white", 1, 0);                      /* 先擦白：app 不小心畫進外框的東西看不到 */
     if (d->have_time) {
         snprintf(buf, sizeof(buf), "%d:%02d", d->h, d->mi);
-        (void)ew_items_text(c, BAR_TEXT_PX, buf, MARGIN, 8, 120, 0, NULL);
+        (void)ew_items_text(c, px, buf, MARGIN, l.text_y, 120, 0, NULL);
     }
     if (d->battery >= 0) {
         snprintf(buf, sizeof(buf), "%d%%", d->battery);
-        w = ew_items_text(c, BAR_TEXT_PX, buf, x, 8, 80, 1, NULL);
+        w = ew_items_text(c, px, buf, x, l.text_y, 80, 1, NULL);
         x -= w + 4;
-        x = add_battery(c, x, 18, d->battery);
+        x = add_battery(c, x, l.mid, d->battery);
         if (d->charging) {                                                       /* 有外部供電（充電中或充滿還插著）：電池左邊一個實心閃電 */
             x -= 4;
-            w = ew_items_art(c, ART_BOLT, 16, x - 11, 10);
+            w = ew_items_art(c, ART_BOLT, 16, x - 11, l.mid - 8);
             x -= (w > 0 ? w : 11);
         }
         x -= 10;
     }
     if (d->link == EW_LINK_CELLULAR) {
         if (d->roaming) {                                                        /* 漫遊：「4G」右邊多一個小 R（右緣對著 x） */
-            (void)ew_items_art(c, ART_ROAM, art_rows(ART_ROAM), x - 9, 18);
+            (void)ew_items_art(c, ART_ROAM, art_rows(ART_ROAM), x - 9, l.base_y - art_rows(ART_ROAM));
             x -= 9 + 4;
         }
-        w = ew_items_text(c, BAR_TEXT_PX, "4G", x, 8, 60, 1, NULL);
+        w = ew_items_text(c, px, "4G", x, l.text_y, 60, 1, NULL);
         x -= w + 12;
     } else {
         const char *const *art = ART_WIFI[d->wifi_icon];                         /* 好、普通、弱、沒有網路（斜線）、網路休眠（z）、借網路（箭頭）：每一張就是一份完整的點陣，右緣對著 x */
         const int aw = (int)strlen(art[0]);
-        (void)ew_items_art(c, art, art_rows(art), x - aw, 11);
+        (void)ew_items_art(c, art, art_rows(art), x - aw, l.mid - 7);
         x -= aw + 12;
     }
     if (d->unread > 0) {                                                         /* 有未讀才畫鈴鐺（和數字）；沒有就什麼都沒有，點擊區也是空的（forget_hits） */
         const int bx = x;
         snprintf(buf, sizeof(buf), "%u", d->unread);
-        w = ew_items_text(c, BAR_TEXT_PX, buf, x, 8, 60, 1, NULL);
+        w = ew_items_text(c, px, buf, x, l.text_y, 60, 1, NULL);
         x -= w + 4;
-        (void)ew_items_art(c, rt_icon_bell_default, art_rows(rt_icon_bell_default), x - 16, 11);
-        set_hit(s->hit_bell, x - 24, 0, bx - x + 40, (int)EW_CHROME_BAR_H);
+        (void)ew_items_art(c, rt_icon_bell_default, art_rows(rt_icon_bell_default), x - 16, l.mid - 7);
+        set_hit(s->hit_bell, x - 24, 0, bx - x + 40, bar_h);
     }
-    ew_items_rect(c, 0, 36, W, 2, "black", 1, 0);
+    ew_items_rect(c, 0, bar_h - BAR_RULE_H, W, BAR_RULE_H, "black", 1, 0);
 }
 
 /* 標題列（full）：標題（有返回箭頭時右移）、右邊的齒輪、下面一條線 */
 static void build_title(ew_items *c)
 {
     ew_system *s = c->s;
-    const int W = ew_screen_w(s);
+    const int W = ew_screen_w(s), y0 = ew_chrome_bar_h(s);
     int x = 20, avail;
     char title[EW_CHROME_TITLE_MAX];
     const char *src = s->chrome_title[0] != '\0' ? s->chrome_title : (s->fg_def != NULL ? s->fg_def->name : "");
@@ -293,8 +326,8 @@ static void build_title(ew_items *c)
     size_t n;
 
     if (s->chrome_back) {
-        const int bw = ew_items_text(c, TITLE_PX, "\xE2\x80\xB9", 20, 46, 60, 0, NULL);      /* ‹ */
-        set_hit(s->hit_back, 0, (int)EW_CHROME_BAR_H, 88, (int)EW_CHROME_TITLE_H);
+        const int bw = ew_items_text(c, TITLE_PX, "\xE2\x80\xB9", 20, y0 + 8, 60, 0, NULL);      /* ‹ */
+        set_hit(s->hit_back, 0, y0, 88, EW_CHROME_TITLE_H);
         x = 20 + (bw > 0 ? bw : 12) + 14;
     }
     avail = W - x - (gear ? 64 : 20);
@@ -314,12 +347,12 @@ static void build_title(ew_items *c)
         } while (n > 0 && ((unsigned char)title[n] & 0xC0u) == 0x80u);
         title[n] = '\0';
     }
-    (void)ew_items_text(c, TITLE_PX, title, x, 46, avail > 40 ? avail : 40, 0, NULL);
+    (void)ew_items_text(c, TITLE_PX, title, x, y0 + 8, avail > 40 ? avail : 40, 0, NULL);
     if (gear) {
-        (void)ew_items_art(c, ART_GEAR, 16, W - 20 - 16, 52);
-        set_hit(s->hit_gear, W - 72, (int)EW_CHROME_BAR_H, 72, (int)EW_CHROME_TITLE_H);
+        (void)ew_items_art(c, ART_GEAR, 16, W - 20 - 16, y0 + 14);
+        set_hit(s->hit_gear, W - 72, y0, 72, EW_CHROME_TITLE_H);
     }
-    ew_items_rect(c, 20, (int)(EW_CHROME_BAR_H + EW_CHROME_TITLE_H) - 2, W - 40, 2, "black", 1, 0);
+    ew_items_rect(c, 20, y0 + EW_CHROME_TITLE_H - 2, W - 40, 2, "black", 1, 0);
 }
 
 /* 軟鍵窄帶：擦白、細線、兩顆鍵的標籤（中心對著實體鍵，x 是 shell 的 soft_x） */
@@ -336,7 +369,7 @@ static void build_strip(ew_items *c)
         if (s->sk_label[k][0] == '\0') {
             continue;
         }
-        mw = ew_items_text(c, BAR_TEXT_PX, s->sk_label[k], s->p.shell->keys.soft_x[k], 0, 150, 2, &mh);
+        mw = ew_items_text(c, SK_TEXT_PX, s->sk_label[k], s->p.shell->keys.soft_x[k], 0, 150, 2, &mh);
         if (mw > 0) {
             ew_item *it = &c->it[c->n - 1];
             if (it->x + mw > W - 2) {
@@ -451,7 +484,7 @@ static void act_tap(ew_system *s, int x, int y)
 
 int ew_chrome_touch(ew_system *s, int kind, int x, int y)
 {
-    const int top = (int)top_h(s);
+    const int top = top_h(s);
 
     if (s->fg_kind != EW_FG_APP || top == 0) {
         s->chrome_touch = 0;

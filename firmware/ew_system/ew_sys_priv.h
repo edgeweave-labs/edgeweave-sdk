@@ -66,8 +66,7 @@ enum { EW_PROV_NODE = 0, EW_PROV_RASTER, EW_PROV_APPS, EW_PROV_STATUS, EW_PROV_W
        EW_PROV_CHROME, EW_PROV_APP, EW_PROV_NET, EW_PROV_HAPTIC, EW_PROV_UPDATE, EW_PROV_REMOTE, EW_PROV_OVERLAY, EW_PROV_INSPECT, EW_PROV_CAPTURE, EW_PROV_MIC, EW_PROV_SPEAKER, EW_PROV_CAMERA, EW_PROV_MOTION };
 
 /* 外框（chrome.c）：狀態列與 app 標題列由系統畫在每個前景 app 的最上面 */
-#define EW_CHROME_BAR_H 38u          /* 狀態列：y＝0–37，最下面 2 px 是粗線 */
-#define EW_CHROME_TITLE_H 60u        /* 標題列：y＝38–97（full 才有），最下面 2 px 是細線 */
+#define EW_CHROME_TITLE_H 60         /* 標題列的高：接在狀態列下面（full 才有），最下面 2 px 是細線。狀態列的高是 shell 的資料：ew_chrome_bar_h */
 #define EW_CHROME_TITLE_MAX 64       /* 標題最多這麼多位元組（含 \0） */
 #define EW_CHROME_ITEMS 40           /* 外框一次最多附加幾個場景元素 */
 
@@ -597,6 +596,7 @@ struct ew_system {
     int ambient_once;                    /* the updates of an unlock in progress are ambient too (set when the lock ends, cleared when the app that comes back has had its first turn) */
     unsigned lock_ticks;                 /* minute ticks of the lock screen so far (the T0 count of the power record) */
     int lock_clock_paused;               /* the lock screen shows --:-- instead of the time (before a deep sleep); cleared when the lock begins or ends; under ew_lock */
+    int64_t lock_day;                    /* 省電鎖定畫面：日期行上次畫到的本地日期序（epoch 日）；-1＝還沒畫過；under ew_lock */
     volatile uint32_t wake_req, wake_done;   /* the power loop woke the system for a tick or a redraw / the ui task finished the step that did it: busy while they differ */
     ew_swipe swipe;                      /* 待機頁的滑桿解鎖手勢（ew_swipe.c） */
     int home_panel;                      /* 下一次開首頁要停在哪一片：0＝首頁（預設）、1＝通知、2＝App；開過一次就回到 0 */
@@ -675,6 +675,7 @@ int ew_show_text(ew_system *s, const char *title, const char *line);
 /* chrome.c：外框（狀態列、標題列、軟鍵窄帶）——一個地方決定每個 app 的可用矩形，也是唯一把這些東西附加到 app 場景上的地方 */
 size_t ew_prov_chrome(ew_system *s, const char *method, const uint8_t *args, size_t n);
 void ew_chrome_reset(ew_system *s, const ew_app_def *def);                        /* 換前景：外框回到 app.toml 的預設 */
+int ew_chrome_bar_h(const ew_system *s);                                           /* 狀態列的高（含最下面 2 px 粗線）：shell 的 chrome.bar_h，沒給用預設 */
 void ew_chrome_rect(const ew_system *s, int *x, int *y, int *w, int *h);          /* 現在 app 可以畫的矩形 */
 int ew_screen_w(const ew_system *s);                                                /* 螢幕（板子宣告的場景）的寬與高 */
 int ew_screen_h(const ew_system *s);

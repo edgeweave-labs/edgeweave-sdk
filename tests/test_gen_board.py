@@ -53,6 +53,20 @@ class GenBoard(unittest.TestCase):
         self.assertIn('"unit-test-board"', text)
         self.assertIn("#define EDGEWEAVE_FB_BYTES %d" % (64 * 32), text)
 
+    def test_the_board_carries_the_sdk_version_it_was_generated_from(self):
+        # node_board 尾欄 sdk_version：gen_board 當場讀 SDK git 短雜湊（讀不到 "unknown"），manifest 再原樣送出
+        import subprocess as sp
+        prof = self.dir / "p.toml"
+        prof.write_text(PROFILE, encoding="utf-8")
+        out = self.dir / "board.h"
+        r = run(str(prof), str(out), env={"EDGEWEAVE_BUILD": str(self.dir / "build")})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = out.read_text(encoding="utf-8")
+        g = sp.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True)
+        want = g.stdout.strip() if g.returncode == 0 and g.stdout.strip() else "unknown"
+        self.assertIn('"%s"' % want, text)                       # EDGEWEAVE_BOARD 的最後一個值
+        self.assertRegex(text, r'"%s"\s*\n\};' % ("[0-9a-f]{12}" if want != "unknown" else "unknown"))
+
     def test_the_room_of_the_system_is_added_to_what_the_node_renders_and_not_to_what_apps_are_told(self):
         prof = self.dir / "p.toml"
         prof.write_text(PROFILE.replace('kind = "display.scene"\n', 'kind = "display.scene"\nsystem_elements = 6\n'), encoding="utf-8")

@@ -229,7 +229,10 @@
 # 裝置除錯模式（Debug Mode；kb 規格/EdgeWeave-裝置除錯模式）：
 #   - 新增 sys.debug（節點宣告：status／enable／disable 管開關與電池額度；log／ack_log 分頁讀存在 flash 的除錯 log、Hub 存好才 ack，形狀同 sys.firmware.trial_log）：新的能力種類，沒宣告它的節點照舊，所以 contract_version 不變。
 #   - PowerRecord 加選用的 current_ma（int?：電池電流 mA，正在放電為負、充電為正的慣例由節點端定義；讀不到就省略）：舊韌體不帶，contract_version 不變。
-contract_version = 4
+# SDK 版本宣告（2026-12-20）：Manifest 加選用的 sdk_version（text?：這台韌體編譯時用的 SDK 版別，gen_board 當場讀 SDK repo 的 git 短雜湊；
+#     讀不到寫 "unknown"）。Hub 只記錄、不用於門禁（能力仍以宣告清單為準）；舊 Hub 看到較新的 contract_version 會容忍並略過此欄位（演進規則），
+#     所以 contract_version 加一（4 → 5）；沒有這條規則的舊 Hub 會拒絕帶新欄位的 manifest：先更新 Hub 再更新韌體。
+contract_version = 5
 
 [topics]                       # BorrowLink Message profile 的 16-bit topic
 manifest      = 0x0001         # 節點的能力宣告（queue policy LATEST）
@@ -1995,6 +1998,7 @@ board = "text"
 caps  = "list<CapDecl>"
 contract_version = "int?"      # 節點建置時的契約版本（WEAVE_CONTRACT_VERSION）；省略＝沒宣告（版本 0 的節點不送）。Hub 用它決定能不能容忍不認得的欄位（docs/capability-contract.md「Evolution rule」）
 ble = "text?"                  # 這台在藍牙上廣播用的位址（AA:BB:CC:DD:EE:FF，大寫、冒號）；平台給得出固定的位址才帶（會變的隨機位址不帶：登記了也找不到），省略＝沒說，Hub 不動既有的登記。用來讓主機的藍牙橋自動知道要找誰
+sdk_version = "text?"          # 這台韌體編譯時用的 SDK 版別（gen_board 從 SDK git 短雜湊讀；讀不到為 "unknown"）；選填，舊節點省略，Hub 只記錄不用於門禁（能力以 caps 宣告為準）
 
 [types.CapDecl]
 id      = "text"               # 節點內唯一
