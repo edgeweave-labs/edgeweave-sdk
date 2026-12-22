@@ -3,7 +3,7 @@ import random
 import unittest
 
 import contract
-from scene.binding import SceneLib, lib
+from scene.binding import lib
 
 SPEC4 = {"width": 200, "height": 200, "palette": ["white", "black", "red", "yellow"],
          "font_tiers": ["small", "medium", "large"], "max_elements": 40, "max_mask_bytes": 5000,

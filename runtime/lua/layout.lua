@@ -485,33 +485,49 @@ local function account_cell_width(cells, small)
   return 16 + 2 + maxvalue * small.w
 end
 
-local function account_grid_cols(spec, cells, small)
-  local need = account_cell_width(cells, small)
-  local avail_w = spec.width - 2 * bl_margin(spec)
-  local cols = 3
-  while cols > 1 and (avail_w // cols) < need + 2 do cols = cols - 1 end
-  return cols
-end
-
 local function account_cell_h(small)
   local iconrow = math.max(16, small.h)
   return iconrow + 2 + 8 + 2 + 8 + 2
 end
 
--- 九宮格放得下幾格：欄數照 % 寬度算（3 欄優先放不下才縮）、列數照高度、再扣元素上限。
+-- 欄數由「解析度＋項數」決定，不寫死：先算寬度放得下的上限（每格至少要裝得下圖示＋最長的 %），
+-- 再在上限內挑接近螢幕長寬比的欄數（格子接近正方形，bar 才不會被壓太窄）；若行數放不下全部，
+-- 加寬欄數補救（到上限為止），還放不下就由呼叫端截尾端（capacity/render 同一公式，見下）。
+local function account_grid_cols(spec, cells, small, mid)
+  local n = #cells
+  if n == 0 then return 1 end
+  local m = bl_margin(spec)
+  local avail_w = spec.width - 2 * m
+  local need = account_cell_width(cells, small)
+  local width_cols = math.max(1, avail_w // (need + 2))
+  while width_cols > 1 and (avail_w // width_cols) < need + 2 do width_cols = width_cols - 1 end
+  local ch = account_cell_h(small)
+  local top = has_header(spec) and (m + header_total(mid.h)) or m
+  local avail_h = math.max(0, spec.height - top - m)
+  local rows_fit = ch > 0 and (avail_h // ch) or 0
+  if rows_fit == 0 then return math.max(1, math.min(width_cols, n)) end
+  local balanced = math.max(1, math.floor(math.sqrt(n * avail_w / math.max(1, avail_h)) + 0.5))
+  local fit_cols = math.ceil(n / rows_fit)
+  local cols = math.min(width_cols, math.max(balanced, fit_cols))
+  return math.max(1, math.min(cols, n))
+end
+
+-- 九宮格放得下幾格：欄數照解析度與項數算（account_grid_cols）、列數照高度、再扣元素上限（每格 4 個元素：
+-- 圖示／?、%、兩條 bar；標題列最多 3 個）。回傳值和 account_grid 實際畫出的格數一致（同一公式）：
+-- 放不下任何一格（高等不夠一列或元素上限太小）就回 0，呼叫端改畫整頁通知，不要硬湊 1 格畫出界。
 function L.account_grid_capacity(spec, o)
   o = o or {}
   local cells = o.cells or {}
   if #cells == 0 then return 0 end
   local m = bl_margin(spec)
   local mid, small = mid_small(spec)
-  local cols = account_grid_cols(spec, cells, small)
+  local cols = account_grid_cols(spec, cells, small, mid)
   local ch = account_cell_h(small)
   local top = has_header(spec) and (m + header_total(mid.h)) or m
   local avail = spec.height - top - m
   local rows_fit = ch > 0 and math.max(0, avail // ch) or 0
   local elem_budget = math.max(0, math.floor((spec.max_elements - 3) / 4))
-  return math.max(1, math.min(#cells, rows_fit * cols, elem_budget))
+  return math.min(#cells, rows_fit * cols, elem_budget)
 end
 
 function L.account_grid(spec, o)
@@ -523,7 +539,7 @@ function L.account_grid(spec, o)
   local els = {}
   local cells = o.cells or {}
   local y = header(spec, o, els, m, gap, fg, mid, small, m)
-  local cols = account_grid_cols(spec, cells, small)
+  local cols = account_grid_cols(spec, cells, small, mid)
   local cw = (W - 2 * m) // cols
   local iconrow = math.max(16, small.h)
   local ch = account_cell_h(small)

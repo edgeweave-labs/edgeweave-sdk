@@ -35,7 +35,6 @@ The verdict: the "always" consumers' kb come off internal_free_kb before the BLE
 once (internal_free_kb minus all of them, "never" ones included, the BLE stack itself aside: that is the verdict's part) against floor_kb. A product without [[consumer]] behaves as before.
 The exit code is 0 when the need fits, 1 when it does not, 2 when the input is not usable (a consumer that is not written as above included)."""
 import argparse
-import os
 import re
 import shutil
 import subprocess
