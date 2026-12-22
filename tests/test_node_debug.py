@@ -37,6 +37,27 @@ class NodeDebug(unittest.TestCase):
         self.assertTrue(self.call("local", "enable", {"by": "me", "from": "device"})["ok"])
         self.assertEqual(self.ask("enabled")["from"], "device")
 
+    def test_the_name_of_who_opened_it_is_a_text_however_long_it_is(self):
+        """The node keeps 31 bytes of the name. Cut inside a character, every status after that was a reply that a Hub refuses as a whole: no way to see whether Debug Mode is on."""
+        for by in ("王小明的 MacBook Pro（書房的電腦）", "x" + "書" * 20, "xx" + "書" * 20, "x" * 29 + "\U0001f600", "a" * 40, "短"):
+            with self.subTest(by=by):
+                self.assertTrue(self.call("remote", "enable", {"by": by, "from": "cli"})["ok"])
+                got = self.call("remote", "status")["result"]["by"]
+                self.assertTrue(by.startswith(got), got)
+                self.assertGreater(len(got.encode()), min(len(by.encode()), 31) - 4)       # and no more than the one character is lost
+                self.assertLessEqual(len(got.encode()), 31)
+
+    def test_a_log_with_bytes_that_are_no_text_can_be_read(self):
+        """A line out of memory that survived a crash, out of flash and out of a ring of bytes: each is written by its own code, and one byte that is not UTF-8 made the Hub refuse the whole reply."""
+        self.ask("lines " + (b"boot \xe6\x9b ok \xff" + "書".encode()).hex())
+        want = "boot ?? ok ?書"
+        for cap, method in (("fw", "last_crash"), ("debug", "log"), ("log", "tail")):
+            with self.subTest(method=method):
+                r = cbor.loads(bytes.fromhex(self.ask("ask %s %s" % (cap, method))["hex"]))
+                self.assertTrue(r["ok"], r)
+                line = r["result"]["lines"][0]
+                self.assertEqual(line["text"] if method == "tail" else line, want)
+
     def test_only_the_device_reads_whether_the_cable_is_open(self):
         self.assertTrue(self.call("local", "status")["usb"])
         self.assertNotIn("usb", self.call("remote", "status")["result"])        # a Hub of the version before refuses a field it does not know

@@ -1296,9 +1296,10 @@ typedef struct {
     size_t args_len;
 } rpc_req;
 
+/* The one way a text that came from outside gets into a field of a fixed size: what does not fit is left out, by whole characters, since the field goes out again as a text. */
 static void copy_trunc(char *dst, size_t cap, const char *s, size_t len)
 {
-    size_t k = len < cap - 1u ? len : cap - 1u;
+    const size_t k = ncbor_text_cut(s, len, cap - 1u);
     memcpy(dst, s, k);
     dst[k] = '\0';
 }
@@ -2242,16 +2243,6 @@ static int rpc_fw_ack_trial_log(node *n, const rpc_req *q)
 
 /* ------------------------------------------------------------ sys.debug（除錯模式） */
 
-static void dbg_copy_text(char *dst, size_t cap, const char *src, size_t len)
-{
-    size_t n = len < cap - 1u ? len : cap - 1u;
-
-    if (n > 0u) {
-        memcpy(dst, src, n);
-    }
-    dst[n] = '\0';
-}
-
 static int rpc_debug_status(node *n, const rpc_req *q)
 {
     ncbor_w w;
@@ -2286,7 +2277,7 @@ static int rpc_debug_status(node *n, const rpc_req *q)
     ncbor_w_uint(&w, s->budget_left_min);
     if (s->have_opener) {
         ncbor_w_text(&w, "by");
-        ncbor_w_text(&w, s->by);
+        ncbor_w_text_lossy(&w, s->by, strlen(s->by));      /* kept over a restart: a version before cut it inside a character */
         ncbor_w_text(&w, "from");
         ncbor_w_text(&w, s->from);
         ncbor_w_text(&w, "at");
@@ -2327,12 +2318,12 @@ static int dbg_parse_onoff(const rpc_req *q, int64_t *minutes, char *by, size_t 
         } else if (ncbor_text_is(key, kl, "by")) {
             const char *v; size_t vl;
             if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: by"; return -1; }
-            dbg_copy_text(by, by_cap, v, vl);
+            copy_trunc(by, by_cap, v, vl);
             have_by = 1;
         } else if (ncbor_text_is(key, kl, "from")) {
             const char *v; size_t vl;
             if (ncbor_r_text(&r, &v, &vl) != 0) { *err = "bad_args: from"; return -1; }
-            dbg_copy_text(from, from_cap, v, vl);
+            copy_trunc(from, from_cap, v, vl);
             have_from = 1;
         } else if (ncbor_r_skip(&r) != 0) {
             *err = "bad_args"; return -1;

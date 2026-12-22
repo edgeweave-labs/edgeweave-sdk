@@ -3,6 +3,8 @@
  * node-debug-test: what node_core does for Debug Mode, through the real dispatch: who may say that the device itself opened it, what a reply over the network carries, and the mark on the screen
  * (node_platform.scene_drawn, node_local_paint). Commands from stdin, one JSON line each (tests/test_node_debug.py):
  *   remote|local <method> <args hex>   a call of the board's sys.debug capability as the Hub makes it / as the device makes it: the whole reply (or the result) as hex
+ *   ask <cap> <method>                 a call of any capability of the board as the Hub makes it, without arguments: the whole reply as hex
+ *   lines <hex>                        the text of the one line that the crash record, the debug log and the log buffer hold
  *   enabled                            what the platform was asked for so far: {"n":count,"from":"<the last one>"}
  *   show remote|local <white|black>    display.scene.show of an empty scene
  *   paint <0|1>                        node_local_paint that sets the mark (1) or takes it away (0)
@@ -21,7 +23,7 @@
 static node N;
 static uint8_t *FB, out[4096], buf[NODE_RPC_MAX];
 static unsigned enables, presents;
-static char last_from[NODE_DEBUG_FROM];
+static char last_from[NODE_DEBUG_FROM], last_by[NODE_DEBUG_BY], held[64];
 static int mark_on, stuck;
 
 static int p_connect(void *c) { (void)c; return -1; }
@@ -43,17 +45,46 @@ static int d_status(void *c, node_debug_status *o)
     o->enabled = 1;
     o->usb = 1;
     o->budget_left_min = 12;
+    o->have_opener = last_by[0] != '\0';
+    memcpy(o->by, last_by, sizeof(o->by));
+    memcpy(o->from, last_from, sizeof(o->from));
     return 0;
 }
 static int d_enable(void *c, int32_t minutes, const char *by, const char *from, uint32_t *left)
 {
-    (void)c; (void)minutes; (void)by;
+    (void)c; (void)minutes;
     ++enables;
+    snprintf(last_by, sizeof(last_by), "%s", by);
     snprintf(last_from, sizeof(last_from), "%s", from);
     *left = 30;
     return 0;
 }
 static int d_disable(void *c, const char *by, const char *from) { (void)c; (void)by; (void)from; return 0; }
+
+static int d_read(void *c, uint32_t offset, char *text, size_t cap, node_debug_log *o)
+{
+    (void)c; (void)offset;
+    o->id = 1u;
+    o->len = o->size = o->next = (uint32_t)snprintf(text, cap, "%s\n", held);
+    return 1;
+}
+static int d_ack(void *c, uint32_t id) { (void)c; (void)id; return 1; }
+static int p_crash(void *c, node_crash *o)
+{
+    (void)c;
+    o->id = 1u; o->same_image = -1; o->count = 1u;
+    snprintf(o->lines[0], sizeof(o->lines[0]), "%s", held);
+    return 1;
+}
+static int p_crash_ack(void *c, uint32_t id) { (void)c; (void)id; return 1; }
+static int p_log_tail(void *c, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines, char *text, size_t text_cap, node_logline *lines, uint32_t lines_cap, node_logread *res)
+{
+    (void)c; (void)has_after; (void)after; (void)epoch; (void)max_lines; (void)lines_cap;
+    lines[0].seq = 1u; lines[0].off = 0u;
+    lines[0].len = (uint16_t)snprintf(text, text_cap, "%s", held);
+    res->count = 1u; res->next = 2u;
+    return 0;
+}
 
 static void mark(void *c, uint8_t *fb, int w, int h)
 {
@@ -123,6 +154,7 @@ int main(void)
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close; plat.now_ms = p_now; plat.random = p_random;
     plat.display_present_ex = p_present; plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake; plat.deep_sleep = p_sleep;
     plat.debug_status = d_status; plat.debug_enable = d_enable; plat.debug_disable = d_disable;
+    plat.debug_read = d_read; plat.debug_ack = d_ack; plat.crash_last = p_crash; plat.crash_ack = p_crash_ack; plat.log_tail = p_log_tail;
     plat.scene_drawn = mark;
     plat.scene_lift = lift;
     FB = (uint8_t *)calloc(1, fb_bytes);
@@ -156,6 +188,11 @@ int main(void)
             printf("{\"event\":\"snapshot\",\"ok\":%d,\"px\":%d,\"sha\":\"%s\"}\n", ok, ok ? big[n - px + 3u * (size_t)EDGEWEAVE_BOARD.scene.width + 5u] : -1, sha);
         } else if (sscanf(line, "px %d %d", &x, &y) == 2) {
             printf("{\"event\":\"px\",\"v\":%d,\"presents\":%u}\n", N.fb[y * EDGEWEAVE_BOARD.scene.width + x], presents);
+        } else if (sscanf(line, "ask %15s %31s", who, a) == 2) {
+            hexout("reply", out, remote(who, a, (const uint8_t *)"\xa0", 1u));
+        } else if (sscanf(line, "lines %1023s", b) == 1) {
+            held[unhex(b, (uint8_t *)held, sizeof(held) - 1u)] = '\0';
+            printf("{\"event\":\"lines\"}\n");
         } else if (!strncmp(line, "enabled", 7)) {
             printf("{\"event\":\"enabled\",\"n\":%u,\"from\":\"%s\"}\n", enables, last_from);
         } else if (sscanf(line, "%15s %31s %1023s", who, a, b) >= 2) {
