@@ -105,7 +105,7 @@ enum { EW_PERM_AUTO = 0, EW_PERM_ASK = 1, EW_PERM_DENY = 2 };
 typedef enum {
     EW_BIND_WAIT = 0,                /* 等答案（最多 EW_BIND_WAIT_MS）：app 的 main 一跑，向 Hub 借的能力就在線；Hub 回來時也等 */
     EW_BIND_LATER,                   /* 首頁：馬上開，向 Hub 借的能力先是離線，答案到了再 found；Hub 回來時的重新綁定也一樣不等 */
-    EW_BIND_NEVER                    /* 首頁之前的小工具快照更新（pass）：只有一輪，等不到任何回覆，不問 */
+    EW_BIND_NEVER                    /* 小工具的快照更新（pass）：只有一輪，等不到任何回覆，不問 */
 } ew_bind_mode;
 
 enum { RC_FREE = 0, RC_QUEUED, RC_SENT, RC_DONE };    /* ew_rcall.state */
@@ -340,8 +340,8 @@ typedef struct {
     int back_read;                       /* 這次開機已經讀過試開機 log */
 } ew_upd;
 
-/* The state of one running app (one "session"): the fields below belong to the app that runs now. A second session (the overlay, overlay.c) parks the foreground app by copying this block out,
- * runs in the same fields, and puts the block back when it closes. Only these fields are copied; everything else of ew_system belongs to the system. Keep both uses of the macro in step: it is the one list. */
+/* The state of one running app (one "session"): the fields below belong to the app that runs now. A second session (the overlay, overlay.c; an app that updates its widget, widget_pass.c) parks the foreground app by copying this block out,
+ * runs in the same fields, and puts the block back when it closes (session.c). Only these fields are copied; everything else of ew_system belongs to the system. Keep both uses of the macro in step: it is the one list. */
 #define EW_SESSION_FIELDS \
     uint8_t *lastshow;                   /* 前景 app 最後一次 show 的 args（設定頁「清除殘影」的整頁刷新用） */ \
     size_t lastshow_len; \
@@ -390,13 +390,14 @@ typedef struct {
     uint8_t launch[EW_LAUNCH_MAX];      /* the arguments the system started the app with, a CBOR map (sys.app.get: launch) */ \
     size_t launch_len;
 
-/* The overlay (overlay.c, only when the board declares sys.overlay): a second app session next to the foreground app. While it is open the running-app fields of ew_system (EW_SESSION_FIELDS)
- * are the overlay's and the foreground app's block sits in `parked`; `scratch` is where the overlay's block waits while the foreground's is put back for a moment (to compose, inspect, capture). */
-#if EW_CAP_SYS_OVERLAY
+/* The block above as a type of its own: where the running app is put aside (session.c) */
 typedef struct {
     EW_SESSION_FIELDS
 } ew_sess;
 
+/* The overlay (overlay.c, only when the board declares sys.overlay): a second app session next to the foreground app. While it is open the running-app fields of ew_system (EW_SESSION_FIELDS)
+ * are the overlay's and the foreground app's block sits in `parked`; `scratch` is where the overlay's block waits while the foreground's is put back for a moment (to compose, inspect, capture). */
+#if EW_CAP_SYS_OVERLAY
 #define EW_OVL_MODE_MAX 16
 #define EW_NOTICE_MAX 48                     /* the notice of a closing overlay: at most 40 bytes of text are accepted (with the \0 it fits) */
 typedef struct {
@@ -536,7 +537,6 @@ struct ew_system {
     volatile int hub;
     volatile int wifi;                   /* 平台最後一次回報的 Wi-Fi 狀態（ew_system_wifi_changed）；和 hub 一起決定「狀態變了」 */
     volatile unsigned status_gen;        /* Wi-Fi 或 Hub 連線翻轉一次就加一（sys.status 的 changed 資料點也是這時候發） */
-    unsigned pass_gen;                   /* 上一輪小工具快照更新（pass）開始時的 status_gen：不一樣＝狀態變過，快照過期了 */
 
     /* app 目錄（appcat.c）：只有 ui task 動；apps_dirty 由任何 task 設（ew_system_storage_changed、安裝完成） */
     const ew_app_def *apps[EW_MAX_APPS];
@@ -572,6 +572,7 @@ struct ew_system {
 
     /* 生命週期與時間（prov_app.c） */
     char fg_from[40];                    /* sys.app.get 的 from：開這個 app 之前在前景的 app（空＝系統自己開的，例如開機）；同一個 app 自己重開、待機解鎖回來都保留（fgapp.c launch_ex） */
+    char leaving[40];                    /* 剛停掉的前景是誰：下一個 app 的 fg_from（fgapp.c 的 leave_front 寫、launch_ex 用掉） */
     char standby_from[40];               /* 進待機之前前景 app 的 fg_from：解鎖時把它還回去 */
     char from_next[40];                  /* 下一次 launch_ex 要用的 fg_from（解鎖回來用；from_next_set＝有） */
     int from_next_set;
@@ -618,14 +619,20 @@ struct ew_system {
     struct ew_usb *usb;                  /* usb_remote.c: the line to the computer on the cable (NULL = it was never open) */
     ew_latency latency;                  /* 互動延遲的直方圖（ew_latency.c；ew_lock 保護：ui task 寫，電源紀錄在 net task 取走） */
 
-    /* 首頁之前的小工具快照更新（widget pass） */
     int full_req;                        /* 設定頁「清除殘影」：這一輪處理完整頁刷新一次 */
-    int pass_active;
-    unsigned pass_i;
+
+    /* 小工具快照更新（widget_pass.c） */
+    int pass_open;                       /* 一輪開著、還沒跑完 */
+    unsigned pass_i;                     /* 跑到目錄裡第幾個 app */
+    unsigned pass_gen;                   /* 這一輪（或上一輪）開始時的 status_gen：不一樣＝狀態變過，快照過期了 */
+    int pass_run;                        /* 現在正在跑的 app 是快照更新，不是前景（ew_lock 保護） */
+    int pass_yield;                      /* 使用者有動作：正在跑的那個要停下來讓路（ew_lock 保護） */
+    uint32_t input_ms;                   /* 最後一次使用者輸入（now_ms；ew_lock 保護） */
     uint32_t last_pass_ms;
     int pass_ever;
-    char pass_notice[160];
-    unsigned passes;
+    unsigned passes;                     /* 跑完幾輪 */
+    unsigned widget_gen;                 /* 首頁畫得出來的小工具內容變過幾次（publish、clear） */
+    unsigned pass_seen;                  /* 首頁讀過的是哪一次 */
     /* 設定 */
     uint8_t sysset[EW_SYSSET_COUNT];     /* 系統設定的選項編號 */
     volatile int settings_event;         /* 前景 app 的設定被改了：這一輪處理完送 settings 訊息給它 */
@@ -646,6 +653,7 @@ struct ew_system {
 
 /* ew_system.c：把一個事件放進投遞佇列（任何 task 都可以呼叫） */
 void ew_push_event(ew_system *s, const ew_ev *e);
+int ew_system_queued(ew_system *s);                      /* 佇列裡還有事件 */
 
 /* app_package.c: what an app package is (pure functions, also used by firmware/ew_solo) */
 typedef struct {                             /* the arguments of sys.install.begin */
@@ -770,6 +778,7 @@ void ew_perm_drop(ew_system *s, const char *app_id);
 /* prov_app.c：sys.app（生命週期、保持清醒、自己的資訊）、sys.clock 的 minute、haptic */
 size_t ew_prov_app(ew_system *s, const char *method, const uint8_t *args, size_t n);
 size_t ew_prov_haptic(ew_system *s, const char *method, const uint8_t *args, size_t n);
+void ew_app_widgets_changed(ew_system *s);                                        /* 首頁在前景、小工具的快照剛換新：發 foreground{reason="widgets"} */
 void ew_app_foreground(ew_system *s);                                             /* 啟動完成之後發 foreground */
 void ew_app_background(ew_system *s, const char *reason);                         /* 停掉之前發 background（給 app 存狀態的一輪） */
 void ew_app_minute_arm(ew_system *s);                                             /* 啟動：整分鐘從現在算起 */
@@ -894,6 +903,22 @@ void ew_fg_stop(ew_system *s);
 void ew_fg_after_turn(ew_system *s);        /* 一輪事件處理完：錯誤、quit、待處理的 launch */
 void ew_fg_open_remote(ew_system *s);
 int ew_fg_is_home(const ew_system *s, const char *id);
+int ew_fg_home_in_front(const ew_system *s);          /* 前景是首頁（上面沒有疊著別的） */
+void ew_fg_start_pass(ew_system *s, const ew_app_def *def);     /* 在空的一塊裡跑 def 的快照更新：啟動、請它結束（widget_pass.c 停掉它） */
+
+/* session.c: the running app put aside while another one runs in its fields */
+uint32_t ew_sess_park(ew_system *s, ew_sess *out);
+void ew_sess_unpark(ew_system *s, const ew_sess *parked, uint32_t gen);
+void ew_sess_swap(ew_system *s, ew_sess *out, const ew_sess *in);
+
+/* widget_pass.c: the apps that publish a home screen snapshot, run without making the user wait */
+void ew_pass_ask(ew_system *s);
+void ew_pass_apps_changed(ew_system *s);
+void ew_pass_give_way(ew_system *s, const ew_ev *e);
+void ew_pass_before_home(ew_system *s);
+void ew_pass_home_reads(ew_system *s);
+int ew_pass_wait_ms(ew_system *s);
+void ew_pass_step(ew_system *s);
 void ew_full_refresh(ew_system *s);         /* 前景 app 目前那一頁整頁刷新一次（FULL）；前景不是 app 或還沒畫過就什麼都不做 */
 void ew_fg_standby(ew_system *s, int on);   /* 進待機頁／回到進待機之前的前景 */
 void ew_lock_request(ew_system *s);         /* 記下「已經請求鎖定」與開始時間（ew_system_request_lock、電源鍵與開機鎖定共用；已經鎖著或請求過就不動） */

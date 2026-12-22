@@ -190,17 +190,25 @@ static void deliver_life(ew_system *s, const char *name, const char *reason)
 
 void ew_app_foreground(ew_system *s)
 {
-    if (s->fg_kind != EW_FG_APP || s->pass_active) {
+    if (s->fg_kind != EW_FG_APP || s->pass_run) {
         return;
     }
     deliver_life(s, "foreground", s->fg_reason != NULL ? s->fg_reason : "launch");
     ew_fg_after_turn(s);
 }
 
+void ew_app_widgets_changed(ew_system *s)
+{
+    if (ew_fg_home_in_front(s)) {
+        deliver_life(s, "foreground", "widgets");
+        ew_fg_after_turn(s);
+    }
+}
+
 /* 停掉之前：給 app 一輪存狀態。app 當掉、HOME 正在中止它、或沒訂閱就什麼都不做；這一輪裡發出的呼叫（畫面、網路…）不執行。 */
 void ew_app_background(ew_system *s, const char *reason)
 {
-    if (s->fg_kind != EW_FG_APP || s->rt == NULL || s->fail[0] != '\0' || s->pass_active) {
+    if (s->fg_kind != EW_FG_APP || s->rt == NULL || s->fail[0] != '\0' || s->pass_run) {
         return;
     }
     if (!ew_apphost_subscribed_data(s, "sys.app", "background")) {
@@ -226,7 +234,7 @@ static int clock_minute(ew_system *s, node_clock *c, int64_t *minute)
 
 static int wants_minute(const ew_system *s)
 {
-    if (s->fg_kind != EW_FG_APP || s->pass_active) {
+    if (s->fg_kind != EW_FG_APP || s->pass_run) {
         return 0;
     }
     if (s->standby) {
@@ -260,6 +268,9 @@ void ew_app_minute_tick(ew_system *s)
     if (s->standby) {
         ew_lock_tick(s);
         return;
+    }
+    if (ew_fg_home_in_front(s)) {
+        ew_pass_ask(s);                              /* 首頁開著：每分鐘更新小工具一輪，在它後面跑 */
     }
     cap = find_kind(s, "sys.clock");
     if (cap != NULL && ew_apphost_subscribed_data(s, "sys.clock", "minute")) {

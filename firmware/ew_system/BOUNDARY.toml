@@ -86,8 +86,10 @@
 "firmware/ew_system/rescue.c" = "sdk"
 "firmware/ew_system/resources.c" = "sdk"          # read-only system resources for apps: sizes measured in the background, the Lua peak; sizes and numbers of a storage come from the platform (ew_fs.space)
 "firmware/ew_system/scene_compose.c" = "sdk"
+"firmware/ew_system/session.c" = "sdk"          # the running app put aside while another one runs in its fields (the overlay, a widget pass)
 "firmware/ew_system/softkeys.c" = "sdk"
 "firmware/ew_system/store.c" = "sdk"
+"firmware/ew_system/widget_pass.c" = "sdk"          # the apps that publish a home screen snapshot run behind the home screen and make way for the user
 "firmware/ew_system/wifi_level.c" = "sdk"          # the status bar Wi-Fi mark: the signal level with a hysteresis and the choice of one of the five pictures (pure; the thresholds are the shell's)
 "firmware/ew_system/wifi_level.h" = "sdk"
 "firmware/ew_system/wifi_select.c" = "sdk"

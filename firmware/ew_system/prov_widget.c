@@ -653,6 +653,9 @@ static size_t publish_core(ew_system *s, const char *app, int remote, const pub_
         ew_free(s, copy);
         return put_err(out, cap, "too_many: 首頁的小工具格子滿了");
     }
+    if (!w->has || w->len != p->scene_len || w->size != (uint8_t)p->size || w->h != (int16_t)ch || memcmp(w->scene, copy, w->len) != 0) {
+        ++s->widget_gen;                     /* 首頁畫出來會不一樣（widget_pass.c）：同樣的內容再發布一次不算 */
+    }
     ew_free(s, w->scene);
     w->scene = copy;
     w->len = p->scene_len;
@@ -688,6 +691,7 @@ static size_t clear_core(ew_system *s, const char *app, uint8_t *out, size_t cap
             memmove(&s->widgets[idx], &s->widgets[idx + 1], (s->nwidgets - idx - 1u) * sizeof(ew_widget));
             --s->nwidgets;
         }
+        ++s->widget_gen;
         removed = 1;
     }
     ew_unlock(s);

@@ -435,7 +435,7 @@ typedef struct {
     int hub;
     int standby;                  /* 目前在待機頁 */
     unsigned notify_unread;       /* 通知中心的未讀數 */
-    unsigned widget_passes;       /* 首頁之前的小工具快照更新（pass）跑過幾輪 */
+    unsigned widget_passes;       /* 小工具快照更新（pass）跑完幾輪 */
     int64_t last_sync;            /* net.status 的 last_sync（最後一次同步的 Unix 秒；0＝沒有） */
     int lock_clock_paused;        /* 鎖定畫面的時鐘暫停了（顯示 --:--） */
     unsigned lat_inputs;          /* 造成面板刷新的互動次數（log 的 lat 行；延遲的分佈走 ew_system_latency_take） */

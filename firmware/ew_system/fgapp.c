@@ -154,15 +154,14 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
     snprintf(notice, sizeof(notice), "『%s』停下來了：%s", def != NULL ? def->name : "App", line);
     ++s->failures;
     ew_logf(s, "app %s stopped: %s", def != NULL ? def->id : "?", line);
+    if (s->pass_run) {                       /* 小工具的快照更新出錯：只記 log，不打擾畫面（widget_pass.c 停掉它、接著下一個） */
+        return;
+    }
     if (ew_overlay_is_open(s)) {             /* the running app is the overlay: close it and the foreground app goes on (no notice, no home) */
         ew_overlay_close(s, "error");
         return;
     }
     ew_fg_stop(s);
-    if (s->pass_active) {                    /* 首頁之前的快照更新（pass）出錯：只記 log，不打擾畫面，接著跑下一個 */
-        ew_fg_go_home(s, NULL);
-        return;
-    }
     snprintf(s->notice, sizeof(s->notice), "%s", notice);
     if (was_home) {
         if (ew_show_text(s, "主畫面停下來了", line) != 0) {
@@ -173,64 +172,55 @@ static void fail_app(ew_system *s, const ew_app_def *def, const char *reason)
     ew_fg_go_home(s, notice);
 }
 
-/* 首頁之前的小工具快照更新（widget pass）：宣告了 [widget] pass 的系統 app 安靜地跑一下（只發布快照、不畫整頁，app 從 weave.settings.pass 看得出來），
- * 一個接一個，最後才開首頁。至少隔 EW_PASS_MIN_MS 才再跑一輪（左鍵連按不會每次都重跑）。每個 app 只有一輪事件的時間：還沒結束就停掉它、換下一個。 */
-#define EW_PASS_MIN_MS 20000u
+static void launch_ex(ew_system *s, const char *id, const char *notice);
+static void start_app(ew_system *s, const ew_app_def *def, const char *notice, int pass);
+static void lock_set(ew_system *s, int on);
 
-static int pass_due(const ew_system *s)
+int ew_fg_home_in_front(const ew_system *s)
 {
-    unsigned i;
-    int any = 0;
-    for (i = 0; i < ew_app_count(s); ++i) {
-        any = any || ew_app_at(s, i)->widget_pass;
-    }
-    if (!any) {
-        return 0;
-    }
-    /* Wi-Fi／Hub 連線翻轉過：「本機」小格的連線字樣過期了，不管距離上一輪多久都要重跑（只有翻轉才會，不是每次都跑） */
-    return !s->pass_ever || s->status_gen != s->pass_gen || (uint32_t)(s->p.now_ms(s->p.ctx) - s->last_pass_ms) >= EW_PASS_MIN_MS;
+    return s->fg_kind == EW_FG_APP && s->fg_def != NULL && !ew_overlay_is_open(s) && ew_fg_is_home(s, s->fg_def->id);
 }
 
-static void launch_ex(ew_system *s, const char *id, const char *notice, int pass);
-static void start_app(ew_system *s, const ew_app_def *def, const char *notice, int pass);
+/* 停掉前景之前的共同步驟：先給它一輪存狀態；記下它是誰（sys.app.get 的 from） */
+static void leave_front(ew_system *s, const char *to)
+{
+    if (s->fg_kind != EW_FG_NONE) {
+        snprintf(s->leaving, sizeof(s->leaving), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : ""));
+    }
+    ew_app_background(s, ew_fg_is_home(s, to) ? "home" : (strcmp(to, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
+    ew_fg_stop(s);
+}
 
+/* 回首頁。該更新的小工具（widget_pass.c）：首頁還沒在畫面上就先更新再開；已經在畫面上就馬上重開，更新在它後面跑 */
 void ew_fg_go_home(ew_system *s, const char *notice)
 {
-    if (!s->pass_active) {
-        if (!pass_due(s)) {
-            launch_ex(s, home_id(s), notice, 0);
-            return;
-        }
-        s->pass_active = 1;
-        s->pass_gen = s->status_gen;           /* 這一輪之後才翻轉的，下一輪再補 */
-        s->pass_i = 0;
-        snprintf(s->pass_notice, sizeof(s->pass_notice), "%s", notice != NULL ? notice : "");
+    char n[sizeof(s->notice)];
+
+    snprintf(n, sizeof(n), "%s", notice != NULL ? notice : "");
+    if (ew_fg_home_in_front(s)) {
+        ew_pass_ask(s);
+    } else {
+        ew_overlay_close(s, "switch");
+        lock_set(s, 0);
+        leave_front(s, home_id(s));
+        ew_pass_before_home(s);
     }
-    while (s->pass_i < ew_app_count(s)) {
-        const ew_app_def *d = ew_app_at(s, s->pass_i++);
-        if (d->widget_pass) {
-            launch_ex(s, d->id, NULL, 1);
-            return;
-        }
+    while (s->home_taken != s->home_posted) {       /* 更新的時候又按了左鍵：這就是在回首頁了，不用等一下再回一次 */
+        ++s->home_taken;
+        ++s->home_skip;
+        s->home_panel = 0;
     }
-    s->pass_active = 0;
-    s->last_pass_ms = s->p.now_ms(s->p.ctx);
-    s->pass_ever = 1;
-    ++s->passes;
-    {
-        char n[sizeof(s->pass_notice)];
-        snprintf(n, sizeof(n), "%s", s->pass_notice);
-        launch_ex(s, home_id(s), n[0] != '\0' ? n : NULL, 0);
-    }
+    ew_pass_home_reads(s);
+    launch_ex(s, home_id(s), n[0] != '\0' ? n : NULL);
 }
 
 void ew_fg_launch(ew_system *s, const char *id, const char *notice)
 {
     if (strcmp(id, home_id(s)) == 0 && strcmp(id, "~remote") != 0) {
-        ew_fg_go_home(s, notice);               /* 回首頁一律經 go_home：首頁之前的快照更新 */
+        ew_fg_go_home(s, notice);               /* 回首頁一律經 go_home：小工具的快照更新 */
         return;
     }
-    launch_ex(s, id, notice, 0);
+    launch_ex(s, id, notice);
 }
 
 /* 鎖定狀態唯一的寫入點（待機頁在畫面上＝鎖著）：和 ew_system_lock_state 讀的是同一份，變了就存起來（開機鎖定規則要讀它，ew_boot_locked）。
@@ -273,7 +263,7 @@ void ew_fg_standby(ew_system *s, int on)
         snprintf(s->standby_from, sizeof(s->standby_from), "%s", s->fg_from);
         ew_swipe_init(&s->swipe);                  /* 新的鎖定畫面：滑桿手勢重新起算 */
         snprintf(s->standby_prev, sizeof(s->standby_prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_def != NULL ? s->fg_def->id : home_id(s)));
-        launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
+        launch_ex(s, EW_LOCK_APP_ID, NULL);
         lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
         return;
     }
@@ -295,15 +285,15 @@ void ew_fg_standby(ew_system *s, int on)
 void ew_fg_standby_refresh(ew_system *s)
 {
     if (s->standby) {
-        launch_ex(s, EW_LOCK_APP_ID, NULL, 0);
+        launch_ex(s, EW_LOCK_APP_ID, NULL);
         lock_set(s, s->fg_kind == EW_FG_APP && s->fg_def != NULL && strcmp(s->fg_def->id, EW_LOCK_APP_ID) == 0);
     }
 }
 
-static void launch_ex(ew_system *s, const char *id, const char *notice, int pass)
+static void launch_ex(ew_system *s, const char *id, const char *notice)
 {
     const ew_app_def *def;
-    char why[160], nbuf[sizeof(s->notice)], prev[sizeof(s->fg_from)];
+    char why[160], nbuf[sizeof(s->notice)];
 
     ew_overlay_close(s, "switch");           /* another app is going to the front: an overlay over the old one goes first */
     if (strcmp(id, "~remote") == 0) {
@@ -315,9 +305,7 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
         lock_set(s, 0);
     }
     def = ew_app_find(s, id);
-    snprintf(prev, sizeof(prev), "%s", s->fg_kind == EW_FG_REMOTE ? "~remote" : (s->fg_kind == EW_FG_APP && s->fg_def != NULL ? s->fg_def->id : ""));   /* who was in front: sys.app.get from */
-    ew_app_background(s, strcmp(id, home_id(s)) == 0 ? "home" : (strcmp(id, EW_LOCK_APP_ID) == 0 ? "lock" : "switch"));   /* 舊的 app 馬上被停掉：先給它一輪存狀態 */
-    ew_fg_stop(s);
+    leave_front(s, id);
     if (def == NULL) {
         snprintf(why, sizeof(why), "找不到 app：%.40s", id);
         if (strcmp(id, home_id(s)) == 0) {
@@ -331,17 +319,18 @@ static void launch_ex(ew_system *s, const char *id, const char *notice, int pass
     if (s->from_next_set) {                 /* the unlock gives the app back the place it came from */
         snprintf(s->fg_from, sizeof(s->fg_from), "%s", s->from_next);
         s->from_next_set = 0;
-    } else if (strcmp(prev, id) != 0) {     /* an app that starts itself again (the update page does, to show its result) came from where it came from */
-        snprintf(s->fg_from, sizeof(s->fg_from), "%s", prev);
+    } else if (strcmp(s->leaving, id) != 0) {     /* an app that starts itself again (the update page does, to show its result) came from where it came from */
+        snprintf(s->fg_from, sizeof(s->fg_from), "%s", s->leaving);
     }
+    s->leaving[0] = '\0';
     snprintf(nbuf, sizeof(nbuf), "%s", notice != NULL ? notice : "");
     snprintf(s->notice, sizeof(s->notice), "%s", nbuf);
     notice = nbuf[0] != '\0' ? nbuf : NULL;
-    if (ew_apphost_bind(s, def, pass ? EW_BIND_NEVER : (ew_fg_is_home(s, id) ? EW_BIND_LATER : EW_BIND_WAIT), why, sizeof(why)) != 0) {
+    if (ew_apphost_bind(s, def, ew_fg_is_home(s, id) ? EW_BIND_LATER : EW_BIND_WAIT, why, sizeof(why)) != 0) {
         fail_app(s, def, why);
         return;
     }
-    start_app(s, def, notice, pass);
+    start_app(s, def, notice, 0);
 }
 
 /* The common tail of a start: chrome, permissions, store, the Lua state, the init message, the first turn. The foreground app (or the overlay, ew_fg_start_overlay) is `def`; the old one is gone. */
@@ -353,7 +342,7 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
     rt *r;
     size_t heap, len;
 
-    if (s->next_launch_len > 0) {            /* the launch arguments the one who started this app gave (sys.app.get: launch) */
+    if (!pass && s->next_launch_len > 0) {            /* the launch arguments the one who started this app gave (sys.app.get: launch) */
         memcpy(s->launch, s->next_launch, s->next_launch_len);
         s->launch_len = s->next_launch_len;
         s->next_launch_len = 0;
@@ -401,19 +390,51 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
         ew_app_foreground(s);               /* 啟動完成（它的 main 跑完、訂閱都登記了）：告訴它到前景了 */
         s->fg_reason = "launch";
     }
-    if (pass && s->pass_active && s->fg_kind == EW_FG_APP && s->fg_def == def && s->rt == r) {
-        /* 快照更新的 app：啟動這一輪（含它發出的呼叫）都處理完了，它的事做完了——請它結束（和 Hub 叫 app 結束同一種 quit 訊息），接著下一個 */
-        ncbor_w w;
-        ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
-        ncbor_w_map(&w, 1);
-        ncbor_w_text(&w, "op");
-        ncbor_w_text(&w, "quit");
-        (void)rt_deliver(r, s->msgbuf, w.len);
-        ew_fg_after_turn(s);
-        if (s->pass_active && s->fg_kind == EW_FG_APP && s->fg_def == def && s->rt == r) {   /* 還賴著不走：停掉 */
-            ew_logf(s, "app %s did not quit after its widget pass; stopping it", def->id);
-            ew_fg_stop(s);
-            ew_fg_go_home(s, NULL);
+}
+
+/* 快照更新：啟動這一輪（含它發出的呼叫）處理完，它的事就做完了——請它結束（和 Hub 叫 app 結束同一種 quit 訊息）。停掉它是呼叫者的事（widget_pass.c）。 */
+void ew_fg_start_pass(ew_system *s, const ew_app_def *def)
+{
+    char why[160];
+    ncbor_w w;
+
+    ++s->launches;
+    if (ew_apphost_bind(s, def, EW_BIND_NEVER, why, sizeof(why)) != 0) {
+        fail_app(s, def, why);
+        return;
+    }
+    start_app(s, def, NULL, 1);
+    if (s->rt == NULL || s->pass_yield || s->fail[0] != '\0' || rt_quit_requested(s->rt)) {
+        return;
+    }
+    ncbor_w_init(&w, s->msgbuf, EW_MSG_MAX);
+    ncbor_w_map(&w, 1);
+    ncbor_w_text(&w, "op");
+    ncbor_w_text(&w, "quit");
+    (void)rt_deliver(s->rt, s->msgbuf, w.len);
+    ew_fg_after_turn(s);
+    if (!s->pass_yield && s->fail[0] == '\0' && !rt_quit_requested(s->rt)) {
+        ew_logf(s, "app %s did not quit after its widget pass; stopping it", def->id);
+    }
+}
+
+/* 快照更新的一輪事件處理完：沒有前景可換，錯誤、結束、讓路都由 widget_pass.c 收尾 */
+static void after_pass_turn(ew_system *s)
+{
+    while (!s->pass_yield && s->rt != NULL) {
+        (void)ew_apphost_pump(s);
+        if (s->pass_yield) {
+            return;
+        }
+        if (s->fail[0] != '\0') {
+            char reason[sizeof(s->fail)];
+            snprintf(reason, sizeof(reason), "%s", s->fail);
+            fail_app(s, s->fg_def, reason);
+            return;
+        }
+        s->pending_launch[0] = '\0';
+        if (rt_quit_requested(s->rt) || s->npend == 0) {
+            return;
         }
     }
 }
@@ -481,7 +502,11 @@ static void after_turn_inner(ew_system *s)
 
 void ew_fg_after_turn(ew_system *s)
 {
-    after_turn_inner(s);
+    if (s->pass_run) {
+        after_pass_turn(s);
+    } else {
+        after_turn_inner(s);
+    }
     ew_store_flush(s);                      /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
 }
 
