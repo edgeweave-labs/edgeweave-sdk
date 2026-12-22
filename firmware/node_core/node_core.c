@@ -793,8 +793,9 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
     char ble[24];
     const int has_ble = manifest_ble(n, ble, sizeof(ble));
 
+    const int has_sdk = (b->sdk_version != NULL && b->sdk_version[0] != '\0') ? 1 : 0;
     ncbor_w_init(&w, buf, cap);
-    ncbor_w_map(&w, (WEAVE_CONTRACT_VERSION > 0 ? 7u : 6u) + (has_ble ? 1u : 0u));
+    ncbor_w_map(&w, (WEAVE_CONTRACT_VERSION > 0 ? 7u : 6u) + (has_ble ? 1u : 0u) + ((WEAVE_CONTRACT_VERSION > 0 && has_sdk) ? 1u : 0u));
     ncbor_w_text(&w, "auth");
     ncbor_w_text(&w, n->cfg.key != NULL ? "" : (n->cfg.token != NULL ? n->cfg.token : ""));
     ncbor_w_text(&w, "name");
@@ -814,6 +815,12 @@ static size_t build_manifest(node *n, uint8_t *buf, size_t cap)
         ncbor_w_text(&w, "ble");
         ncbor_w_text(&w, ble);
     }
+#if WEAVE_CONTRACT_VERSION > 0
+    if (has_sdk) {                  /* Manifest.sdk_version（選填，契約 v5）：編譯時 SDK 版別；舊 Hub 容忍並略過（peer 版本較新），Hub 只記錄不用於門禁 */
+        ncbor_w_text(&w, "sdk_version");
+        ncbor_w_text(&w, b->sdk_version);
+    }
+#endif
     ncbor_w_text(&w, "caps");
     ncbor_w_array(&w, b->ncaps);
     for (i = 0; i < b->ncaps; ++i) {

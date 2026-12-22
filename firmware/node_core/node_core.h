@@ -74,6 +74,7 @@ typedef struct {
     int partial_clean;                /* 1＝沒變但債到了低門檻，醒來時整頁一次洗掉（給不會在使用者眼前更新的板子；spec.partial_clean）；0＝沒變就不刷 */
     unsigned partial_area_pct;        /* 單次局部的改變外框最多佔整頁幾％（spec.partial_area_pct）；0＝預設 50；100 以上＝不限 */
     int clean_fast;                   /* 1＝清殘影的整頁用快速整頁（spec.clean_fast；板子的 display_present_ex 看 node_present.fast） */
+    const char *sdk_version;          /* Manifest.sdk_version：編譯這塊板子標頭時的 SDK 版別（gen_board 從 SDK git 短雜湊讀；NULL＝不送）；Hub 只記錄不用於門禁，能力以 caps 宣告為準 */
 } node_board;
 
 /* ---- sys.log 的讀取結果（平台的 log_tail 填；欄位語意同契約 sys.log.tail） */

@@ -9,7 +9,10 @@
  *
  * The minute tick runs no Lua and no radio: it composes the app's last scene again (scene_compose.c) with the time of now, and the node finds the change by comparing with the picture on the panel,
  * so only the glyphs that changed are refreshed; the date line costs nothing until the date changes. The refresh is `ambient` (see ew_scene.h), so it is a partial refresh unless the debt of the touched
- * tiles reached the hard limit (node_refresh.c). */
+ * tiles reached the hard limit (node_refresh.c).
+ *
+ * The system setting `lockshow` picks the screen: 時鐘 (the clock above, ticking every minute) or 省電 (static: no big time is drawn and the tick redraws nothing but a changed date line;
+ * the power policy then sleeps straight to the next sync window instead of waking every minute). The date line, the sync time, the widgets and the slider are drawn in both. */
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +21,20 @@
 static int clock_read(ew_system *s, node_clock *k)
 {
     return s->node->plat.clock_now != NULL && s->node->plat.clock_now(s->node->plat.ctx, k) == 0 && k->source != NULL && strcmp(k->source, "none") != 0;
+}
+
+/* The local day number (days since the epoch, in the clock's own offset): the date line changes exactly when this does. */
+static int64_t local_day(const node_clock *k)
+{
+    const int64_t t = k->epoch + (int64_t)k->tz_offset_min * 60;
+    int64_t d = t / 86400;
+
+    return t < 0 && t % 86400 != 0 ? d - 1 : d;
+}
+
+static int lock_static(const ew_system *s)
+{
+    return ew_system_lockshow(s) == EW_LOCKSHOW_STATIC;
 }
 
 /* The clock block: the date and the time, as masks added to the scene of the lock screen. No time that can be trusted: nothing (no made-up date).
@@ -48,12 +65,18 @@ void ew_lock_build(ew_items *c)
         snprintf(buf, sizeof(buf), "同步 %d:%02d", (int)(t / 3600), (int)((t % 3600) / 60));
         (void)ew_items_text(c, g->sync.px, buf, g->sync.x, g->sync.y, ew_screen_w(s), 1, NULL);
     }
-    if (paused) {
-        snprintf(buf, sizeof(buf), "--:--");
-    } else {
-        snprintf(buf, sizeof(buf), "%d:%02d", k.h, k.mi);
+    /* 省電（static）：不畫大時鐘——它在畫面上留白，日期行與同步時間照畫（在鎖定開始與每次同步後重畫時更新）。 */
+    if (!lock_static(s)) {
+        if (paused) {
+            snprintf(buf, sizeof(buf), "--:--");
+        } else {
+            snprintf(buf, sizeof(buf), "%d:%02d", k.h, k.mi);
+        }
+        (void)ew_items_text(c, g->time.px, buf, g->time.x, g->time.y, ew_screen_w(s), 0, NULL);
     }
-    (void)ew_items_text(c, g->time.px, buf, g->time.x, g->time.y, ew_screen_w(s), 0, NULL);
+    ew_lock(s);
+    s->lock_day = local_day(&k);         /* 日期行剛畫到的日期（省電 tick 拿它比對跨日） */
+    ew_unlock(s);
 }
 
 /* The refresh hint of the system: nobody operates the screen while it is locked, and the update that draws the page back at unlock is part of the lock. */
@@ -88,6 +111,24 @@ void ew_lock_tick(ew_system *s)
 
     if (s->hub && ew_power_sync_period_ms(&s->p.shell->power, ew_system_sync_mode(s)) == 0u) {
         ew_net_mark_synced(s);
+    }
+    if (lock_static(s)) {
+        /* 省電：每分鐘不重畫（面板不動、lock_ticks 不計——T0 沒有發生）。只有日期跨日才重畫一次日期行，
+         * 否則日期會在午夜後停在昨天。LIVE 模式下 tick 照常進來（連線活著），同步時間要到下一次鎖屏重畫才更新，
+         * 這是省電畫面「看著的當下是真的、但不追著跑」的取捨。 */
+        int64_t drawn;
+
+        if (!clock_read(s, &k)) {
+            return;
+        }
+        ew_lock(s);
+        drawn = s->lock_day;
+        ew_unlock(s);
+        if (local_day(&k) != drawn) {
+            redraw_clock_block(s, &before, &after);
+            log_redraw(s, "lock static day", k.h, k.mi, &before, &after);
+        }
+        return;
     }
     redraw_clock_block(s, &before, &after);
     ++s->lock_ticks;

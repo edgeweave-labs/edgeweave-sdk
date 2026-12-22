@@ -240,6 +240,7 @@ static void lock_set(ew_system *s, int on)
     s->lock_req = 0;
     if (changed) {
         s->lock_clock_paused = 0;                  /* the clock of a new lock, or of the screen that comes back, is never paused */
+        s->lock_day = -1;                          /* 省電鎖屏的日期行還沒為這次鎖定畫過（lockscreen.c 畫時記下） */
     }
     ew_unlock(s);
     if (changed) {
