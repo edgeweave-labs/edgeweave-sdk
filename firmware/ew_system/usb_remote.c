@@ -170,12 +170,12 @@ static int parse_uargs(const uint8_t *args, size_t n, uargs *u)
             return -1;
         }
         if (text_eq(k, kl, "key")) {
-            const size_t at = r.pos;
+            const ncbor_r before = r;            /* a reader that failed stays failed */
 
             if (ncbor_r_int(&r, &u->pkey) == 0) {
                 continue;
             }
-            r.pos = at;
+            r = before;
             u->pkey = -1;
             dst = u->key;
             cap = sizeof(u->key);
