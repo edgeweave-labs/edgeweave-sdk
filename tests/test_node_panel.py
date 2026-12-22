@@ -136,6 +136,15 @@ class BeforeTheDeviceGoes(Base):
         r = self.n("rescue")
         self.assertEqual((r["did"], r["panel"] == r["fb"]), (["wait", "present", "flush", "boot_factory", "restart"], True))
 
+    def test_the_restart_at_the_end_of_a_trial_too(self):
+        self.n("trial")
+        self.n("boot")
+        self.drawn_while_moving()
+        r = self.n("cycle")
+        i = r["did"].index("restart")                               # on a device it does not return
+        self.assertEqual((r["did"][i - 1], r["due"], r["open"]), ("flush", 0, 0), r)
+        self.assertLess(r["did"].index("present"), r["did"].index("flush"))
+
     def test_a_sleep_does_too(self):
         self.drawn_while_moving()
         r = self.n("cycle")
