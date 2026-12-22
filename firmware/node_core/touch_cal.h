@@ -2,7 +2,7 @@
 #define EW_TOUCH_CAL_H
 /*
  * 觸控軸的轉換（input.touch 的 calibration_*）：晶片回報的原始座標 → 螢幕座標。純函式，沒有任何平台依賴；
- * Python 版在 sim/touchcal.py（同一條規則，tests/test_touch_calibration.py 對每一個點逐一比對）。
+ * Python 版在平台的 tests/fake_device/touchcal.py（同一條規則，tests/test_touch_calibration.py 對每一個點逐一比對）。
  *
  * 旗標 {swap, flip_x, flip_y}：
  *   1. swap＝0：螢幕 x 取 raw_x、y 取 raw_y；swap＝1：x 取 raw_y、y 取 raw_x。

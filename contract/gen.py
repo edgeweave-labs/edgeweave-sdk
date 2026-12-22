@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """讀 contract/capabilities.toml，產生 build/gen/ 下的所有衍生檔。
 
-  contract_defs.py   Python 用的定義（hub、sim 讀這份）
+  contract_defs.py   Python 用的定義（Hub 與平台測試用的假裝置讀這份）
   weave_contract.h   C 標頭：topic、列舉
   api.md             給寫 app 的 agent 讀的 Lua API 說明
 

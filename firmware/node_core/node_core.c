@@ -11,8 +11,8 @@
 #include "node_sha256.h"
 
 #define MAX_NEXT_WAKE_S (30u * 86400u)
-#define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（sim/node.py 同一個數字） */
-#define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（sim/node.py 同一組數字） */
+#define MAX_SCREEN_IDLE_S 86400      /* display.backlight.idle 的 seconds 上限（平台的 tests/fake_device/node.py 同一個數字） */
+#define MAX_BACKLIGHT_LEVEL 100      /* display.backlight 的 level 上限；下限是能力 spec 的 min_level（平台的 tests/fake_device/node.py 同一組數字） */
 #define HEX "0123456789abcdef"
 
 /* ------------------------------------------------------------ 小工具 */

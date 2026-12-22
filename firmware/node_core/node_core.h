@@ -520,7 +520,7 @@ typedef struct {
 #define NODE_TONE_HZ_MIN 20
 #define NODE_TONE_HZ_MAX 20000
 #define NODE_TONE_MS_MAX 2000            /* 阻塞的：連線上的其他事要等它，所以不讓一次響太久 */
-#define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和 sim/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
+#define NODE_LOG_TAIL_MAX 40u            /* sys.log.tail 一次最多幾行（和平台 hostnode/node.py 的 LOG_TAIL_MAX_LINES 同一個數字） */
 #define NODE_LOG_TEXT_BYTES 2400u        /* 一次回覆的文字量上限（BLE 上每 ~500 bytes 一個 indication，別放太大） */
 #ifndef NODE_FB_MAX
 #define NODE_FB_MAX 131072              /* framebuffer 最大的位元組數（每像素 1 byte）：支援到 640×172 的橫條（3.49 Touch LCD 要 110080 bytes） */

@@ -2,7 +2,7 @@
 #define NODE_REFRESH_H
 /*
  * 電子紙的「沒變就不刷新」、局部刷新與清殘影的決策：純函式，沒有狀態、不配置 heap、不認識任何板子。
- * 節點核心（node_core.c）與模擬節點（sim/node.py，經 build/libnode_refresh.so 的 ctypes）呼叫同一份，所以兩邊的決定一定一樣。
+ * 節點核心（node_core.c）與平台測試用的假裝置（tests/fake_device/refresh.py，經 build/libnode_refresh.so 的 ctypes）呼叫同一份，所以兩邊的決定一定一樣。
  *
  * 殘影債（ghost debt）：把畫面切成 16x16 像素的格子，每格記一個「殘影債」。每次局部刷新，格子裡有幾個像素黑白互換，債就加幾（最多一次 256）；
  * 整頁（含快速整頁）刷新把它覆蓋的格子的債歸零。清殘影不再數「連續局部幾次」，而是看債有多少、這一次更新碰到哪幾格。

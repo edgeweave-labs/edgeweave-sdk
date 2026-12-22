@@ -4,7 +4,7 @@
  * POSIX socket、framebuffer 在記憶體、持久資料放在一個目錄裡的檔案、時間用 CLOCK_MONOTONIC。
  *
  * 兩種用法：
- *   預設（awake）：不睡覺，連上 Hub 後一直服務到連線結束，行為對應 sim/node.py 的 SimNode。
+ *   預設（awake）：不睡覺，連上 Hub 後一直服務到連線結束，行為對應平台測試用的假裝置（tests/fake_device/node.py 的 FakeDevice）。
  *               stdin 的一行 `press click|down|up|long` 會發布按鈕事件，`quit` 結束。
  *   --deep：宣告 node.sleep deep＝true，一次一次醒來。每次醒來結束時在 stdout 印一行 JSON（event=cycle），
  *           接著等 stdin 一行：`wake <first_boot|timer|button|other>` 開始下一次醒來，`quit` 結束。
