@@ -4,7 +4,7 @@
     build_matrix.py [--out DIR] [--only NAME[,NAME]] [--jobs N] [--json FILE] [--list]
 
 Needs ESP-IDF in the environment (IDF_PATH, and `idf.py`'s tools: `. $IDF_PATH/export.sh`). Every variant is a generated board profile, so what is checked is the whole way: profile, sdkconfig, partition table, limits,
-components, link, size, and the frames of the Wi-Fi and system event tasks (stack_budget.py). It proves that the SDK compiles, links and fits; it does not run anything.
+components, link, size, the frames of the Wi-Fi and system event tasks (stack_budget.py), and the memory an app on the device itself would have. It proves that the SDK compiles, links and fits; it does not run anything.
 Exit code 1: a variant did not build, does not fit, or a stack budget is exceeded."""
 import argparse
 import concurrent.futures as cf
@@ -70,6 +70,12 @@ kind = "display.scene"
   refresh = "slow"
   sleepy = true
 '''
+LIT = SCREEN.replace("296", "128").replace('["white", "black"]', '["black", "white", "red", "green"]').replace("4736", "512").replace('"slow"', '"fast"').replace("sleepy = true", "sleepy = false\n  emissive = true")
+INSTALL = '''
+[[capability]]
+id = "install"
+kind = "sys.install"
+'''
 CONFIG = '''/* Placeholder values: this image is built to be measured, not to be flashed. */
 #define EW_WIFI_SSID "example"
 #define EW_WIFI_PASSWORD "example-only"
@@ -82,8 +88,10 @@ CONFIG = '''/* Placeholder values: this image is built to be measured, not to be
 
 
 def variants():
-    """{name: (chip, flash MB, PSRAM MB, [firmware] table, screen)}: every chip as a node, and what differs from that: a screen without PSRAM, PSRAM, two links, a flash without room for an update."""
+    """{name: (chip, flash MB, PSRAM MB, [firmware] table, screen)}: every chip as a node, and what differs from that: a screen without PSRAM, PSRAM, two links, a flash without room for an update; and, for every
+    chip that has the memory, <chip>-app: an app on the device itself without PSRAM."""
     out = {c: (c, 4, 0, {}, False) for c in chips.load()}
+    out.update({c + "-app": (c, 4, 0, {"apps": "one"}, True) for c, f in chips.load().items() if f["app_kb"]})
     out["esp32c3-screen"] = ("esp32c3", 4, 0, {}, True)
     out["esp32c6-wifi-ble"] = ("esp32c6", 8, 0, {"links": ["ble", "wifi"]}, True)
     out["esp32s3-psram"] = ("esp32s3", 16, 8, {"psram": "octal"}, True)
@@ -97,12 +105,13 @@ def profile(name, v):
     links = fw.get("links") or (["wifi"] if "wifi" in chips.load()[chip]["links"] else chips.load()[chip]["links"][:1])
     table = "".join("%s = %s\n" % (k, json.dumps(x)) for k, x in fw.items())
     eth = "[pins.eth]\nmdc = %d\nmdio = %d\nreset = -1\n" % ((31, 52) if chip == "esp32p4" else (23, 18)) if "ethernet" in links else ""
+    app = fw.get("apps") == "one"
     return PROFILE % dict(id=name, chip=chip, flash=flash, psram=psram, firmware="\n[firmware]\n" + table if table else "", boot=BOOT_KEY.get(chip, 9), pins=eth,
-                          deep="false" if "ethernet" in links else "true") + (SCREEN if with_screen else "")
+                          deep="false" if "ethernet" in links or app else "true") + ((LIT if app else SCREEN) if with_screen else "") + (INSTALL if app else "")
 
 
 def build(name, v, out):
-    d = Path(out) / name
+    d, fw = Path(out) / name, v[3]
     (d / "config").mkdir(parents=True, exist_ok=True)
     prof = d / "board.toml"
     text = profile(name, v)
@@ -128,6 +137,12 @@ def build(name, v, out):
     row["static_ram"] = static_ram(elf)
     row["stack"] = stack_rows(elf)
     row["ok"] = all(r["ok"] for r in row["stack"])
+    if fw.get("apps"):
+        row["app_kb"], said = app_room(elf, v[0], fw.get("links") or chips.load()[v[0]]["links"][:1]) // 1024, chips.load()[v[0]]["app_kb"]
+        if name == v[0] + "-app" and row["app_kb"] < said:
+            row["ok"] = False
+            row["errors"] = ["an app can have %d KB, contract/chips.toml says %d" % (row["app_kb"], said)]
+            return row
     if not row["ok"]:
         row["errors"] = ["stack of %s: %s needs %d of %d: %s" % (r["task"], r["callback"], r["need"], r["stack"], " > ".join(r["path"])) for r in row["stack"] if not r["ok"]]
     return row
@@ -146,6 +161,27 @@ def static_ram(elf):
     cfg = json.loads((elf.parent / "project_description.json").read_text(encoding="utf-8"))
     r = subprocess.run([cfg["monitor_toolprefix"] + "size", "-A", str(elf)], capture_output=True, text=True, check=True)
     return sum(int(p[1]) for p in (x.split() for x in r.stdout.splitlines()) if len(p) == 3 and re.match(r"\.(iram0|dram0|noinit|tcm)", p[0]) and not re.search("dummy|heap|reserved", p[0]))
+
+
+# What an image with an app takes from the heap before the app starts: the stacks of the node (12 KB) and of the app (12 KB), a band of the screen, the store, the idle, timer and event tasks, the host itself.
+# Measured in the emulator (emulate_app.py): 45.5 KB on an ESP32-C3 and 45.6 KB on an ESP32.
+APP_START = 46 * 1024
+
+
+def app_room(elf, chip, links):
+    """The largest Lua heap one app can have on the device itself, in bytes: the RAM behind the static data (the linker's _heap_start to the end of the chip's data RAM), less what starts before the app, less what
+    ew_solo_idf.c keeps for the link and as a floor, less the host's own buffers and an eighth for the allocator (ew_solo.c). The memory that is not next to the rest (RTC, the ESP32's first 6 KB) is not counted."""
+    cfg = json.loads((elf.parent / "project_description.json").read_text(encoding="utf-8"))
+    nm = subprocess.run([cfg["monitor_toolprefix"] + "nm", str(elf)], capture_output=True, text=True, check=True).stdout
+    start = max(int(x.split()[0], 16) for x in nm.splitlines() if re.fullmatch(r"\w+ \w _heap_start(_high)?", x))
+    soc = "".join(p.read_text(encoding="utf-8") for p in (Path(os.environ["IDF_PATH"]) / "components/soc" / chip).rglob("soc/soc.h"))
+    end = int(re.search(r"#define\s+SOC_DIRAM_DRAM_HIGH\s+(0x[0-9a-fA-F]+)", soc).group(1), 16)
+    cache = re.search(r"^CONFIG_CACHE_L2_CACHE_SIZE=(\w+)", (elf.parent / "sdkconfig").read_text(encoding="utf-8"), re.M)       # the P4 cuts it from the same RAM
+    host = (ROOT / "firmware/idf/kit/components/ew_solo_idf/ew_solo_idf.c").read_text(encoding="utf-8")
+    keep = {"wifi": "RESERVE_WIFI", "ble": "RESERVE_BLE", "ethernet": "RESERVE_ETH"}
+    kept = sum(int(re.search(r"#define %s (\d\d+)u" % keep[x], host).group(1)) for x in links) + int(re.search(r"#define FLOOR (\d+)u", host).group(1))
+    work = int(re.search(r"#define EW_SOLO_WORK (\d+)u", (ROOT / "firmware/ew_solo/ew_solo.h").read_text(encoding="utf-8")).group(1))
+    return max(0, (end - start - (int(cache.group(1), 0) if cache else 0) - APP_START - kept - work) // 8 * 7)
 
 
 def main(argv=None):
@@ -171,8 +207,8 @@ def main(argv=None):
         rows = list(pool.map(lambda kv: build(kv[0], kv[1], o.out), todo.items()))
     for r in rows:
         if r["ok"]:
-            print("ok    %-18s image %7d of %7d (%2d%%)  static internal RAM %6d  stacks %s  %4d s" % (
-                r["name"], r["image"], r["slot"], 100 * r["image"] // r["slot"], r["static_ram"], ", ".join("%s %d/%d" % (x["task"], x["need"], x["stack"]) for x in r["stack"]), r["seconds"]))
+            print("ok    %-18s image %7d of %7d (%2d%%)  static internal RAM %6d  stacks %s  %s  %4d s" % (
+                r["name"], r["image"], r["slot"], 100 * r["image"] // r["slot"], r["static_ram"], ", ".join("%s %d/%d" % (x["task"], x["need"], x["stack"]) for x in r["stack"]), "  app %d KB" % r["app_kb"] if "app_kb" in r else "", r["seconds"]))
         else:
             print("FAIL  %-18s %s\n      %s" % (r["name"], r["log"], "\n      ".join(r["errors"])))
     if o.json:

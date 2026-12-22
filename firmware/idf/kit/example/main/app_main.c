@@ -5,6 +5,9 @@
 #include "esp_log.h"
 #include "ew_board.h"
 #include "ew_node_idf.h"
+#if EW_BOARD_APP
+#include "ew_solo_idf.h"
+#endif
 #include "soc/soc_caps.h"
 #if SOC_TEMP_SENSOR_SUPPORTED
 #include "driver/temperature_sensor.h"
@@ -30,7 +33,19 @@ static int read_sensor(void *ctx, int which, double *value)
 }
 #endif
 
-#if EW_BOARD_SCREEN
+#if EW_BOARD_SCREEN && EW_BOARD_APP
+static int rows(void *ctx, const uint8_t *px, int width, int y, int n)          /* a self-lit screen without a whole framebuffer: the picture comes in pieces, from the top down */
+{
+    static unsigned pieces;
+
+    (void)ctx;
+    if (y == 0) {
+        ESP_LOGI("panel", "picture after %u pieces: %d wide, %d rows at a time, first pixel %u", pieces, width, n, px[0]);
+    }
+    ++pieces;
+    return 0;
+}
+#elif EW_BOARD_SCREEN
 static int present(void *ctx, const uint8_t *fb, int width, int height)
 {
     static unsigned refreshes;
@@ -61,8 +76,13 @@ void app_main(void)
 #if SOC_TEMP_SENSOR_SUPPORTED
     plat.read_sensor = read_sensor;
 #endif
-#if EW_BOARD_SCREEN
+#if EW_BOARD_SCREEN && EW_BOARD_APP
+    plat.display_rows = rows;
+#elif EW_BOARD_SCREEN
     plat.display_present = present;
+#endif
+#if EW_BOARD_APP
+    (void)ew_solo_idf_attach(&cfg, &plat, NULL);
 #endif
     ew_node_idf_run(&cfg, &plat);
 }

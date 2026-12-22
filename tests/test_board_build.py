@@ -5,6 +5,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from contract import boardprofile, chips
 from tests.support import ROOT
@@ -148,6 +149,64 @@ class Hardware(unittest.TestCase):
         self.assertIn('#define EW_BOARD_LEVEL "node"', h)
         self.assertIn("#define EW_BOARD_OTA 1", h)
         self.assertIn("#define EW_BOARD_OTA 0", bb.hardware(board("esp32c2", 2)))
+
+
+class OneApp(unittest.TestCase):
+    """`[firmware] apps = "one"`: an app runs on the device itself, without PSRAM (docs/design/small-devices.md)."""
+    ONE = '[firmware]\napps = "one"\n'
+    LIT = screen(128, 128, 32, "emissive = true").replace("4736", "512")
+
+    def limit(self, text, name):
+        return int(text.split("#define %s " % name)[1].split()[0])
+
+    def test_a_board_that_does_not_ask_for_it_is_built_as_before(self):
+        b = board("esp32c3", 4, caps=self.LIT)
+        self.assertIn('#define EW_BOARD_LEVEL "node"', bb.hardware(b))
+        self.assertIn("#define EW_BOARD_APP 0", bb.hardware(b))
+        self.assertIn("set(EW_BOARD_APP 0)", bb.cmake(b, "t"))
+        self.assertNotIn("ewapps", bb.partitions(b))
+        self.assertNotIn("WIFI_STATIC_RX", bb.sdkconfig(b, "/x.csv"))
+        self.assertEqual(self.limit(bb.limits(b), "NODE_RPC_MAX"), 16384)
+
+    def test_the_build_makes_room_for_the_app(self):
+        b = board("esp32c3", 4, extra=self.ONE, caps=self.LIT)
+        self.assertIn('#define EW_BOARD_LEVEL "app"', bb.hardware(b))
+        self.assertIn("#define EW_BOARD_APP 1", bb.hardware(b))
+        self.assertIn("set(EW_BOARD_APP 1)", bb.cmake(b, "t"))
+        self.assertIn("CONFIG_ESP_WIFI_IRAM_OPT=n", bb.sdkconfig(b, "/x.csv").splitlines())
+        text = bb.limits(b)
+        self.assertLess(self.limit(text, "NODE_RPC_MAX"), 6000)
+        self.assertGreaterEqual(self.limit(text, "NODE_RPC_MAX"), 512 + 32 * 64)                  # what the screen declares still fits
+        self.assertGreaterEqual(self.limit(text, "NODE_RPC_MAX"), 4096 + 512)                     # a piece of a package or of an image in whole sectors
+        self.assertEqual(self.limit(text, "NODE_MAX_ELEMENTS"), 32)
+
+    def test_a_paper_screen_keeps_its_ledger_of_ghosts(self):
+        b = board("esp32c3", 4, extra=self.ONE, caps=screen(296, 128, 30, "ghost_hard = 100"))
+        self.assertGreaterEqual(self.limit(bb.limits(b), "NODE_GHOST_MAX_TILES"), 19 * 8)
+
+    def test_bluetooth_alone_has_no_wifi_settings(self):
+        self.assertNotIn("WIFI", bb.sdkconfig(board("esp32h2", 4, extra=self.ONE), "/x.csv"))
+
+    def test_installed_apps_have_a_place_of_two_equal_halves(self):
+        for flash in (2, 4, 8, 16):
+            t = rows(bb.partitions(board("esp32c3", flash, extra=self.ONE)))
+            typ, sub, off, size = t["ewapps"]
+            self.assertEqual((typ, sub), ("data", "0x42"))
+            self.assertEqual(size % 0x2000, 0)
+            self.assertGreaterEqual(size // 2, 0x8000)
+            end = 0x9000
+            for name, (kind, _, at, n) in sorted(t.items(), key=lambda kv: kv[1][2]):
+                self.assertGreaterEqual(at, end, (flash, name))
+                end = at + n
+            self.assertLessEqual(end, flash * 1024 * 1024)
+
+    def test_a_chip_that_has_no_room_for_it_is_refused_with_the_number(self):
+        b = board("esp32c2", 4, extra=self.ONE)
+        self.assertEqual(boardprofile.validate(b), [])
+        with mock.patch.dict(chips.load()["esp32c2"], app_kb=0):                                 # every chip of the table has the room today
+            with self.assertRaisesRegex(bb.Refused, "apps.*32 KB"):
+                bb.files(b, "/x/board_t", "t")
+            self.assertEqual([(p["path"], p["code"]) for p in boardprofile.validate(b)], [("firmware.apps", "not_on_chip")])
 
 
 class Check(unittest.TestCase):

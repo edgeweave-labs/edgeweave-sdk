@@ -39,6 +39,7 @@ typedef struct {
     int stay_awake;                              /* 1: the node keeps its connection (mains power); 0: it sleeps between rounds */
     int button_gpio;                             /* a key to ground that wakes the node and is published as a button event; -1: none */
     void (*before_sleep)(uint32_t seconds);      /* the board's own work before a deep sleep (rails off, pins held, more wake sources); NULL: none */
+    void (*ready)(node *n);                      /* the node exists and its first round has not begun: the host of an app starts here (ew_solo_idf); NULL: nothing to do */
 } ew_node_idf_cfg;
 
 /* The configuration that bin/weave device build writes (edgeweave_config.h: include it before this macro is used), for a node that sleeps and has no key. */
@@ -49,7 +50,7 @@ typedef struct {
 void ew_node_idf_start(void);
 /* Clears *plat and fills the callbacks of this component. cfg has to stay valid. */
 void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat);
-/* Takes the framebuffer (PSRAM when the board has it), starts the node and goes round for ever; a node that sleeps restarts in app_main. A start that fails (no memory for the framebuffer, a missing callback) is
+/* Takes the framebuffer (PSRAM when the board has it; without PSRAM a self-lit screen whose board gives plat.display_rows gets a few rows instead of the whole picture), starts the node and goes round for ever; a node that sleeps restarts in app_main. A start that fails (no memory for the framebuffer, a missing callback) is
  * logged and tried again after an hour of sleep: a device that restarts in a loop cannot be reached and empties its battery. */
 void ew_node_idf_run(const ew_node_idf_cfg *cfg, const node_platform *plat);
 

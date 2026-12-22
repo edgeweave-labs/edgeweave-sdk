@@ -48,7 +48,8 @@
       "properties": {
         "links": {"type": "array", "minItems": 1, "items": {"enum": ["wifi", "ethernet", "ble"]}, "description": "How this board reaches the Hub, best first. Default: Wi-Fi when the chip has it, else the chip's first link. Ethernet needs a PHY on the board, so it is only used when it is listed."},
         "psram": {"enum": ["quad", "octal", "hex", "off"], "description": "Which kind of PSRAM psram_mb is; needed for a chip that can have more than one kind (ESP32-S3). off: it is on the board and the firmware does not use it."},
-        "console": {"enum": ["usb_serial_jtag", "usb_otg", "uart"], "description": "Where the log goes and the image comes from. Default: the built-in USB serial of the chip, else UART 0."}
+        "console": {"enum": ["usb_serial_jtag", "usb_otg", "uart"], "description": "Where the log goes and the image comes from. Default: the built-in USB serial of the chip, else UART 0."},
+        "apps": {"enum": ["one"], "description": "one: this board has no PSRAM and still runs an app itself, one at a time. It stays awake for it. Without this key a board without PSRAM is a node, and its apps run on the Hub."}
       },
       "additionalProperties": false
     },
