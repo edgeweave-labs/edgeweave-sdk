@@ -258,7 +258,7 @@ Do the steps in this order; each one has a test that fails when the next is miss
 3. **Validation rules.** The checker only knows types. Rules about *meaning* belong to the code that owns the capability: for `display.scene`
    that is the scene validator in `scene/weave_scene.c`, which the Hub's simulator and the firmware share; for others, the provider. Reject
    whole requests that break a rule rather than clamping, and return a machine-readable error code.
-4. **Provider.** Implement it for the simulator (`sim/`, a `Provider` class registered for the kind) so that every app and test can run
+4. **Provider.** Implement it for the stand-in device of the platform's tests (`tests/fake_device/`, a `Provider` class registered for the kind) so that every app and test can run
    without hardware; add it to the board profile of the devices or host services that offer it. On a device, implement it in
    `firmware/node_core` or the board's firmware and list the methods in `firmware/tools/gen_board.py` (`FW_METHODS`).
 5. **Tests.** Cover the contract entry (`tests/test_contract.py` shows the style), the validation rules, the provider, and an app that uses

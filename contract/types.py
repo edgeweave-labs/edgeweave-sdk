@@ -151,11 +151,11 @@ class Checker:
         if self.lenient and isinstance(v, (bytes, bytearray)) and (name == "Color" or name in enums):
             v = self._prim("text", v, path)
         if name == "Color":
-            if v not in self.c["colors"]:
+            if not isinstance(v, str) or v not in self.c["colors"]:       # a list or a map is not a key: the lookup itself would raise TypeError, which nobody who catches ValueError catches
                 raise ValueError("%s：未知的顏色 %r" % (path, v))
             return v
         if name in enums:
-            if v not in enums[name]:
+            if not isinstance(v, str) or v not in enums[name]:
                 raise ValueError("%s：%r 不在列舉 %s 內（%s）" % (path, v, name, "/".join(enums[name])))
             return v
         if name in self.c["types"]:

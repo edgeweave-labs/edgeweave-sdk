@@ -1,4 +1,5 @@
-"""firmware/idf/common/ew_ble_gatt (the BorrowLink GATT carriage, NimBLE) cannot be built on the host, so the rules that were each paid for on hardware are pinned in its source text
+"""firmware/idf/common/ew_ble_gatt (the BorrowLink GATT carriage, NimBLE) is not built for the host with the real NimBLE, so the rules that were each paid for on hardware are pinned in its source text; what happens
+between its two tasks when the central changes is run in tests/test_ble_gatt.py
 (the guards moved here from the lcd349 board pack when the component became the SDK's): the UUIDs are the ones of PROTOCOL.md, the characteristics are what BlueZ's bridge needs, the NimBLE
 callback never takes the mutex, the receive queue is deep enough, a disconnect advertises again, and the component knows no board."""
 import re

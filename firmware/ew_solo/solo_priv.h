@@ -43,7 +43,8 @@ struct ew_solo {
     unsigned npend;
     uint8_t *store;                          /* the CBOR map of weave.store, exactly as large as it is */
     size_t store_len;
-    int store_dirty;
+    int store_dirty, store_failed;           /* store_failed: the last try to save it did not work, at store_failed_at */
+    uint32_t store_failed_at;
     char fail[160];
     int fail_mem, fail_turn;                 /* the error was the memory limit; the instruction limit */
     uint32_t stopped_at, sampled_at;

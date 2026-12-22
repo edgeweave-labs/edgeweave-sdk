@@ -434,6 +434,43 @@ static void test_writer_overflow(void)
     }
 }
 
+/* ncbor_w_text_lossy: what goes out is UTF-8 whatever came in, and what was UTF-8 is not touched */
+static void lossy(const char *in, size_t n, const char *want, const char *what)
+{
+    uint8_t buf[64];
+    ncbor_w w;
+    ncbor_r r;
+    const char *s;
+    size_t len;
+
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_text_lossy(&w, in, n);
+    ncbor_r_init(&r, buf, w.len);
+    check(w.overflow == 0 && ncbor_r_text(&r, &s, &len) == 0 && len == n && memcmp(s, want, n) == 0, what);
+}
+
+static void test_text_lossy(void)
+{
+    uint8_t buf[4];
+    ncbor_w w;
+
+    lossy("plain text", 10, "plain text", "lossy: ASCII as it is");
+    lossy("tab\tesc\x1b[0m", 11, "tab\tesc\x1b[0m", "lossy: control characters are text");
+    lossy("\xe6\x97\xa5\xc3\xa9\xf0\x9f\x98\x80", 9, "\xe6\x97\xa5\xc3\xa9\xf0\x9f\x98\x80", "lossy: 3, 2 and 4 byte characters as they are");
+    lossy("a\xe5\xa0\xe1" "b", 5, "a???b", "lossy: bytes of a torn page");
+    lossy("\x97\xa5 x", 4, "?? x", "lossy: a line that begins inside a character");
+    lossy("x \xe6\x97", 4, "x ??", "lossy: a line that ends inside a character");
+    lossy("\xc0\xaf", 2, "??", "lossy: an overlong form");
+    lossy("\xe0\x80\xaf", 3, "???", "lossy: an overlong form of three");
+    lossy("\xed\xa0\x80", 3, "???", "lossy: a surrogate");
+    lossy("\xf4\x90\x80\x80", 4, "????", "lossy: above U+10FFFF");
+    lossy("\xff\xfe", 2, "??", "lossy: bytes that begin nothing");
+    lossy("", 0, "", "lossy: empty");
+    ncbor_w_init(&w, buf, sizeof(buf));
+    ncbor_w_text_lossy(&w, "too long", 8);
+    check(w.overflow == 1, "lossy: overflow is kept");
+}
+
 int main(void)
 {
     test_w_int();
@@ -445,6 +482,7 @@ int main(void)
     test_truncated_locks_err();
     test_text_is();
     test_writer_overflow();
+    test_text_lossy();
     if (failures != 0) {
         printf("ncbor_test FAILED (%d)\n", failures);
         return 1;

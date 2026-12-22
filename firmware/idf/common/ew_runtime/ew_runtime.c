@@ -68,6 +68,8 @@ rt *ew_runtime_new(const ew_rt_app_source *src, size_t heap_limit, uint64_t inst
     if (heap_limit > EW_RT_MAX_HEAP_LIMIT) {
         heap_limit = EW_RT_MAX_HEAP_LIMIT;
     }
+    memset(&p, 0, sizeof(p));                /* what this platform does not have is NULL, also what rt_core.h gets later */
+    memset(&lim, 0, sizeof(lim));
     p.ctx = (void *)src;
     p.now = idf_now;
     p.send = idf_send;
@@ -76,7 +78,7 @@ rt *ew_runtime_new(const ew_rt_app_source *src, size_t heap_limit, uint64_t inst
     p.raw_alloc = idf_alloc;
     lim.mem_limit = heap_limit;
     lim.instr_limit = instr_limit;
-    lim.time_limit_s = 0.0;           /* 裝置用指令數上限，不用時間 */
+                                      /* no time_limit_s:  裝置用指令數上限，不用時間 */
     r = rt_new(&p, &lim, 0);
     if (r != NULL && rt_init_error(r) != NULL) {
         printf("ew_runtime: %s\n", rt_init_error(r));

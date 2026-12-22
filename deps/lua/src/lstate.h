@@ -294,6 +294,9 @@ typedef struct global_State {
   struct lua_State *twups;  /* list of threads with open upvalues */
   lua_CFunction panic;  /* to be called in unprotected errors */
   const void *cstackend;  /* edgeweave: the C stack must not reach below this address; NULL = not checked */
+  lua_Meter meter;  /* edgeweave: counts the work of the whole state (see lua.h); NULL = nobody */
+  int meterstep;  /* edgeweave: instructions between two calls of 'meter' */
+  int meterleft;  /* edgeweave: instructions until the next one */
   struct lua_State *mainthread;
   TString *memerrmsg;  /* message for memory-allocation errors */
   TString *tmname[TM_N];  /* array with tag-method names */

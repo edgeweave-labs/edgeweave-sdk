@@ -21,7 +21,7 @@ The list is `CALLS` in `firmware/ew_system/usb_remote.c`; everything else is ans
 |---|---|
 | `display.scene.snapshot` | the picture that is on the screen |
 | `sys.log.tail`, `sys.debug.status`, `sys.firmware.status`, `sys.firmware.last_crash`, `sys.status.get`, `storage`, `power` | log and state |
-| `sys.apps.list`, `launch`, `stop` | apps. A launch is answered when the app has started, or with the reason why it ended |
+| `sys.apps.list`, `launch`, `stop` | apps. A launch is answered when the app has started, or with the reason why it ended. The app has its own rights from its first turn on, not those of the cable |
 | `sys.settings.system`, `set`, `app`, `app_set`, `app_reset`, `app_perm`, `clear_afterimage` | settings that are not secret |
 | `sys.install.*` | install (checked by the device, file by file), remove, roll back |
 | `usb.debug.hello`, `key`, `touch`, `lock`, `unlock`, `sleep`, `restart`, `off` | what only a hand could do |

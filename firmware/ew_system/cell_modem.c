@@ -65,27 +65,25 @@ static int final_line(const char *line, int *cme)
     return -1;
 }
 
-int ew_cell_at(const ew_cell_link *lk, const char *cmd, char *resp, size_t cap, uint32_t timeout_ms, int *cme)
+static int send_line(const ew_cell_link *lk, const char *cmd)
 {
     char tx[160];
-    char line[128];
-    size_t n = strlen(cmd), ll = 0, len = 0;
-    const uint32_t start = lk->now_ms(lk->ctx);
+    const size_t n = strlen(cmd);
 
-    if (cme != NULL) {
-        *cme = 0;
-    }
-    if (cap > 0) {
-        resp[0] = '\0';
-    }
     if (n + 1u > sizeof(tx)) {
-        return EW_CELL_AT_LINK;
+        return -1;
     }
     memcpy(tx, cmd, n);
     tx[n] = '\r';
-    if (lk->write(lk->ctx, tx, n + 1u) != 0) {
-        return EW_CELL_AT_LINK;
-    }
+    return lk->write(lk->ctx, tx, n + 1u);
+}
+
+/* Reads until a final line, at most until timeout_ms after `start`; the text goes to resp (cap 0: nowhere). */
+static int read_reply(const ew_cell_link *lk, char *resp, size_t cap, uint32_t start, uint32_t timeout_ms, int *cme)
+{
+    char line[128];
+    size_t ll = 0, len = 0;
+
     for (;;) {
         const uint32_t elapsed = (uint32_t)(lk->now_ms(lk->ctx) - start);
         char buf[64];
@@ -122,6 +120,74 @@ int ew_cell_at(const ew_cell_link *lk, const char *cmd, char *resp, size_t cap, 
             }
         }
     }
+}
+
+/* Reads and drops what comes until nothing came for QUIET_MS. */
+#define QUIET_MS 150u
+static int read_silence(const ew_cell_link *lk, uint32_t start, uint32_t timeout_ms)
+{
+    for (;;) {
+        const uint32_t elapsed = (uint32_t)(lk->now_ms(lk->ctx) - start);
+        char buf[64];
+        uint32_t wait;
+        int r;
+
+        if (elapsed >= timeout_ms) {
+            return EW_CELL_AT_TIMEOUT;
+        }
+        wait = timeout_ms - elapsed < QUIET_MS ? timeout_ms - elapsed : QUIET_MS;
+        r = lk->read(lk->ctx, buf, sizeof(buf), wait);
+        if (r < 0) {
+            return EW_CELL_AT_LINK;
+        }
+        if (r == 0 && wait == QUIET_MS) {
+            return EW_CELL_AT_OK;
+        }
+    }
+}
+
+/* A command timed out, and its answer may still come, or never. Counting the answers that are owed cannot tell the two apart, so the channel finds its place again: silence, then an AT, whose answer is the last thing
+ * the module has to say (it does one command after the other: what was owed comes before it), and silence after it. Everything on the way is dropped. All of it is part of the time of the command that waits. */
+static int find_place(const ew_cell_link *lk, uint32_t start, uint32_t timeout_ms)
+{
+    int st = read_silence(lk, start, timeout_ms);
+
+    if (st != EW_CELL_AT_OK) {
+        return st;
+    }
+    if (send_line(lk, "AT") != 0) {
+        return EW_CELL_AT_LINK;
+    }
+    st = read_reply(lk, NULL, 0, start, timeout_ms, NULL);
+    return st == EW_CELL_AT_TIMEOUT || st == EW_CELL_AT_LINK ? st : read_silence(lk, start, timeout_ms);
+}
+
+int ew_cell_at(ew_cell_link *lk, const char *cmd, char *resp, size_t cap, uint32_t timeout_ms, int *cme)
+{
+    const uint32_t start = lk->now_ms(lk->ctx);
+    int st = EW_CELL_AT_OK;
+
+    if (cme != NULL) {
+        *cme = 0;
+    }
+    if (cap > 0) {
+        resp[0] = '\0';
+    }
+    if (lk->unsure) {
+        st = find_place(lk, start, timeout_ms);
+        if (st != EW_CELL_AT_OK) {
+            return st;
+        }
+        lk->unsure = 0;
+    }
+    if (send_line(lk, cmd) != 0) {
+        return EW_CELL_AT_LINK;
+    }
+    st = read_reply(lk, resp, cap, start, timeout_ms, cme);
+    if (st == EW_CELL_AT_TIMEOUT) {
+        lk->unsure = 1;
+    }
+    return st;
 }
 
 /* ---------------------------------------------------------------- what the answers say */
@@ -234,7 +300,7 @@ int ew_cell_parse_cops(const char *resp, char *out, size_t cap)
 #define ISDR_AID "A0000005591010FFFFFFFF8900000100"
 
 /* One APDU through AT+CSIM: the card's answer (data and status word) as hex text. 0 = the module gave an answer, -1 = it did not (AT failure). */
-static int csim(const ew_cell_link *lk, uint32_t at_ms, const char *apdu, char *hex, size_t cap)
+static int csim(ew_cell_link *lk, uint32_t at_ms, const char *apdu, char *hex, size_t cap)
 {
     char cmd[128], resp[200];
     const char *q, *e;
@@ -282,7 +348,7 @@ static int answered(unsigned sw)
     return sw == 0x9000u || (sw & 0xFF00u) == 0x6100u;     /* done, or done with more to fetch with GET RESPONSE */
 }
 
-int ew_cell_esim_check(const ew_cell_link *lk, ew_cell_esim *out, uint32_t at_ms)
+int ew_cell_esim_check(ew_cell_link *lk, ew_cell_esim *out, uint32_t at_ms)
 {
     char apdu[64], hex[160];
     unsigned sw;
@@ -356,7 +422,7 @@ void ew_cell_init(ew_cell *c)
 
 enum { A_STOP = -1, A_FAIL = 0, A_OK = 1 };
 
-static int at_simple(const ew_cell_link *lk, const char *cmd, uint32_t ms)
+static int at_simple(ew_cell_link *lk, const char *cmd, uint32_t ms)
 {
     char resp[96];
     int cme;
@@ -364,12 +430,12 @@ static int at_simple(const ew_cell_link *lk, const char *cmd, uint32_t ms)
     return ew_cell_at(lk, cmd, resp, sizeof(resp), ms, &cme);
 }
 
-void ew_cell_radio_off(const ew_cell_link *lk, uint32_t cfun_ms)
+void ew_cell_radio_off(ew_cell_link *lk, uint32_t cfun_ms)
 {
     (void)at_simple(lk, "AT+CFUN=0", cfun_ms);
 }
 
-static int slot_now(const ew_cell_link *lk, uint32_t at_ms)
+static int slot_now(ew_cell_link *lk, uint32_t at_ms)
 {
     char resp[128];
     int cme;
@@ -378,7 +444,7 @@ static int slot_now(const ew_cell_link *lk, uint32_t at_ms)
 }
 
 /* The module on `slot` with its radio on. The slot changes only with the radio off (the module refuses otherwise), and an APN is set in the same window. */
-static int use_slot(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk, int slot)
+static int use_slot(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk, int slot)
 {
     const int cur = slot_now(lk, cfg->at_ms);
     char cmd[128];
@@ -425,7 +491,7 @@ static int use_slot(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk, 
 }
 
 /* Waits for the card of the slot the module is on: *sim is what it said last (ready, absent, locked, or unknown when it did not say in time). */
-static int wait_sim(const ew_cell_cfg *cfg, const ew_cell_link *lk, int *sim)
+static int wait_sim(const ew_cell_cfg *cfg, ew_cell_link *lk, int *sim)
 {
     const uint32_t start = lk->now_ms(lk->ctx);
 
@@ -447,7 +513,7 @@ static int wait_sim(const ew_cell_cfg *cfg, const ew_cell_link *lk, int *sim)
     }
 }
 
-static int register_net(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
+static int register_net(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk)
 {
     const uint32_t start = lk->now_ms(lk->ctx);
 
@@ -490,7 +556,7 @@ static int register_net(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *
 }
 
 /* One try: the physical slot first; the built-in card only when the physical slot has no card (a card the owner put in that the network refuses stays the card). */
-static int attempt(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
+static int attempt(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk)
 {
     int sim = EW_CELL_SIM_UNKNOWN, r;
 
@@ -525,7 +591,7 @@ static int attempt(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
     return register_net(c, cfg, lk);
 }
 
-static int detect(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
+static int detect(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk)
 {
     const uint32_t start = lk->now_ms(lk->ctx);
 
@@ -547,7 +613,7 @@ static int detect(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
     }
 }
 
-int ew_cell_run(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
+int ew_cell_run(ew_cell *c, const ew_cell_cfg *cfg, ew_cell_link *lk)
 {
     int r;
 
@@ -607,7 +673,7 @@ int ew_cell_run(ew_cell *c, const ew_cell_cfg *cfg, const ew_cell_link *lk)
 
 /* ---------------------------------------------------------------- the module's Ethernet port */
 
-int ew_cell_data_enable(const ew_cell_link *lk, uint32_t at_ms)
+int ew_cell_data_enable(ew_cell_link *lk, uint32_t at_ms)
 {
     char resp[128];
     int cme, state = 0;

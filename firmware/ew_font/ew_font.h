@@ -3,7 +3,7 @@
  * EWF1 的格式與產生工具見平台的 tools/ewfont.py；EWF2 是同一份內容緊排（無損，標準字集約小兩成），由 firmware/tools/ewf_pack.py 從 EWF1 轉出，格式寫在那裡。
  * 字型資料可以放在 flash（mmap 唯讀），這裡一個位元組都不複製；
  * 所有輸出緩衝都由呼叫者提供，放不下就回 EW_FONT_E_TOO_LARGE、不寫越界。
- * 斷行規則和 sim/raster.py 的 wrap_lines 完全一樣（tests/data/raster_wrap_vectors.json 兩邊共用），不含避頭點（Hub 也沒有）。
+ * 斷行規則和平台 hostnode/raster.py 的 wrap_lines 完全一樣（tests/data/raster_wrap_vectors.json 兩邊共用），不含避頭點（Hub 也沒有）。
  */
 #ifndef EW_FONT_H
 #define EW_FONT_H

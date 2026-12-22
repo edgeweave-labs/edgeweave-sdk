@@ -176,6 +176,75 @@ class Rule(Base):
         self.assertEqual(self.failure("no_ip", "ip", window=4)["restarts"], 1)
 
 
+class ANodeThatSleeps(Base):
+    """A node that sleeps between two rounds wakes with a restart, and the bootloader answers the restart of an image on trial with the old one. So it does not sleep before the trial is decided; and the trial is not for
+    ever, because being awake costs the battery."""
+
+    def boot(self, awake=600, wait=1, round_ms=5000, **kw):
+        self.n.ask("sleeper %d %d %d" % (awake, wait, round_ms), "sleeper")
+        super().boot(**dict({"windows": 0, "window_hook": False}, **kw))
+
+    def fails(self, code="hub_refused", step="hub_connect", **kw):
+        return self.failure(code, step, at=1, **kw)
+
+    def back(self):
+        self.n.ask("pending 0", "pending")
+        self.n.ask("boot hooks software", "boot")
+        return self.n.ask("back", "back")
+
+    def test_one_round_that_failed_does_not_decide(self):
+        self.boot()
+        r = self.fails()
+        self.assertGreater(r["connects"], 5)
+        self.assertEqual((r["end"], r["restarts"]), ("restart", 1))                  # a planned one, not the restart that a sleep ends with, ...
+        self.assertTrue(600000 <= r["at"] < 670000, r)                               # ... at the end of what the trial may cost
+
+    def test_the_hub_is_there_a_little_later(self):
+        self.boot()
+        self.n.ask("valid_after 3", "valid_after")
+        r = self.fails()
+        self.assertEqual((r["end"], r["restarts"], r["valid"], r["connects"]), ("deep_sleep", 0, 1, 4), r)
+
+    def test_why_it_went_back_is_told(self):
+        self.boot()
+        self.fails("no_ip", "join")
+        self.assertEqual(self.back()["why"], "ap")
+        self.n.close()
+        self.setUp()
+        self.boot()
+        self.fails()
+        b = self.back()
+        self.assertEqual((b["rc"], b["why"]), (1, "host"), b)
+
+    def test_evidence_does_not_wait_for_the_time(self):
+        self.boot(windows=3)
+        r = self.fails("no_ip", "ip")
+        self.assertEqual((r["restarts"], r["connects"]), (1, 3))
+        self.assertLess(r["at"], 200000)
+
+    def test_a_platform_that_cannot_wait_has_a_few_rounds(self):
+        self.boot(wait=0)
+        r = self.fails()
+        self.assertEqual((r["restarts"], r["connects"], r["waits"]), (1, 3, 0))
+
+    def test_no_time_at_all_is_one_round_and_still_a_reason(self):
+        self.boot(awake=0)
+        r = self.fails()
+        self.assertEqual((r["restarts"], r["connects"]), (1, 1))
+        self.assertEqual(self.back()["why"], "host")
+
+    def test_a_valid_image_sleeps_after_its_round(self):
+        self.boot(pending=0)
+        r = self.fails()
+        self.assertEqual((r["end"], r["restarts"], r["connects"], r["waits"]), ("deep_sleep", 0, 1, 0))
+
+    def test_on_trial_is_what_the_power_policy_asks(self):
+        self.boot()
+        self.assertEqual(self.n.ask("ontrial", "ontrial")["on"], 1)
+        self.n.ask("accept", "accept")
+        self.assertEqual(self.n.ask("ontrial", "ontrial")["on"], 0)
+
+
 class AwayFromHome(Base):
     def test_a_good_image_whose_windows_all_end_in_a_direct_attempt_that_nobody_confirmed_is_not_sent_back(self):
         """The remembered access point is not there (the device is away from home): every window joins it directly, without a scan, and the window ends in the middle of the attempt. The step the connection cycle's facts
@@ -290,6 +359,16 @@ class OwnersAnswer(Base):
         self.assertEqual((a["rc"], a["valid"], a["marks"]), (0, 1, 1))
         for w in (2, 3, 4):
             self.assertEqual(self.failure("no_ip", "ip", window=w)["restarts"], 0)
+
+    def test_an_image_the_bootloader_would_not_keep_is_still_on_trial(self):
+        """The owner said yes and the boot record could not be written: the next restart takes the image back, so nobody may say that it was kept, and the owner can say it again."""
+        self.boot()
+        self.n.ask("mark_fails 1", "mark_fails")
+        a = self.n.ask("accept", "accept")
+        self.assertEqual((a["rc"], a["valid"], a["marks"]), (-2, 0, 1))
+        self.assertEqual(self.n.ask("ontrial", "ontrial")["on"], 1)
+        a = self.n.ask("accept", "accept")
+        self.assertEqual((a["rc"], a["valid"], a["marks"]), (0, 1, 2))
 
     def test_revert_restarts_into_the_old_image_and_says_why(self):
         self.boot()

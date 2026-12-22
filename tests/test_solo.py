@@ -349,6 +349,20 @@ class Install(unittest.TestCase):
         d.run()
         self.assertIn("app t: none", d.log())
 
+    def test_what_could_not_be_stored_is_tried_again_after_a_while(self):
+        lua = "weave.log(weave.store.get('n') or 'none') weave.store.set('n', 7)"
+        d = Device(self, flash=FLASH)
+        d.install(app(lua))
+        tries = d.do("full", 1)["tries"]
+        d.run(5000)
+        self.assertEqual(d.do("full", 0)["tries"], tries + 1)          # not at every turn
+        self.assertIn("app t: could not save its store, trying again later", d.log())
+        d.run(6000)
+        self.assertEqual(d.do("full", 0)["tries"], tries + 2)
+        d.do("reboot")
+        d.run()
+        self.assertIn("app t: 7", d.log())
+
     def test_another_app_waits_until_this_one_is_removed(self):
         d = Device(self, flash=FLASH)
         d.install(self.A())
@@ -379,6 +393,22 @@ class Install(unittest.TestCase):
         d.begin(self.A())
         d.stream = d.stream[:-1] + b"!"
         self.assertEqual(d.send(1000)["error"], "bad_sha: main.lua")
+        self.assertEqual(d.run()["state"], "empty")
+
+    def test_a_list_of_files_given_twice_is_refused(self):
+        """The sizes of both lists were added up while only the second list was kept: the bytes beyond its files were written behind the last one, over whatever the flash has there."""
+        a = self.A(files={"big.lua": "-- " + "x" * 3000})
+        files = {"app.cbor": app_manifest.manifest(a, a["files"], "r1"), **a["files"]}
+        entries = [{"p": p, "n": len(b), "h": app_manifest.sha256_hex(b)} for p, b in files.items()]
+        pairs = [("id", "t"), ("rev", "r1"), ("target", "internal"), ("perms", {}), ("files", entries), ("files", entries[:2])]
+        raw = bytes([0xA0 + len(pairs)]) + b"".join(cbor.dumps(k) + cbor.dumps(v) for k, v in pairs)
+        d = Device(self, flash=FLASH)
+        r = d.do("call", "begin", raw.hex())
+        self.assertEqual(r["rc"], 0)
+        r = cbor.loads(bytes.fromhex(r["hex"]))
+        self.assertEqual((r["ok"], r.get("error")), (False, "bad_args: files twice"))
+        stream = b"".join(files.values())
+        self.assertEqual(d.call("chunk", offset=0, data=stream[:1000])["error"], "not_started: begin first")
         self.assertEqual(d.run()["state"], "empty")
 
     def test_the_app_is_stopped_while_a_new_one_comes_and_goes_on_when_it_stops_coming(self):

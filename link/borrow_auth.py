@@ -27,8 +27,8 @@ CHALLENGE = "Proxy-Authenticate"
 INFO = "Proxy-Authentication-Info"
 TRUNCATED = "EdgeWeave-Truncated"              # Hub 回覆裡的標頭：內容超過 max，已截斷到 max（裝置端的 truncated）
 
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")        # 和 hub/devices.py 的裝置名稱同一個規則
-APP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")      # 和 hub/devices.py 的裝置名稱同一個規則。\Z, not $: $ also matches before a line feed that ends the text
+APP_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 NET_MODES = ("auto", "ask", "deny")
 _ORDER = ("node", "app", "net", "max", "timeout", "nonce")
 
@@ -100,7 +100,7 @@ def parse_line(first):
         raise AuthError("不是 %s: %s" % (HEADER, SCHEME))
     body = text[len(prefix):]
     proof_hex = None
-    m = re.search(r', proof="([0-9a-f]{64})"$', body)
+    m = re.search(r', proof="([0-9a-f]{64})"\Z', body)
     if m:
         proof_hex = m.group(1)
         body = body[:m.start()]
@@ -111,6 +111,8 @@ def parse_line(first):
         _check("node", vals["node"], NAME_RE)
         if proof_hex is not None:
             raise AuthError("只有 node 的行不該帶 proof")
+        if text != probe_line(vals["node"]):
+            raise AuthError("參數不是標準形")
         return {"node": vals["node"]}
     if keys != list(_ORDER) or proof_hex is None:
         raise AuthError("參數不全或順序不對")

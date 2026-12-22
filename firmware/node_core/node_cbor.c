@@ -54,6 +54,72 @@ void ncbor_w_int(ncbor_w *w, int64_t v)
 }
 void ncbor_w_textn(ncbor_w *w, const char *s, size_t n) { head(w, 3, n); put(w, s, n); }
 void ncbor_w_text(ncbor_w *w, const char *s) { ncbor_w_textn(w, s, strlen(s)); }
+
+/* How many bytes the well-formed UTF-8 sequence at s has (1 to 4), 0 = none starts here: a byte that cannot begin one, one that is cut short, an overlong form, a surrogate, a value above U+10FFFF. */
+static size_t utf8_seq(const unsigned char *s, size_t n)
+{
+    const unsigned c = s[0];
+    size_t need, k;
+
+    if (c < 0x80u) {
+        return 1u;
+    }
+    if (c >= 0xc2u && c <= 0xdfu) {
+        need = 2u;
+    } else if (c >= 0xe0u && c <= 0xefu) {
+        need = 3u;
+    } else if (c >= 0xf0u && c <= 0xf4u) {
+        need = 4u;
+    } else {
+        return 0u;
+    }
+    if (need > n) {
+        return 0u;
+    }
+    for (k = 1u; k < need; ++k) {
+        if ((s[k] & 0xc0u) != 0x80u) {
+            return 0u;
+        }
+    }
+    if ((c == 0xe0u && s[1] < 0xa0u) || (c == 0xedu && s[1] > 0x9fu) || (c == 0xf0u && s[1] < 0x90u) || (c == 0xf4u && s[1] > 0x8fu)) {
+        return 0u;
+    }
+    return need;
+}
+
+void ncbor_w_text_lossy(ncbor_w *w, const char *s, size_t n)
+{
+    static const uint8_t mark = '?';
+    const unsigned char *p = (const unsigned char *)s;
+    size_t i = 0u;
+
+    head(w, 3, n);
+    while (i < n) {
+        const size_t k = utf8_seq(p + i, n - i);
+
+        if (k == 0u) {
+            put(w, &mark, 1);
+            ++i;
+        } else {
+            put(w, p + i, k);
+            i += k;
+        }
+    }
+}
+
+size_t ncbor_text_cut(const char *s, size_t n, size_t max)
+{
+    size_t k = max;
+
+    if (n <= max) {
+        return n;
+    }
+    while (k > 0u && max - k < 3u && ((unsigned char)s[k] & 0xc0u) == 0x80u) {      /* the first byte that is left out is inside a character: that one goes as a whole */
+        --k;
+    }
+    return k;
+}
+
 void ncbor_w_bytes(ncbor_w *w, const uint8_t *b, size_t n) { head(w, 2, n); put(w, b, n); }
 void ncbor_w_bytes_head(ncbor_w *w, size_t n) { head(w, 2, n); }
 void ncbor_w_bool(ncbor_w *w, int v) { uint8_t b = v ? 0xf5 : 0xf4; put(w, &b, 1); }

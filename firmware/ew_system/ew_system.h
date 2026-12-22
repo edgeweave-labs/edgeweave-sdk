@@ -213,7 +213,7 @@ typedef struct {
     const char *home_id;                                     /* 首頁 app 的 id；NULL＝"home" */
     const ew_shell *shell;                                   /* 這台裝置的描述（鍵、鎖定畫面的版面、電源的數字、救援組合鍵；ew_shell.h）：必填，NULL 建不起來 */
     /* ---- 小工具快照的持久化與時間（T8 的小工具快照與 T9 的設定共用；全部可為 NULL＝只活到重開機、時間不知道。T9 的鍵：set.sys、set.boots、set.app.<app id>；一筆最多 EW_KV_MAX 位元組） */
-    int (*kv_get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);   /* 0＝讀到；其他＝沒有（或放不下） */
+    int (*kv_get)(void *ctx, const char *key, uint8_t *buf, size_t cap, size_t *len);   /* 0＝讀到；EW_KV_UNREADABLE＝有這一筆但讀不出來（讀到一半壞掉、比 cap 大）：系統當成沒有、留一行 log；其他＝沒有。不是 0 的時候 buf 裡可以是任何東西 */
     int (*kv_put)(void *ctx, const char *key, const uint8_t *buf, size_t len);           /* 0＝寫好 */
     int (*kv_del)(void *ctx, const char *key);
     int (*epoch)(void *ctx, int64_t *epoch_s);               /* 現在的 UTC 秒；時間還不可信回非 0 */
@@ -258,6 +258,7 @@ typedef struct {
     const ew_debug_ops *debug;
 } ew_sysplat;
 
+#define EW_KV_UNREADABLE (-2)
 #define EW_KV_MAX 1024u
 
 /* 每輪事件的指令數上限（約 2 秒；數字在 rt_core.h：真機量到 instr_per_s＝2,584,386，500 萬條） */

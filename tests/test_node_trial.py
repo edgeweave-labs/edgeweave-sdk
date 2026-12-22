@@ -97,6 +97,24 @@ class TrialEvidence(unittest.TestCase):
         self.assertIs(r["more"], False)
         self.assertEqual(r["omitted"], 0)
 
+    def test_a_page_the_power_went_out_on_does_not_make_the_log_unreadable(self):
+        """The trial that ends in a power loss is one the log is kept for. The page that was being programmed then holds bytes nobody wrote (on NOR a cell that was to become 0 may still read 1),
+        and a reply with one byte that is not UTF-8 in a text is refused as a whole by the Hub: the evidence could neither be read nor acked, until the next trial overwrote it."""
+        n = self.n
+        n.ask("boot hooks power_on", "boot")
+        n.ask("begin v0.2.32 1a2b3c4d", "begin")
+        n.ask("log 30 wifi", "log")
+        n.ask("pump 100 1", "pump")
+        torn = n.ask("tear 100", "tear")
+        self.assertGreater(torn["bytes"], 103)
+        n.ask("boot hooks power_on", "boot")
+        r = self.trial()                                    # cbor.loads refuses a text that is not UTF-8
+        self.assertTrue(r["present"])
+        self.assertEqual(r["lines"][0], "=== boot #7 reset=software kept=0 ===")
+        self.assertEqual(r["lines"][1:5], ["wifi line %d" % k for k in range(4)])
+        self.assertTrue(any("?" in t for t in r["lines"]), r["lines"])      # what the page lost is marked, not passed on
+        self.assertTrue(self.ack(r["id"])["ok"])
+
     def test_the_reply_is_what_the_contract_says(self):
         self.failed_trial()
         m = self.C["capabilities"]["sys.firmware"]["methods"]

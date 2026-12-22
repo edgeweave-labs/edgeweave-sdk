@@ -5,7 +5,7 @@
  * and nothing that happens to the table of blobs (a release, an upload, the end of the session) can free them under it. The bytes are freed here when the playback is over: it ended, `stop` was called,
  * the session stopped (ew_blob_session_end calls ew_speaker_drop), or the driver said it failed.
  * One playback at a time, and it belongs to the session (app or overlay) that started it. The ui task asks the driver how it goes on every turn while it plays (ew_speaker_step) and tells the app
- * `ended` when the playback was not stopped by the app itself. The board's one line is shared with the microphone: the driver refuses (EW_SPK_BUSY) while a recording goes on and reports EW_SPK_PREEMPTED
+ * `ended` when the playback was not stopped by the app itself. When another session runs at that moment (an overlay is open), the news waits until its own one runs again, or is gone. The board's one line is shared with the microphone: the driver refuses (EW_SPK_BUSY) while a recording goes on and reports EW_SPK_PREEMPTED
  * when a recording took the line; the rule is the board layer's, this file only passes it on. */
 #include <stdio.h>
 #include <string.h>
@@ -80,14 +80,37 @@ static size_t ok_result(ew_system *s, const char *extra_key, double extra)
     return w.overflow ? ew_result_error(s, "internal: the result did not fit") : w.len;
 }
 
-void ew_speaker_step(ew_system *s)
+static int owed_now(const ew_system *s)              /* the session that runs has something to be told */
 {
-    const ew_cap *cap;
+    return s->spk.owed != NULL && s->spk.owed_gen == s->fg_gen;
+}
+
+static void tell_ended(ew_system *s, const char *why)
+{
+    const ew_cap *cap = spk_cap(s);
     uint8_t buf[24];
     ncbor_w w;
+
+    if (cap != NULL && s->fg_kind == EW_FG_APP && s->rt != NULL && ew_apphost_subscribed_data(s, "audio.speaker", "ended")) {
+        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_map(&w, 1);
+        ncbor_w_text(&w, "why");
+        ncbor_w_text(&w, why);
+        ew_apphost_deliver_data(s, cap, "ended", buf, w.len);
+        ew_fg_after_turn(s);
+    }
+}
+
+void ew_speaker_step(ew_system *s)
+{
     const char *why;
     int st;
 
+    if (owed_now(s)) {
+        why = s->spk.owed;
+        s->spk.owed = NULL;
+        tell_ended(s, why);
+    }
     if (!s->spk.active || s->p.speaker == NULL) {
         return;
     }
@@ -98,25 +121,28 @@ void ew_speaker_step(ew_system *s)
     why = st == EW_SPK_DONE ? "done" : (st == EW_SPK_PREEMPTED ? "preempted" : "error");
     s->p.speaker->stop(s->p.ctx);                    /* whatever ended it, nothing reads the buffer after this */
     finish(s);
-    cap = spk_cap(s);
-    if (cap != NULL && s->fg_gen == s->spk.gen && s->fg_kind == EW_FG_APP && s->rt != NULL && ew_apphost_subscribed_data(s, "audio.speaker", "ended")) {
-        ncbor_w_init(&w, buf, sizeof(buf));
-        ncbor_w_map(&w, 1);
-        ncbor_w_text(&w, "why");
-        ncbor_w_text(&w, why);
-        ew_apphost_deliver_data(s, cap, "ended", buf, w.len);
-        ew_fg_after_turn(s);
+    if (s->fg_gen == s->spk.gen) {
+        tell_ended(s, why);
+    } else {
+        s->spk.owed = why;
+        s->spk.owed_gen = s->spk.gen;
     }
 }
 
 int ew_speaker_wait_ms(const ew_system *s)
 {
+    if (owed_now(s)) {
+        return 0;
+    }
     return s->spk.active ? POLL_MS : -1;
 }
 
 void ew_speaker_drop(ew_system *s)
 {
-    if (s->spk.active) {
+    if (owed_now(s)) {
+        s->spk.owed = NULL;                              /* it is told of no playback any more: it said stop itself, or it is gone */
+    }
+    if (s->spk.active && s->spk.gen == s->fg_gen) {      /* only the session that started it ends it: one that ran meanwhile (an overlay, the app of a widget pass) does not */
         if (s->p.speaker != NULL) {
             s->p.speaker->stop(s->p.ctx);
         }
@@ -165,13 +191,14 @@ size_t ew_prov_speaker(ew_system *s, const char *method, const uint8_t *args, si
         s->spk.samples = len / 2u;
         s->spk.gen = s->fg_gen;
         s->spk.active = 1;
+        if (owed_now(s)) {
+            s->spk.owed = NULL;                      /* it would be taken for the end of this one */
+        }
         ew_blob_take(s, id);                         /* last: from here the bytes are the playback's, not the table's */
         return ok_result(s, "seconds", (double)(len / 2u) / (double)EW_MIC_RATE);
     }
     if (strcmp(method, "stop") == 0) {
-        if (s->spk.active && s->spk.gen == s->fg_gen) {
-            ew_speaker_drop(s);
-        }
+        ew_speaker_drop(s);
         return ok_result(s, NULL, 0.0);
     }
     if (strcmp(method, "set_volume") == 0) {

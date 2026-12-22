@@ -149,6 +149,9 @@ def generate(board_ref, extra_dirs=()):
         out.append("")
     sid, sp = screen or (None, {"width": 0, "height": 0, "palette": [], "font_tiers": [], "max_elements": 0, "max_mask_bytes": 0})      # no screen: the node runs without a framebuffer (node_core.c has_screen)
     out.append("static const node_cap_desc EDGEWEAVE_CAPS[] = {\n%s};" % ",\n".join(descs))
+    # node_init refuses a board with more announced capabilities than NODE_MAX_CAPS, and what the device does then is to log a line and sleep, every time. The number is the node core's and a product
+    # may set it, so it is not known here; it is known where this header is compiled, and a board that does not fit does not compile.
+    out.append("typedef char edgeweave_board_announces_no_more_than_NODE_MAX_CAPS[(%du <= NODE_MAX_CAPS) ? 1 : -1];" % len(descs))
     out.append("static const char *const EDGEWEAVE_PALETTE[] = {%s};" % (", ".join(cstr(x) for x in sp["palette"]) or "NULL"))
     out.append("static const char *const EDGEWEAVE_TIERS[] = {%s};" % (", ".join(cstr(x) for x in sp["font_tiers"]) or "NULL"))
     out.append("static const node_board EDGEWEAVE_BOARD = {")
@@ -164,7 +167,8 @@ def generate(board_ref, extra_dirs=()):
     out.append("    %d," % (1 if sp.get("partial_clean") else 0))
     out.append("    %d," % int(sp.get("partial_area_pct") or 0))
     out.append("    %d," % (1 if sp.get("clean_fast") else 0))
-    out.append("    %s" % cstr(sdk_version()))   # Manifest.sdk_version：編譯時 SDK 版別，Hub 只記錄（契約演進：選用欄位）
+    out.append("    %s," % cstr(sdk_version()))   # Manifest.sdk_version：編譯時 SDK 版別，Hub 只記錄（契約演進：選用欄位）
+    out.append("    %d" % (1 if board_build.picture_bytes(b) else 0))          # keeps_picture: the same answer as the fbstore partition and EW_HAS_FBSTORE
     out.append("};")
     out.append("#define EDGEWEAVE_FB_BYTES %d" % (sp["width"] * sp["height"]))
     scan = b.get("i2c_scan", [])

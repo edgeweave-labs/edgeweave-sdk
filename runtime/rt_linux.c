@@ -2,18 +2,22 @@
  * stdin／stdout 的行式訊息（每行是 CBOR map 的十六進位字串）、讀 app 目錄裡的檔案（含沙箱：realpath 之後一定要在 app 目錄裡面）、
  * 單調時鐘、命令列選項。
  *
- * 用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]
+ * 用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--abort-after-ms N] [--print-stats]
  *       weave-rt --syntax <檔.lua>…      只編譯、不執行：語法錯誤逐行印到 stdout，有錯結束碼 1
- * 預設上限：記憶體 64 MB、每輪 CPU 時間 2 秒、指令數不限（和拆分前相同）。
+ *       --no-meter：沒有計量器，只剩外層（on_guard）；測試用。
+ *       --abort-after-ms N：每 N 毫秒從程式外面要求中止一次（rt_request_abort），就是裝置上有人按 HOME；測試用。
+ * 預設上限：記憶體 64 MB、每個回呼 CPU 時間 2 秒、指令數不限；一輪超過兩倍上限加 5 秒還沒結束，整個行程以狀態 70 結束（docs/design/app-turn-limits.md 的外層）。
  */
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700          /* realpath */
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -23,7 +27,9 @@
 
 #define DEFAULT_MEM_LIMIT (64u * 1024u * 1024u)
 #define DEFAULT_CPU_BUDGET_S 2.0
+#define GUARD_EXIT 70                   /* the status of a process that the outer layer ended (on_guard) */
 #define MAX_LINE (32u * 1024u * 1024u)
+#define MAX_OUT_LINE (64u * 1024u * 1024u)      /* the longest line the parent has to take (the Hub: the limit of its reader in hub/apphost.py); a message is two digits a byte */
 #define MAX_MODULE_BYTES (4L * 1024L * 1024L)
 
 typedef struct {
@@ -38,6 +44,44 @@ static double l_now(void *ctx)
     (void)ctx;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static double l_cpu(void *ctx)
+{
+    struct timespec ts;
+    (void)ctx;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* ---- the outer layer (docs/design/app-turn-limits.md): a turn that the meter did not end is ended with the process, by the kernel, whatever the thread is doing. Twice the limit, since a turn is at most two limits long,
+ * and time for one pass over a full memory. The Hub sees the process end and reports the app as stopped, with this line. */
+#define GUARD_SPARE_S 5.0
+
+static double g_guard_s;                /* 0 = no time limit, no guard */
+
+static void on_guard(int sig)
+{
+    static const char why[] = "weave-rt: the turn of the app went on past every limit; the process ends\n";
+    (void)sig;
+    if (write(2, why, sizeof why - 1) < 0) {
+        /* nothing else can be done about it */
+    }
+    _exit(GUARD_EXIT);
+}
+
+/* The CPU time of the process from now on, user and system; 0 switches it off. */
+static void guard(double s)
+{
+    struct itimerval t;
+
+    if (g_guard_s <= 0.0) {
+        return;
+    }
+    memset(&t, 0, sizeof t);
+    t.it_value.tv_sec = (time_t)s;
+    t.it_value.tv_usec = (suseconds_t)((s - (double)(time_t)s) * 1e6);
+    setitimer(ITIMER_PROF, &t, NULL);
 }
 
 static int l_send(void *ctx, const uint8_t *p, size_t n)
@@ -181,8 +225,17 @@ static void handle_line(rt *r, const char *line, size_t n)
         }
         raw[i] = (uint8_t)(h * 16 + l);
     }
+    guard(g_guard_s);
     rt_deliver(r, raw, n / 2);
+    guard(0.0);
     free(raw);
+}
+
+static void tick(rt *r)
+{
+    guard(g_guard_s);
+    rt_tick(r);
+    guard(0.0);
 }
 
 /* --syntax: compiles each file the way the runtime does (text only) and runs nothing */
@@ -204,6 +257,29 @@ static int check_syntax(int n, char **files)
     return bad;
 }
 
+static rt *g_abort_rt;                  /* --abort-after-ms only: a signal handler has no other way to the instance */
+
+static void on_abort_timer(int sig)
+{
+    (void)sig;
+    rt_request_abort(g_abort_rt);
+}
+
+static void start_abort_timer(rt *r, int ms)
+{
+    struct itimerval t;
+    struct sigaction a;
+
+    g_abort_rt = r;
+    memset(&a, 0, sizeof a);
+    a.sa_handler = on_abort_timer;
+    a.sa_flags = SA_RESTART;
+    sigaction(SIGALRM, &a, NULL);
+    t.it_interval.tv_sec = t.it_value.tv_sec = ms / 1000;
+    t.it_interval.tv_usec = t.it_value.tv_usec = (ms % 1000) * 1000;
+    setitimer(ITIMER_REAL, &t, NULL);
+}
+
 int main(int argc, char **argv)
 {
     static linux_ctx ctx;
@@ -213,10 +289,10 @@ int main(int argc, char **argv)
     rt_stats stats;
     char *buf = NULL;
     size_t blen = 0, bcap = 0;
-    int eof = 0, virtual_clock = 0, print_stats = 0;
+    int eof = 0, virtual_clock = 0, print_stats = 0, abort_ms = 0, no_meter = 0;
 
     if (argc < 2) {
-        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--print-stats]\n");
+        fprintf(stderr, "用法：weave-rt <main.lua> [--budget 秒] [--virtual-clock] [--instr-limit N] [--mem-limit 位元組] [--abort-after-ms N] [--print-stats]\n");
         return 2;
     }
     if (strcmp(argv[1], "--syntax") == 0) {
@@ -243,9 +319,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    memset(&lim, 0, sizeof lim);
     lim.mem_limit = DEFAULT_MEM_LIMIT;
-    lim.instr_limit = 0;
     lim.time_limit_s = DEFAULT_CPU_BUDGET_S;
+    lim.send_max = (MAX_OUT_LINE - 2u) / 2u;
     {
         int i;
         for (i = 2; i < argc; ++i) {
@@ -257,13 +334,19 @@ int main(int argc, char **argv)
                 lim.instr_limit = strtoull(argv[++i], NULL, 10);
             } else if (strcmp(argv[i], "--mem-limit") == 0 && i + 1 < argc) {
                 lim.mem_limit = (size_t)strtoull(argv[++i], NULL, 10);
+            } else if (strcmp(argv[i], "--abort-after-ms") == 0 && i + 1 < argc) {
+                abort_ms = atoi(argv[++i]);
+            } else if (strcmp(argv[i], "--no-meter") == 0) {
+                no_meter = 1;
             } else if (strcmp(argv[i], "--print-stats") == 0) {
                 print_stats = 1;
             }
         }
     }
+    memset(&plat, 0, sizeof plat);
     plat.ctx = &ctx;
     plat.now = l_now;
+    plat.cpu = l_cpu;
     plat.send = l_send;
     plat.load = l_load;
     plat.unload = l_unload;
@@ -276,6 +359,17 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", rt_init_error(r));
         return 4;
     }
+    if (no_meter) {
+        rt_disable_meter(r);
+    }
+    if (abort_ms > 0) {
+        start_abort_timer(r, abort_ms);
+    }
+
+    if (lim.time_limit_s > 0.0) {
+        g_guard_s = 2.0 * lim.time_limit_s + GUARD_SPARE_S;
+        signal(SIGPROF, on_guard);
+    }
 
     while (!rt_quit_requested(r) && !eof) {
         int ms = rt_timeout_ms(r);
@@ -285,7 +379,7 @@ int main(int argc, char **argv)
         pfd.events = POLLIN;
         pr = poll(&pfd, 1, ms);
         if (pr == 0) {
-            rt_tick(r);
+            tick(r);
             continue;
         }
         if (pr < 0) {
@@ -326,11 +420,14 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        rt_tick(r);       /* 剛收到的訊息可能讓某個睡眠到期 */
+        tick(r);          /* 剛收到的訊息可能讓某個睡眠到期 */
     }
     if (print_stats) {
         rt_stats_get(r, &stats);
         fprintf(stderr, "mem_peak=%zu instr_max_turn=%llu limit_hits=%u\n", stats.mem_peak, (unsigned long long)stats.instr_max_turn, stats.limit_hits);
+    }
+    if (abort_ms > 0) {
+        signal(SIGALRM, SIG_IGN);
     }
     rt_free(r);
     free(buf);

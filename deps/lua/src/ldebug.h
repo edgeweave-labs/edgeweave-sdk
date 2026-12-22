@@ -20,6 +20,9 @@
 
 #define resethookcount(L)	(L->hookcount = L->basehookcount)
 
+/* edgeweave: the bit of 'hookmask' that says the state has a meter (lua_setmeter); not an event of a hook */
+#define MASKMETER	(1 << 7)
+
 /*
 ** mark for entries in 'lineinfo' array that has absolute information in
 ** 'abslineinfo' array

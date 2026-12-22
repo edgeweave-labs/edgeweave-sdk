@@ -17,7 +17,7 @@ SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(wor
 
 .PHONY: all gen test clean check-clean check-docs matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-panel-test $(BUILD)/fw/recent-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-persist-lit-test $(BUILD)/fw/node-panel-test $(BUILD)/fw/recent-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/save-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/rt-scheduler-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/compat-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
@@ -77,6 +77,11 @@ $(BUILD)/fw/node-persist-test: tests/c/node_persist_test.c $(FW_CORE_SRC) scene/
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testmono.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_persist_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+# The same driver on a board whose screen lights itself (board_testsolo.h): no picture is kept
+$(BUILD)/fw/node-persist-lit-test: tests/c/node_persist_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testsolo.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testsolo.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_persist_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 # The picture a launch shows at once and the place an app comes back to (tests/test_recent.py)
 $(BUILD)/fw/recent-test: tests/c/recent_test.c firmware/ew_system/recent.c $(BUILD)/gen/board_testfull.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h $(wildcard firmware/ew_system/*.h)
 	@mkdir -p $(BUILD)/fw
@@ -113,10 +118,22 @@ SYS_TEST_FLAGS = -std=gnu11 -O2 -Wall -Wextra -Werror -DBOARD_HEADER='"board_tes
 $(BUILD)/fw/node-caps-test: tests/c/node_caps_test.c $(FW_CORE_SRC) firmware/ew_system/apphost.c firmware/ew_system/app_msg.c scene/weave_scene.c scene/font_data.c $(BL_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections tests/c/node_caps_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) firmware/ew_system/apphost.c firmware/ew_system/app_msg.c scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
-BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c capture.c ew_cbor.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c node_scene.c) scene/weave_scene.c scene/font_data.c
+BLOB_TEST_SRC = tests/c/blob_test.c $(addprefix firmware/ew_system/,blob.c audio_mic.c audio_speaker.c camera_still.c capture.c ew_cbor.c session.c widget_pass.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c node_scene.c) scene/weave_scene.c scene/font_data.c
 $(BUILD)/fw/blob-test: $(BLOB_TEST_SRC) $(SYS_TEST_HDR)
 	@mkdir -p $(BUILD)/fw
 	$(CC) $(SYS_TEST_FLAGS) $(BLOB_TEST_SRC) -o $@
+
+# The installer on two storages in memory whose power goes, or whose writes fail, at any step (tests/test_install_power.py)
+INSTALL_TEST_SRC = tests/c/install_test.c $(addprefix firmware/ew_system/,install.c appcat.c app_package.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c)
+$(BUILD)/fw/install-test: $(INSTALL_TEST_SRC) $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) $(INSTALL_TEST_SRC) -o $@
+
+# what the user changes and what an app keeps, on a persistent store whose writes can fail (tests/c/save_test.c): what is not saved does not take effect, or is tried again
+SAVE_TEST_SRC = tests/c/save_test.c $(addprefix firmware/ew_system/,prov_settings.c prov_widget.c perm.c app_package.c store.c ew_cbor.c keyroute.c) $(addprefix firmware/node_core/,node_sha256.c node_cbor.c)
+$(BUILD)/fw/save-test: $(SAVE_TEST_SRC) $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) $(SAVE_TEST_SRC) -o $@
 
 # sys.firmware.last_crash / ack_crash and the way the manifest declares them (tests/test_node_crash.py); the driver includes node_core.c itself, like the one above
 $(BUILD)/fw/node-crash-test: tests/c/node_crash_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testmono.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
@@ -135,6 +152,12 @@ $(BUILD)/fw/node-debug-test: tests/c/node_debug_test.c $(FW_CORE_SRC) scene/weav
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testfull.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
 	  tests/c/node_debug_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
+
+# ---- Who may command a node (tests/test_node_auth.py): one round of node_core against a scripted peer that does, or does not, know the key; the driver includes node_core.c itself
+$(BUILD)/fw/node-auth-test: tests/c/node_auth_test.c $(FW_CORE_SRC) scene/weave_scene.c scene/font_data.c $(BL_SRC) $(BUILD)/gen/board_testfull.h $(BUILD)/gen/weave_contract.h firmware/node_core/node_core.h
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DBOARD_HEADER='"board_testfull.h"' -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include \
+	  tests/c/node_auth_test.c $(filter-out %/node_core.c,$(FW_CORE_SRC)) scene/weave_scene.c scene/font_data.c $(BL_SRC) -o $@
 
 # ---- Borrowing the host's network (firmware/ew_system/borrow_net.c, portable C): the HTTP-profile client of net.http against BorrowLink's scripted fake host (tests/c/borrow_net_test.c),
 # and the proof as a .so so that tests (ctypes) compare it with link/borrow_auth.py. The system layer's other files are not needed: the client includes only ew_http.h.
@@ -199,6 +222,11 @@ $(BUILD)/rt_embed.c: runtime/embed.py $(BUILD)/luastrip $(RT_LUA) $(RT_ICONS)
 $(BUILD)/weave-rt: runtime/rt_core.c runtime/rt_core.h runtime/rt_linux.c runtime/wcbor.c runtime/wcbor.h $(BUILD)/rt_embed.c $(LUA_OBJS)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ideps/lua/src -Iruntime runtime/rt_core.c runtime/rt_linux.c runtime/wcbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
 
+# ---- The scheduler of weave.lua with no memory left, and on a clock that starts again (tests/test_rt_scheduler.py): the driver includes rt_core.c itself
+$(BUILD)/fw/rt-scheduler-test: tests/c/rt_scheduler_test.c runtime/rt_core.c runtime/rt_core.h runtime/wcbor.c runtime/wcbor.h firmware/node_core/node_cbor.c firmware/node_core/node_cbor.h $(BUILD)/rt_embed.c $(LUA_OBJS)
+	@mkdir -p $(BUILD)/fw
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wl,--wrap=lua_resume -Ideps/lua/src -Iruntime -Ifirmware/node_core tests/c/rt_scheduler_test.c runtime/wcbor.c firmware/node_core/node_cbor.c $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
 # ---- The small icons as each consumer sees them (the status bar's C arrays and weave.ui's Lua table), both made from runtime/icons/*.art (tests/test_icons_art.py)
 $(BUILD)/fw/lua-flash-test: tests/c/lua_flash_test.c $(BUILD)/rt_embed.c $(LUA_OBJS)
 	@mkdir -p $(BUILD)/fw
@@ -226,6 +254,26 @@ $(BUILD)/fw/chrome-test: tests/c/chrome_test.c $(CHROME_SRC) $(wildcard firmware
 	@mkdir -p $(BUILD)/fw
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Ifirmware/ew_system -Ifirmware/node_core -Ifirmware/ew_font -Iruntime -Iscene -I$(BUILD)/gen -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common -Ideps/molt/include -Ideps/lua/src \
 	  tests/c/chrome_test.c $(CHROME_SRC) $(BUILD)/rt_embed.c $(LUA_OBJS) -lm -o $@
+
+# ---- The rescue combo (tests/test_ew_rescue.py): the real rescue.c with the system layer's struct, on a clock the test sets
+$(BUILD)/fw/rescue-test: tests/c/rescue_test.c firmware/ew_system/rescue.c $(SYS_TEST_HDR)
+	@mkdir -p $(BUILD)/fw
+	$(CC) $(SYS_TEST_FLAGS) tests/c/rescue_test.c firmware/ew_system/rescue.c -o $@
+
+# ---- The Bluetooth carriage (tests/test_ble_gatt.py): the real ew_ble_gatt.cpp on a small FreeRTOS and NimBLE. Every header of ESP-IDF that it includes becomes a file that includes the stub.
+BLE_GATT_DIR = firmware/idf/common/ew_ble_gatt
+$(BUILD)/fw/ble-gatt-test: tests/c/ble_gatt_test.cpp tests/c/idf_stub.h $(BLE_GATT_DIR)/ew_ble_gatt.cpp $(wildcard $(BLE_GATT_DIR)/include/*.h)
+	@mkdir -p $(BUILD)/fw
+	@for h in $$(sed -n 's/^#include "\(.*\)"/\1/p' $(BLE_GATT_DIR)/ew_ble_gatt.cpp | grep -v '^ew_ble_'); do mkdir -p $$(dirname $(BUILD)/idf_stub/$$h) && echo '#include "idf_stub.h"' > $(BUILD)/idf_stub/$$h; done
+	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-unused-parameter -Itests/c -I$(BUILD)/idf_stub -I$(BLE_GATT_DIR) -I$(BLE_GATT_DIR)/include tests/c/ble_gatt_test.cpp -o $@
+
+# ---- node_core's platform on top of Molt (tests/test_compat.py): the real ew_compat.cpp with a Molt and an ESP-IDF made by the test
+COMPAT_DIR = firmware/idf/common/ew_compat
+$(BUILD)/fw/compat-test: tests/c/compat_test.cpp tests/c/compat_stub.h $(COMPAT_DIR)/ew_compat.cpp $(COMPAT_DIR)/ew_nvs.cpp $(COMPAT_DIR)/ew_nvs.h $(COMPAT_DIR)/include/ew_compat.h firmware/node_core/node_core.h $(BUILD)/gen/weave_contract.h $(wildcard deps/molt/include/molt/*)
+	@mkdir -p $(BUILD)/fw $(BUILD)/compat_stub/soc
+	@for h in esp_attr esp_err esp_log esp_ota_ops esp_system nvs_flash sdkconfig soc/soc_caps; do echo '#include "compat_stub.h"' > $(BUILD)/compat_stub/$$h.h; done
+	$(CXX) -std=gnu++17 -O1 -Wall -Wextra -Werror -Wno-unused-function -Itests/c -I$(BUILD)/compat_stub -I$(COMPAT_DIR) -I$(COMPAT_DIR)/include -Ifirmware/node_core -Iscene -I$(BUILD)/gen -Ideps/molt/include \
+	  -Ideps/borrowlink/include -Ideps/borrowlink/adapters/common tests/c/compat_test.cpp -o $@
 
 # ---- Portable pure functions of the generic system layer (firmware/ew_system), compiled into .so files for tests:
 # power policy, the slide-to-unlock gesture, the interaction latency histogram, the pivot-panel swipe, the text of the last panic

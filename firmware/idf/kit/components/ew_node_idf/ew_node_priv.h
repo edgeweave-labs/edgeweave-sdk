@@ -33,8 +33,9 @@ void ew_tcp_close(void);
 int ew_net_init(void);                           /* esp_netif and the event loop, once; 0 on success */
 
 void ew_crash_attach(node_platform *plat);       /* the core dump partition as sys.firmware.last_crash; nothing on a build without one */
-void ew_node_compat_start(void);                 /* the log ring and the updates (ew_compat, Molt) */
+void ew_node_compat_start(void);                 /* the log ring, the flash store and the updates (ew_compat, Molt) */
 void ew_node_compat_attach(node_platform *plat);
+void ew_node_compat_give_up(const node_platform *plat, const char *why);      /* the image cannot start: back to the one before it when it is on trial (ew_compat_give_up), else it returns */
 int ew_wired_present(void *ctx);
 int ew_wired_wait(void *ctx, int timeout_ms);
 int ew_button_pressed(void);                     /* the key of ew_node_idf_cfg is down */

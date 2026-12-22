@@ -14,7 +14,35 @@ static void kv_name(char *out, size_t cap, const char *app)
     snprintf(out, cap, "store.%s", app);
 }
 
+int ew_kv_get(ew_system *s, const char *key, uint8_t *buf, size_t cap, size_t *len)
+{
+    size_t n = 0;
+    int rc;
+
+    *len = 0;
+    if (s->p.kv_get == NULL) {
+        return -1;
+    }
+    rc = s->p.kv_get(s->p.ctx, key, buf, cap, &n);
+    if (rc == 0 && n > 0 && n <= cap) {
+        *len = n;
+        return 0;
+    }
+    if (rc == EW_KV_UNREADABLE || n > cap) {
+        ew_logf(s, "kv: %s is there and cannot be read (broken, or more than %u bytes): going on without it", key, (unsigned)cap);
+    }
+    return -1;
+}
+
 static const uint8_t k_empty[] = {0xa0};
+
+static int whole_map(const uint8_t *b, size_t n)
+{
+    ncbor_r r;
+
+    ncbor_r_init(&r, b, n);
+    return n > 0 && b[0] >> 5 == 5 && ncbor_r_skip(&r) == 0 && r.pos == n;
+}
 
 void ew_store_load(ew_system *s, const ew_app_def *def)
 {
@@ -22,6 +50,7 @@ void ew_store_load(ew_system *s, const ew_app_def *def)
     size_t n = 0;
 
     s->store_dirty = 0;
+    s->store_retry_at = 0u;
     s->store_len = 0;
     if (s->store == NULL) {
         s->store = (uint8_t *)ew_alloc(s, EW_STORE_MAX);
@@ -29,26 +58,16 @@ void ew_store_load(ew_system *s, const ew_app_def *def)
     if (s->store == NULL) {
         return;
     }
-    memcpy(s->store, k_empty, sizeof(k_empty));
-    s->store_len = sizeof(k_empty);
-    if (s->p.kv_get == NULL) {
-        return;
-    }
     kv_name(key, sizeof(key), def->id);
-    if (s->p.kv_get(s->p.ctx, key, s->store, EW_STORE_MAX, &n) == 0 && n > 0) {
-        ncbor_r r;
-        uint64_t pairs;
-        ncbor_r_init(&r, s->store, n);
-        if (ncbor_r_map(&r, &pairs) == 0) {
-            ncbor_r_init(&r, s->store, n);
-            if (ncbor_r_skip(&r) == 0 && r.pos == n) {
-                s->store_len = n;                    /* 讀出來的是一個完整的 map */
-                return;
-            }
+    if (ew_kv_get(s, key, s->store, EW_STORE_MAX, &n) == 0) {
+        if (whole_map(s->store, n)) {
+            s->store_len = n;
+            return;
         }
-        ew_logf(s, "store of %s is damaged; starting empty", def->id);
-        memcpy(s->store, k_empty, sizeof(k_empty));
+        ew_logf(s, "kv: %s is damaged; the app starts with an empty store", key);
     }
+    memcpy(s->store, k_empty, sizeof(k_empty));      /* after the read, whatever came of it: the read wrote into this buffer */
+    s->store_len = sizeof(k_empty);
 }
 
 size_t ew_store_put_init(ew_system *s, ncbor_w *w)
@@ -84,21 +103,45 @@ void ew_store_set(ew_system *s, const char *key, size_t key_len, const uint8_t *
     ew_free(s, tmp);
 }
 
-void ew_store_flush(ew_system *s)
+/* 存不成的時候：改過的記號留著，隔一陣子再試（每一輪都寫，壞掉或滿了的儲存會被一直敲）；app 要走了就是最後一次 */
+#define STORE_RETRY_MS 10000u
+
+int ew_store_wait_ms(const ew_system *s, uint32_t now)
+{
+    int32_t d;
+
+    if (!s->store_dirty || s->store_retry_at == 0u || s->fg_def == NULL) {
+        return -1;
+    }
+    d = (int32_t)(s->store_retry_at - now);
+    return d < 0 ? 0 : (int)d;
+}
+
+void ew_store_flush(ew_system *s, int last)
 {
     char key[64];
+    uint32_t now;
 
     if (!s->store_dirty || s->fg_def == NULL || s->store == NULL) {
         return;
     }
-    s->store_dirty = 0;
     if (s->p.kv_put == NULL) {
+        s->store_dirty = 0;
         return;                                      /* 沒有持久化：只活到重開機 */
+    }
+    now = s->p.now_ms(s->p.ctx);
+    if (!last && s->store_retry_at != 0u && (int32_t)(now - s->store_retry_at) < 0) {
+        return;
     }
     kv_name(key, sizeof(key), s->fg_def->id);
     if (s->p.kv_put(s->p.ctx, key, s->store, s->store_len) != 0) {
-        ew_logf(s, "app %s: could not save its store", s->fg_def->id);
+        s->store_retry_at = now + STORE_RETRY_MS;
+        s->store_retry_at += s->store_retry_at == 0u;
+        ew_logf(s, last ? "app %s: could not save its store; what it changed is lost" : "app %s: could not save its store, trying again later", s->fg_def->id);
+        return;
     }
+    s->store_dirty = 0;                              /* 寫好了才算存過 */
+    s->store_retry_at = 0u;
     s->res.dirty = 1;                                /* 它佔的空間變了（resources.c 下一次有人要資料時重量；不打斷量到一半的） */
 }
 

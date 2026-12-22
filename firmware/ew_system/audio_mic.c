@@ -99,20 +99,28 @@ static int pull(ew_system *s, ew_blob *b)
     return 0;
 }
 
-static void deliver(ew_system *s, const char *name, const uint8_t *cbor, size_t n)
+/* An event is a turn of the app, and what the app does in that turn is done when this returns: it may have taken the recording (stop), dropped it (cancel), started another one, or its session may have
+ * ended (an error in the handler, quit, a HOME that waited), which takes the recording and its blob away (ew_mic_drop). Returns 1 when the recording that was told about is still the one that is kept here. */
+static int deliver(ew_system *s, const char *name, const uint8_t *cbor, size_t n)
 {
     const ew_cap *cap = mic_cap(s);
+    const uint32_t id = s->mic.id;
 
     if (cap != NULL && s->fg_gen == s->mic.gen && s->fg_kind == EW_FG_APP && s->rt != NULL && ew_apphost_subscribed_data(s, "audio.mic", name)) {
         ew_apphost_deliver_data(s, cap, name, cbor, n);
         ew_fg_after_turn(s);
     }
+    return (s->mic.active || s->mic.ended) && s->mic.id == id;
 }
 
+/* One look at the driver. What changes for the recording is done first, with nothing of the app's in between; the app is told last (deliver), and after it had a turn nothing here touches the recording
+ * unless it is still the same one. The other order let the app's turn pull the recording away under the rest of the step: a `stop` in the handler of `level` got a blob that was emptied right after,
+ * and a session that ended there left a place of the store taken until the next boot. */
 void ew_mic_step(ew_system *s)
 {
     ew_blob *b;
-    uint8_t buf[40];
+    uint8_t level_ev[40], ended_ev[24];
+    size_t level_n = 0, ended_n = 0;
     ncbor_w w;
     int failed;
 
@@ -131,24 +139,30 @@ void ew_mic_step(ew_system *s)
 
         s->mic.level_at = s->mic.samples;
         s->mic.peak = 0;
-        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_init(&w, level_ev, sizeof(level_ev));
         ncbor_w_map(&w, 2);
         ncbor_w_text(&w, "level");
         ncbor_w_int(&w, level > 100 ? 100 : level);
         ncbor_w_text(&w, "seconds");
         ncbor_w_f64(&w, (double)s->mic.samples / (double)EW_MIC_RATE);
-        deliver(s, "level", buf, w.len);
+        level_n = w.len;
     }
     if (failed || s->mic.samples >= s->mic.max_samples) {
         s->mic.active = 0;
         s->mic.ended = 1;
         s->p.mic->close(s->p.ctx);
         ew_blob_seal(s, b, 2u * s->mic.samples);
-        ncbor_w_init(&w, buf, sizeof(buf));
+        ncbor_w_init(&w, ended_ev, sizeof(ended_ev));
         ncbor_w_map(&w, 1);
         ncbor_w_text(&w, "why");
         ncbor_w_text(&w, failed ? "error" : "max");
-        deliver(s, "ended", buf, w.len);
+        ended_n = w.len;
+    }
+    if (level_n != 0 && !deliver(s, "level", level_ev, level_n)) {
+        return;
+    }
+    if (ended_n != 0) {
+        (void)deliver(s, "ended", ended_ev, ended_n);
     }
 }
 
@@ -157,14 +171,21 @@ int ew_mic_wait_ms(const ew_system *s)
     return s->mic.active ? POLL_MS : -1;
 }
 
+/* The running session started the recording that is kept here. Another session, an overlay or the app of a widget pass, neither takes nor ends it. */
+static int mine(const ew_system *s)
+{
+    return (s->mic.active || s->mic.ended) && s->mic.gen == s->fg_gen;
+}
+
 void ew_mic_drop(ew_system *s)
 {
+    if (!mine(s)) {
+        return;
+    }
     if (s->mic.active && s->p.mic != NULL) {
         s->p.mic->close(s->p.ctx);
     }
-    if (s->mic.active || s->mic.ended) {
-        ew_blob_release(s, s->mic.id);
-    }
+    ew_blob_release(s, s->mic.id);
     memset(&s->mic, 0, sizeof(s->mic));
 }
 
@@ -223,7 +244,7 @@ size_t ew_prov_mic(ew_system *s, const char *method, const uint8_t *args, size_t
         ew_blob *b;
         unsigned samples;
 
-        if (!s->mic.active && !s->mic.ended) {
+        if (!mine(s)) {
             return ew_result_error(s, "not_recording: no recording was started");
         }
         b = ew_blob_get(s, s->mic.id);

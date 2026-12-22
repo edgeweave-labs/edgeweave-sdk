@@ -11,10 +11,15 @@ What the tests pin down (each of them fails on the old code, where every present
 """
 import json
 import subprocess
+import sys
+import tomllib
 import unittest
 
 from contract import cbor
-from tests.support import build
+from tests.support import ROOT, build
+
+sys.path.insert(0, str(ROOT / "firmware" / "tools"))
+import board_build  # noqa: E402
 
 DRIVER = "build/fw/node-persist-test"
 
@@ -32,8 +37,8 @@ def hexargs(scene, **extra):
 class Node:
     """One node-persist-test process; every command answers with the JSON lines it produced (the last one is the answer)."""
 
-    def __init__(self):
-        self.proc = subprocess.Popen([str(build(DRIVER))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __init__(self, driver=DRIVER):
+        self.proc = subprocess.Popen([str(build(driver))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def ask(self, line, until):
         self.proc.stdin.write(line + "\n")
@@ -375,6 +380,64 @@ class TheTimingOfAPresentIsLogged(Base):
         lines = [e["line"] for e in kinds(ev, "log") if e["line"].startswith("epd persist:")]
         self.assertEqual(len(lines), 1, lines)
         self.assertRegex(lines[0], r"^epd persist: \d+ bytes snapshot=\d+ms write=\d+ms rc=0$")
+
+
+class TheRamOutlivesThePause(unittest.TestCase):
+    """A node that stays awake does not sleep between two rounds, it waits: the picture in RAM is still the one on the panel. It was read back from the store all the same, which on a board that keeps no
+    picture is an empty page, and the offline marker of the third failed round put that page on the panel."""
+
+    def rounds(self, deep):
+        n = Node()
+        self.addCleanup(n.close)
+        n.ask("deep %d" % deep, "deep")
+        n.proc.stdin.write("fail_fb 1000\n")                            # no store for the picture (this command answers nothing)
+        n.boot()
+        n.show(rect(10, 20, 30, 20))
+        self.assertEqual(n.ask("px 20 30", "px")[-1]["v"], 1)
+        presents = []
+        for _ in range(4):
+            presents += kinds(n.ask("cycle", "cycle"), "present")
+        return n.ask("px 20 30", "px")[-1]["v"], len(presents)
+
+    def test_the_offline_marker_goes_on_the_picture_that_is_there(self):
+        self.assertEqual(self.rounds(0), (1, 1))                        # one refresh, for the marker
+
+    def test_a_node_that_really_slept_has_only_its_store(self):
+        self.assertEqual(self.rounds(1)[0], 0)
+
+
+class WhoKeepsAPicture(unittest.TestCase):
+    """One place decides whether the picture of a board is kept (firmware/tools/board_build.py picture_bytes): it gives the board the partition for it, and node_core writes to it. They had a rule each: a screen
+    that lights itself had no partition, and node_core stored its picture all the same, in the settings partition."""
+
+    def test_a_screen_that_lights_itself_writes_no_picture_and_no_marker(self):
+        n = Node("build/fw/node-persist-lit-test")
+        self.addCleanup(n.close)
+        for i in range(3):
+            n.show(rect(i, 0, 10, 10))
+            self.assertEqual(n.flush()["pending"], 0)
+        n.ask("deep 1", "deep")
+        n.boot()
+        n.show(rect(5, 5, 10, 10))
+        n.ask("cycle", "cycle")                                   # a deep sleep: the last moment to write
+        st = n.store()
+        self.assertEqual((st["puts_fb"], st["puts_mark"], st["fb_len"], st["mark"]), (0, 0, -1, -1))
+        self.assertGreater(st["presents"], 0)
+        self.assertEqual(st["needed"], 128 * 128)                 # and no memory is held for a picture nobody keeps
+
+    def test_what_is_stored_is_what_the_partition_is_made_for(self):
+        n = Node()
+        self.addCleanup(n.close)
+        n.show(rect(0, 0, 10, 10))
+        n.flush()
+        for name, stored in (("test-epaper-mono", n.store()["fb_len"]), ("test-solo", 0)):
+            board = tomllib.loads((ROOT / "tests" / "fixtures" / "boards" / (name + ".toml")).read_text(encoding="utf-8"))
+            self.assertEqual(board_build.picture_bytes(board), stored, name)
+
+    def test_the_kit_never_puts_a_picture_into_the_settings(self):
+        kit = (ROOT / "firmware/idf/kit/components/ew_node_idf/ew_node_idf.c").read_text(encoding="utf-8")
+        put = kit[kit.index("static int p_put("):kit.index("nvs_set_blob")]
+        self.assertRegex(put, r'strcmp\(key, "fb"\) == 0\) \{[^}]*#if EW_HAS_FBSTORE\s*return fbstore_put\(buf, len\);\s*#else\s*return -1;')
 
 
 if __name__ == "__main__":

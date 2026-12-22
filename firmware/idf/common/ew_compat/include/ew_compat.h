@@ -1,6 +1,7 @@
 #pragma once
 // 兼容層（edgeweave 的 node_core ↔ Molt）：只做轉接，不寫邏輯。見 DESIGN.md「韌體分層」。
-//   ew_compat_init   ：app_main 最前面呼叫一次：開 Molt 的遠端 log 緩衝（掛 ESP_LOG；放 RTC 記憶體，重開機和深睡不會清）、報告 OTA 分區狀態。
+//   ew_compat_init   ：app_main 最前面呼叫一次：依序開 Molt 的遠端 log 緩衝（掛 ESP_LOG；放 RTC 記憶體，重開機和深睡不會清）、啟動 NVS、報告 OTA 分區狀態。
+//     NVS 由它啟動：上一次更新的下場記在 NVS 裡，沒先啟動的話報告永遠說「沒有退回」。板子不用（也不要）自己呼叫 nvs_flash_init；叫了也沒事，那時已經啟動了。
 //   ew_compat_attach ：把 node_platform 的 ota_*／restart／log_tail／boot_info 接到 Molt。板子層不碰 OTA。
 #include <cstddef>
 
@@ -28,6 +29,13 @@ constexpr size_t kEwLogRingBytes = 4096;
 
 void ew_compat_init();
 void ew_compat_attach(node_platform *plat);
+// 現在跑的映像還在試用嗎（剛更新來的、還沒標成有效）：這時重開機，bootloader 會換回上一版。不需要 node，app_main 一開始就能問（有 node 之後問 node_on_trial）。讀不出分區狀態＝否。
+bool ew_compat_on_trial();
+// 這個映像起不來（記憶體配不到、node_init 失敗）、自己也走不下去的時候叫它：在試用就把原因寫進 log，判這個映像不行（Molt 的 rollback_and_reboot：一次就算，這一版不再裝），換回上一版（裝置上不返回）；不在試用、或沒有上一版可以回，就直接返回——重開還是同一個
+// 映像、同一個結果，停在原地讓 USB 還能燒錄才對。沒有它的話，試用中的映像停在那裡就永遠沒有退路：沒當機、沒重開機，bootloader 不會動。只在「映像本身有毛病」的地方叫（起不來、畫不出畫面、自我檢查失敗），
+// 不是逾時或看門狗。連不上網路或 Hub、使用者選舊版都不是映像的毛病：那是 node_core 的一般重開機（plat.restart），一樣會退回上一版，但只算試了三次中的一次。
+// plat 給得出 restart 就經過它（試開機的 log 會先寫完）；還沒有 plat 給 nullptr。
+void ew_compat_give_up(const node_platform *plat, const char *why);
 // OTA 寫入進行中嗎（Molt 的 PushUpdate::active）。電源政策用它：寫 flash 的時候不進待機、不睡。
 bool ew_compat_ota_active();
 // 推來的 OTA 要不要現在收：板子登記一個閘門（0＝收；非 0＝現在不要，理由寫進 why），ew_compat_attach 把它接到 node 的 ota_gate；node_core 回 `ota_deferred: <理由>`，Hub 晚點再推。

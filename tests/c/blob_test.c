@@ -6,13 +6,15 @@
  *   feed <samples>    the microphone has captured this many more samples        fail   the next read of the microphone fails        step   one turn of the ui task
  *   take <bytes>      camera.take, and the driver has a JPEG of that many bytes at once (0 = it says DONE without one)          get    camera.get
  *   screen            capture.screen, of an empty scene
- *   play <id>         speaker.play         spk_end            the playback ends
+ *   play <id>         speaker.play         spk_end            the playback ends          spk_cut   a recording takes the line          hush   speaker.stop
  *   discard <kind> <id>   the method `discard` of mic, camera or capture with the handle of that blob          bare <kind>   the same without a handle          cancel   mic.cancel
  *   upload <id>...    a call to the Hub that carries these handles is held while their bytes are sent           sent          the Hub has taken the first of them (its last answer)
  *   session <n>       the session that runs is number n now (an overlay opens over the app, or closes); the blobs of the other one stay
  *   noshrink 0|1      an allocation that makes a block smaller fails (1)        nomem 0|1   a new allocation fails
  *   end               the session stops    quit
- * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated.
+ *   hear 0|1          the app listens to `ended` of its playback; the reply to `step` is what it was told last
+ *   onlevel <what>    what the app does in the turn it gets for the event `level` of its recording: stop (mic.stop), die (the turn ends its session, as an error in the handler does), 0 (it does not listen)
+ * Every line: the result of the call as hex, the blobs and bytes the store accounts for (ew_blob_stats), and the blocks and bytes that are really allocated; `events` counts what was delivered to the app.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,11 +62,60 @@ void ew_free(ew_system *s, void *p) { if (p != NULL) { (void)s->p.alloc(s->p.ctx
 void ew_lock(ew_system *s) { (void)s; }
 void ew_unlock(ew_system *s) { (void)s; }
 const char *ew_perm_gate(ew_system *s, int perm) { (void)s; (void)perm; return NULL; }
-void ew_fg_after_turn(ew_system *s) { (void)s; }
+/* The turn the app gets after an event (fgapp.c pumps the calls the handler made, and ends the session of an app that failed or left) */
+enum { ON_NOTHING = 0, ON_STOP, ON_DIE, ON_GET };
+static int on_level;
+static unsigned events;
+static int hears_ended;
+static uint8_t told[24];                                     /* the last event `ended` */
+static size_t told_len;
+static size_t in_turn_len;                                   /* the reply to the call the app made in its turn */
+static uint8_t got[160];                                     /* and to the one before it */
+static size_t got_len;
+void ew_fg_after_turn(ew_system *s)
+{
+    if (on_level == ON_STOP) {
+        in_turn_len = ew_prov_mic(s, "stop", NULL, 0u);
+    } else if (on_level == ON_DIE) {
+        ew_blob_session_end(s);
+        ++s->fg_gen;                                         /* whatever runs next is another session */
+    } else if (on_level == ON_GET) {
+        got_len = ew_prov_camera(s, "get", NULL, 0u);
+        memcpy(got, s->outbuf, got_len < sizeof(got) ? got_len : 0u);
+        in_turn_len = ew_prov_camera(s, "take", NULL, 0u);    /* it has its picture: it takes the next one */
+    }
+}
+
+/* ---- a second session: the widget pass (widget_pass.c, session.c) runs an app behind the home screen, which is the running app of these tests */
+static ew_app_def pass_app;
+static uint32_t now;
+static int pass_does;                                        /* what the app of the pass calls: 0 nothing, 1 the microphone's and the camera's cancel, 2 stop, 3 get */
+static uint32_t t_now(void *c) { (void)c; return now; }
+unsigned ew_app_count(const ew_system *s) { (void)s; return 1u; }
+const ew_app_def *ew_app_at(const ew_system *s, unsigned i) { (void)s; (void)i; return &pass_app; }
+int ew_fg_home_in_front(const ew_system *s) { (void)s; return 1; }
+int ew_system_queued(ew_system *s) { (void)s; return 0; }
+void ew_app_widgets_changed(ew_system *s) { (void)s; }
+void rt_request_abort(rt *r) { (void)r; }
+void ew_logf(ew_system *s, const char *fmt, ...) { (void)s; (void)fmt; }
+void ew_fg_start_pass(ew_system *s, const ew_app_def *def)
+{
+    (void)def;
+    if (pass_does == 1) {
+        (void)ew_prov_mic(s, "cancel", NULL, 0u);
+        (void)ew_prov_camera(s, "cancel", NULL, 0u);
+        (void)ew_prov_speaker(s, "stop", NULL, 0u);
+    } else if (pass_does == 2) {
+        in_turn_len = ew_prov_mic(s, "stop", NULL, 0u);
+    } else if (pass_does == 3) {
+        in_turn_len = ew_prov_camera(s, "get", NULL, 0u);
+    }
+}
+void ew_fg_stop(ew_system *s) { ew_blob_session_end(s); s->rt = NULL; ++s->fg_gen; }        /* fgapp.c, remote.c */
 void ew_overlay_with_foreground(ew_system *s, int on) { (void)s; (void)on; }
 size_t ew_scene_compose(ew_system *s, const uint8_t *args, size_t n, const char *refresh, uint8_t *out, size_t cap) { (void)s; (void)args; (void)n; (void)refresh; (void)out; (void)cap; return 0u; }      /* nothing of the system's to add */
-int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; (void)name; return 0; }
-void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; (void)name; (void)cbor; (void)len; }
+int ew_apphost_subscribed_data(const ew_system *s, const char *kind, const char *name) { (void)s; (void)kind; return strcmp(name, "ended") == 0 ? hears_ended : on_level != ON_NOTHING && (strcmp(name, "level") == 0 || strcmp(name, "done") == 0); }
+void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len) { (void)s; (void)cap; ++events; if (strcmp(name, "ended") == 0 && len <= sizeof(told)) { memcpy(told, cbor, len); told_len = len; } }
 
 size_t ew_result_error(ew_system *s, const char *error)
 {
@@ -100,10 +151,11 @@ static const ew_mic_ops MIC = {m_open, m_read, m_close};
 
 static uint8_t *jpeg;
 static uint32_t jpeg_n;
-static int c_start(void *c) { (void)c; return 0; }
-static int c_state(void *c) { (void)c; return EW_CAM_DONE; }
+static int cam_works;                                        /* from start to release the driver has the line: a second start is busy, and a release ends the shot that is going on */
+static int c_start(void *c) { (void)c; if (cam_works) { return EW_CAM_BUSY; } cam_works = 1; return 0; }
+static int c_state(void *c) { (void)c; return cam_works ? EW_CAM_DONE : EW_CAM_ABORTED; }
 static int c_result(void *c, const uint8_t **p, uint32_t *n, uint16_t *w, uint16_t *h) { (void)c; *p = jpeg; *n = jpeg_n; *w = 4; *h = 3; return 0; }
-static void c_release(void *c) { (void)c; }
+static void c_release(void *c) { (void)c; cam_works = 0; }
 static const ew_camera_ops CAM = {c_start, c_state, c_result, c_release};
 
 static int spk_state = EW_SPK_IDLE;
@@ -122,7 +174,10 @@ static void report(size_t n)
     ew_blob_stats(&S, &count, &held);
     printf("{\"out\":\"");
     for (i = 0; i < n; ++i) { printf("%02x", S.outbuf[i]); }
-    printf("\",\"blobs\":%u,\"held\":%u,\"blocks\":%u,\"bytes\":%u,\"mic_open\":%u}\n", count, (unsigned)held, blocks, (unsigned)bytes, mic_opens - mic_closes);
+    printf("\",\"blobs\":%u,\"held\":%u,\"blocks\":%u,\"bytes\":%u,\"mic_open\":%d,\"events\":%u,\"playing\":%d,\"passes\":%u,\"got\":\"", count, (unsigned)held, blocks, (unsigned)bytes, (int)mic_opens - (int)mic_closes, events,
+           spk_state == EW_SPK_PLAYING, (unsigned)S.passes);
+    for (i = 0; i < got_len; ++i) { printf("%02x", got[i]); }
+    printf("\"}\n");
     fflush(stdout);
 }
 
@@ -174,6 +229,8 @@ int main(void)
     SHELL.mic.max_seconds = 30;
     S.p.shell = &SHELL;
     S.p.alloc = t_alloc;
+    S.p.now_ms = t_now;
+    pass_app.widget_pass = 1;
     S.p.mic = &MIC;
     S.p.camera = &CAM;
     S.p.speaker = &SPK;
@@ -201,7 +258,25 @@ int main(void)
         } else if (!strcmp(cmd, "fail")) {
             mic_fail = 1;
         } else if (!strcmp(cmd, "step")) {
+            in_turn_len = 0u;
+            told_len = 0u;
             ew_mic_step(&S); ew_camera_step(&S); ew_speaker_step(&S);
+            n = in_turn_len;                                 /* what the app was told when it called in its turn */
+            if (told_len != 0u) { memcpy(S.outbuf, told, told_len); n = told_len; }
+        } else if (!strcmp(cmd, "hear")) {
+            hears_ended = (int)v;
+            S.lcaps[0].kind = "audio.speaker";
+            S.nlcaps = 1;
+            S.rt = (rt *)&S;
+        } else if (!strcmp(cmd, "onlevel")) {
+            static ew_cap mic;
+
+            on_level = !strcmp(kind, "stop") ? ON_STOP : !strcmp(kind, "die") ? ON_DIE : !strcmp(kind, "get") ? ON_GET : ON_NOTHING;
+            mic.kind = "audio.mic";                          /* an app that listens runs, and holds the capabilities */
+            S.lcaps[0] = mic;
+            S.lcaps[1].kind = "camera.still";
+            S.nlcaps = 2;
+            S.rt = (rt *)&S;                                 /* only asked whether there is one */
         } else if (!strcmp(cmd, "take")) {
             free(jpeg);
             jpeg = v != 0u ? (uint8_t *)calloc(1u, v) : NULL;
@@ -212,6 +287,8 @@ int main(void)
         } else if (!strcmp(cmd, "play")) {
             ncbor_w_map(&w, 1); ncbor_w_text(&w, "blob"); ncbor_w_map(&w, 1); ncbor_w_text(&w, "$blob"); ncbor_w_uint(&w, v);
             n = ew_prov_speaker(&S, "play", args, w.len);
+        } else if (!strcmp(cmd, "hush")) {
+            n = ew_prov_speaker(&S, "stop", NULL, 0u);
         } else if (!strcmp(cmd, "screen")) {
             n = ew_prov_capture(&S, "screen", NULL, 0u);
         } else if (!strcmp(cmd, "discard")) {
@@ -234,10 +311,25 @@ int main(void)
             S.fg_gen = v;
         } else if (!strcmp(cmd, "spk_end")) {
             spk_state = EW_SPK_DONE;
+        } else if (!strcmp(cmd, "spk_cut")) {
+            spk_state = EW_SPK_PREEMPTED;
         } else if (!strcmp(cmd, "noshrink")) {
             no_shrink = (int)v;
         } else if (!strcmp(cmd, "nomem")) {
             no_mem = (int)v;
+        } else if (!strcmp(cmd, "pass")) {                   /* the home screen is in front and quiet: a round of the widget pass is due */
+            in_turn_len = 0u;
+            pass_does = (int)v;
+            now += 60000u;
+            S.rt = (rt *)&S;
+            ew_pass_ask(&S);
+            ew_pass_step(&S);
+            n = in_turn_len;
+        } else if (!strcmp(cmd, "seal")) {                   /* sealed once more, as if it had just been filled with nothing: a blob that an app holds */
+            ew_blob *b = ew_blob_get(&S, v);
+
+            if (b == NULL) { break; }
+            ew_blob_seal(&S, b, 0u);
         } else if (!strcmp(cmd, "end")) {
             ew_blob_session_end(&S);
         } else {

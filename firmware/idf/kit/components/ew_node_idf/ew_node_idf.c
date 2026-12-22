@@ -111,11 +111,13 @@ static int p_put(void *ctx, const char *key, const void *buf, size_t len)
     esp_err_t e;
 
     (void)ctx;
+    if (strcmp(key, "fb") == 0) {                /* the picture has a partition of its own or no place at all: never the settings, which it would fill */
 #if EW_HAS_FBSTORE
-    if (strcmp(key, "fb") == 0) {
         return fbstore_put(buf, len);
-    }
+#else
+        return -1;
 #endif
+    }
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
         return -1;
     }
@@ -206,23 +208,39 @@ static void p_sleep(void *ctx, uint32_t seconds)
     esp_deep_sleep_start();
 }
 
+static void p_wait(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1u);
+}
+
 /* ---- the node */
+
+#if !EW_HAS_FBSTORE
+/* Earlier firmware wrote the picture of a screen that lights itself into the settings partition (128x128 in four colours is a sixth of it). Give the room back, once. */
+static void drop_old_picture(void)
+{
+    nvs_handle_t h;
+
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (nvs_erase_key(h, "fb") == ESP_OK) {
+        (void)nvs_erase_key(h, "fbmark");
+        (void)nvs_commit(h);
+        ESP_LOGI(TAG, "the picture an earlier firmware kept in the settings partition is gone");
+    }
+    nvs_close(h);
+}
+#endif
 
 void ew_node_idf_start(void)
 {
-    esp_err_t e;
-
-    ew_node_compat_start();                      /* before anything logs */
+    ew_node_compat_start();                      /* before anything logs or reads the flash store */
     g_wake = wake_reason();
-    e = nvs_flash_init();
-    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {      /* the partition cannot be read by this version: start with an empty one (what node_core keeps there is rebuilt) */
-        ESP_LOGW(TAG, "the store is not readable (%s), it starts empty", esp_err_to_name(e));
-        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase());
-        e = nvs_flash_init();
-    }
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "no store: %s", esp_err_to_name(e));
-    }
+#if !EW_HAS_FBSTORE
+    drop_old_picture();
+#endif
 }
 
 void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat)
@@ -247,6 +265,7 @@ void ew_node_idf_platform(const ew_node_idf_cfg *cfg, node_platform *plat)
     plat->store_put = p_put;
     plat->wake_reason = p_wake;
     plat->deep_sleep = p_sleep;
+    plat->wait_ms = p_wait;
     plat->log = p_log;
     plat->lock = p_lock;
     plat->unlock = p_unlock;
@@ -310,6 +329,7 @@ void ew_node_idf_run(const ew_node_idf_cfg *cfg, const node_platform *plat)
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (node_init(&g_node, &c, plat, fb, fb_size) != 0) {
         ESP_LOGE(TAG, "the node does not start: no memory for the framebuffer (%u bytes) or a callback is missing", (unsigned)node_fb_needed(cfg->board));
+        ew_node_compat_give_up(plat, "the node does not start");
         esp_sleep_enable_timer_wakeup((uint64_t)START_FAILED_SLEEP_S * 1000000ULL);
         esp_deep_sleep_start();
     }

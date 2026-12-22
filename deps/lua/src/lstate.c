@@ -404,6 +404,8 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   setnilvalue(&g->l_registry);
   g->panic = NULL;
   g->cstackend = NULL;
+  g->meter = NULL;
+  g->meterstep = g->meterleft = 0;
   g->gcstate = GCSpause;
   g->gckind = KGC_INC;
   g->gcstopem = 0;

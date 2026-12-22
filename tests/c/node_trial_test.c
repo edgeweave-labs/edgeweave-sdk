@@ -13,6 +13,7 @@
  *   manifest                   the methods the manifest declares for sys.firmware
  *   flash                      what the flash was asked to do so far (programs, erases, bytes) and a checksum of its content
  *   fail read|write|none       make the flash fail
+ *   tear <done>                the power went while the last page of the log was programmed: its first <done> bytes are there, of the next three one cell that was to become 0 still reads 1, the rest was not reached
  * The trial deadline and the reasons a round did not connect (tests/test_node_trial_deadline.py): the node's own settings and clocks are scripted here, the store is the real one.
  *   trialcfg <windows> <busy 0|1>   the settings of the next "boot" (node_config.trial_windows; the platform's trial_busy answer); the node's log goes into the remote log from now on
  *   busy <0|1>                 what trial_busy answers from now on (the owner is using the device)
@@ -25,10 +26,16 @@
  *   window <id>                the next "boot" gives the platform's net_window and it answers this id (the radio's window the round is in); without this command the platform has no such hook
  *   accept, revert             the owner's answer to "the new image has not reached the Hub" (node_trial_accept, node_trial_revert): the result and the counters
  *   gate <0|1>                 what the platform's net_gate answers from now on (0: the radio is off on purpose, 1: it is on; the default is 1)
+ *   sleeper <awake s> <wait 0|1> <round ms>   the next "boot" is a node that sleeps between two rounds (config.deep; trial_awake_s; the platform gives wait_ms or not) and every attempt to connect takes that long.
+ *                              On such a node "cycle" ends with the boot: a restart or a deep sleep does not come back; `end` says which it was
+ *   mark_fails <n>             the next n times the platform cannot mark the image valid (plat.ota_mark_valid fails)
+ *   valid_after <n>            the Hub accepts the image (here: node_trial_accept) during the n-th pause between two rounds
+ *   ontrial                    node_on_trial
  *   cycle                      node_run_cycle once (net_connect fails); prints how many restarts there were, how many times net_connect was called and the counters
  *   woke                       publish_woke: the payload that went to the local subscribers, as hex
  *   quit
  */
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +54,7 @@ static uint8_t out[4096], buf[NODE_RPC_MAX];
 
 static uint8_t FLASH[FLASH_BYTES];
 static unsigned programs, erases;
+static uint32_t last_off, last_n;                             /* the last program outside the first sector (the header of the store): a page of the log */
 static unsigned long program_bytes;
 static int fail_mode;                                         /* 0 none, 1 read, 2 write */
 static ew_tl TL;
@@ -65,6 +73,7 @@ static uint32_t cfg_windows;
 static int win_hook;
 static uint32_t win_id;
 static unsigned valid_marks;
+static int mark_fails;                                   /* the next n times the bootloader cannot be told that the image is good */
 static unsigned restarts;
 static char woke_hex[2048];
 
@@ -74,7 +83,12 @@ static int connect_ok;
 static int p_ota_begin(void *c, uint32_t n) { (void)c; (void)n; return -1; }
 static int p_ota_write(void *c, uint32_t off, const uint8_t *b, size_t n) { (void)c; (void)off; (void)b; (void)n; return -1; }
 static int p_ota_one(void *c) { (void)c; return -1; }
-static int p_connect(void *c) { (void)c; ++connects; return connect_ok ? 0 : -1; }
+static int sleeper, has_wait, valid_after;               /* a node that sleeps: a restart and a deep sleep end the boot */
+static uint32_t awake_s, round_ms, slept_s;
+static unsigned waits;
+static jmp_buf boot_over;
+static const char *ended = "";
+static int p_connect(void *c) { (void)c; ++connects; now_t += round_ms; return connect_ok ? 0 : -1; }
 static int p_net_gate(void *c, int timeout_ms) { (void)c; (void)timeout_ms; return gate_on; }
 static int p_net_fail(void *c) { (void)c; return conn_reason; }
 static int detail_cfg, conn_step, conn_raw;
@@ -113,7 +127,8 @@ static int p_random(void *c, void *b, size_t n) { (void)c; memset(b, 0xa5, n); r
 static int p_wake(void *c) { (void)c; return NODE_WAKE_FIRST_BOOT; }
 static int p_sensor(void *c, int which, double *v) { (void)c; (void)which; (void)v; return -1; }
 static int p_present(void *c, const uint8_t *fb, int w, int h, const node_present *info) { (void)c; (void)fb; (void)w; (void)h; (void)info; return 0; }
-static void p_sleep(void *c, uint32_t s) { (void)c; (void)s; }
+static void p_sleep(void *c, uint32_t s) { (void)c; slept_s = s; if (sleeper) { ended = "deep_sleep"; longjmp(boot_over, 1); } }
+static void p_wait(void *c, uint32_t ms);
 static int p_get(void *c, const char *key, void *b, size_t cap) { (void)c; (void)key; (void)b; (void)cap; return -1; }
 static int p_put(void *c, const char *key, const void *b, size_t len) { (void)c; (void)key; (void)b; (void)len; return 0; }
 
@@ -140,6 +155,7 @@ static int f_write(void *c, uint32_t off, const void *b, size_t n)
         FLASH[off + i] = p[i];
     }
     page_programmed[off / EW_TL_PAGE] = 1;
+    if (off >= EW_TL_SECTOR) { last_off = off; last_n = (uint32_t)n; }
     ++programs;
     program_bytes += n;
     return 0;
@@ -203,7 +219,7 @@ static void p_log(void *c, const char *line)
 }
 
 /* what the board layer wraps around plat.restart (ew_trial_log.hpp): the log that is still in RAM is written first, whatever the budget says */
-static void p_restart(void *c) { (void)c; ++restarts; (void)ew_tl_pump(&TL, now_t, ew_tl_node_source_read, &SRC, 1); }
+static void p_restart(void *c) { (void)c; ++restarts; (void)ew_tl_pump(&TL, now_t, ew_tl_node_source_read, &SRC, 1); if (sleeper) { ended = "restart"; longjmp(boot_over, 1); } }
 static void p_ota_info(void *c, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected)
 {
     (void)c;
@@ -212,7 +228,7 @@ static void p_ota_info(void *c, char *slot, size_t slot_cap, int *pending, char 
     *pending = cfg_pending;
     *rejected = 0;
 }
-static void p_mark_valid(void *c) { (void)c; ++valid_marks; }
+static int p_mark_valid(void *c) { (void)c; ++valid_marks; if (mark_fails > 0) { --mark_fails; return -1; } return 0; }
 static void p_on_publish(void *c, const char *cap_id, const char *data_name, const uint8_t *cbor, size_t len)
 {
     size_t i;
@@ -226,6 +242,13 @@ static void p_on_publish(void *c, const char *cap_id, const char *data_name, con
 static int p_crash_last(void *c, node_crash *o) { (void)c; (void)o; return 0; }
 static int p_crash_ack(void *c, uint32_t id) { (void)c; (void)id; return 0; }
 
+static void p_wait(void *c, uint32_t ms)
+{
+    (void)c;
+    now_t += ms;
+    if (++waits == (unsigned)valid_after) { (void)node_trial_accept(&N); }
+}
+
 static void boot(int mode, const char *reset)
 {
     node_config cfg;
@@ -238,7 +261,10 @@ static void boot(int mode, const char *reset)
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "trial-test";
     cfg.token = "";
-    cfg.awake_forever = 1;
+    cfg.trust_unproven_hub = 1;      /* no key here, and the calls "from the Hub" of this driver are about the firmware and Debug Mode: said on purpose (node_core.h) */
+    cfg.awake_forever = !sleeper;
+    cfg.deep = sleeper;
+    if (sleeper) { cfg.trial_awake_s = awake_s; }
     cfg.fw_version = "trial-test";
     cfg.trial_windows = cfg_windows;
     memset(&plat, 0, sizeof(plat));
@@ -246,6 +272,8 @@ static void boot(int mode, const char *reset)
     plat.now_ms = p_now; plat.random = p_random; plat.display_present_ex = p_present;
     plat.store_get = p_get; plat.store_put = p_put; plat.read_sensor = p_sensor; plat.wake_reason = p_wake;
     plat.deep_sleep = p_sleep;
+    if (has_wait) { plat.wait_ms = p_wait; }
+    waits = 0u;
     plat.ota_begin = p_ota_begin; plat.ota_write = p_ota_write; plat.ota_finish = p_ota_one; plat.ota_boot_factory = p_ota_one;      /* a board with two slots and a rescue image: it declares every method of sys.firmware */
     plat.log_tail = p_log_tail;
     if (capture_log) {
@@ -371,6 +399,11 @@ int main(void)
             print_hex(m, len);
             printf("\"");
             jend();
+        } else if (sscanf(line, "tear %lu", &v) == 1) {
+            uint32_t k;
+
+            for (k = (uint32_t)v; k < last_n; ++k) { FLASH[last_off + k] = k < (uint32_t)v + 3u ? (uint8_t)(FLASH[last_off + k] | 0x80u) : 0xffu; }
+            jbegin("tear"); printf(",\"page\":%lu,\"bytes\":%lu", (unsigned long)last_off, (unsigned long)last_n); jend();
         } else if (strcmp(line, "flash") == 0) {
             unsigned long sum = 5381ul;
             size_t i;
@@ -394,6 +427,15 @@ int main(void)
         } else if (sscanf(line, "window %lu", &v) == 1) {
             win_id = (uint32_t)v; win_hook = 1;
             jbegin("window"); jend();
+        } else if (sscanf(line, "sleeper %lu %d %d", &v, &has_wait, &force) == 3) {
+            sleeper = 1; awake_s = (uint32_t)v; round_ms = (uint32_t)force;
+            jbegin("sleeper"); jend();
+        } else if (sscanf(line, "valid_after %d", &valid_after) == 1) {
+            jbegin("valid_after"); jend();
+        } else if (sscanf(line, "mark_fails %d", &mark_fails) == 1) {
+            jbegin("mark_fails"); jend();
+        } else if (strcmp(line, "ontrial") == 0) {
+            jbegin("ontrial"); printf(",\"on\":%d", node_on_trial(&N)); jend();
         } else if (strcmp(line, "accept") == 0) {
             const int rc = node_trial_accept(&N);
             jbegin("accept"); printf(",\"rc\":%d,\"valid\":%d,\"marks\":%u,\"restarts\":%u", rc, N.fw_pending ? 0 : 1, valid_marks, restarts); jend();
@@ -447,8 +489,11 @@ int main(void)
             gate_on = v != 0u;
             jbegin("gate"); jend();
         } else if (strcmp(line, "cycle") == 0) {
-            int rc = node_run_cycle(&N);
-            jbegin("cycle"); printf(",\"rounds_ok\":%u,\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_bad\":%u,\"valid\":%d,\"fail_n\":%u", (unsigned)node_rounds_ok(&N), rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_bad, N.fw_pending ? 0 : 1, N.fail_n); jend();
+            static int rc;      /* survives the longjmp */
+            ended = ""; rc = -1;
+            if (setjmp(boot_over) == 0) { rc = node_run_cycle(&N); }
+            jbegin("cycle"); printf(",\"end\":\"%s\",\"at\":%lu,\"slept\":%lu,\"waits\":%u", ended, (unsigned long)now_t, (unsigned long)slept_s, waits);
+            printf(",\"rounds_ok\":%u,\"rc\":%d,\"connects\":%u,\"restarts\":%u,\"failures\":%u,\"trial_bad\":%u,\"valid\":%d,\"fail_n\":%u", (unsigned)node_rounds_ok(&N), rc, connects, restarts, (unsigned)N.failures, (unsigned)N.trial_bad, N.fw_pending ? 0 : 1, N.fail_n); jend();
         } else if (strcmp(line, "woke") == 0) {
             int rc;
             woke_hex[0] = '\0';

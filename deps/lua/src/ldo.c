@@ -419,6 +419,8 @@ static void rethook (lua_State *L, CallInfo *ci, int nres) {
 static StkId tryfuncTM (lua_State *L, StkId func) {
   const TValue *tm;
   StkId p;
+  /* edgeweave: a '__call' can have a '__call', without end, and each moves all arguments */
+  lua_meter(L, 1u + (size_t)(L->top.p - func) / 8u);
   checkstackGCp(L, 1, func);  /* space for metamethod */
   tm = luaT_gettmbyobj(L, s2v(func), TM_CALL);  /* (after previous GC) */
   if (l_unlikely(ttisnil(tm)))
@@ -533,6 +535,7 @@ l_sinline int precallC (lua_State *L, StkId func, int nresults,
     luaD_hook(L, LUA_HOOKCALL, -1, 1, narg);
   }
   lua_unlock(L);
+  lua_meter(L, 1);  /* edgeweave: C functions can call each other without an instruction in between */
   n = (*f)(L);  /* do the actual call */
   lua_lock(L);
   api_checknelems(L, n);

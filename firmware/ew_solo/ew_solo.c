@@ -14,6 +14,7 @@
 #define K_STORE "app.store"
 #define POLL_MS 20
 #define IDLE_MS 200
+#define STORE_RETRY_MS 10000u               /* a store that could not be saved: how long until the next try */
 
 static const uint8_t k_empty[] = {0xa0};
 
@@ -297,22 +298,28 @@ static void store_load(ew_solo *s, const char *id)
     solo_free(s, raw);
 }
 
-static void store_save(ew_solo *s)
+/* last: the app is about to go, there is no later try. A store that could not be saved stays marked as changed and is tried again after a while (not every turn: a store that is full or broken would
+ * be written to all the time). */
+static void store_save(ew_solo *s, int last)
 {
     const size_t idn = s->def != NULL ? strlen(s->def->id) + 1u : 0u;
     uint8_t *raw;
 
-    if (!s->store_dirty || s->def == NULL) {
+    if (!s->store_dirty || s->def == NULL || (!last && s->store_failed && (uint32_t)(solo_now(s) - s->store_failed_at) < STORE_RETRY_MS)) {
         return;
     }
-    s->store_dirty = 0;
     raw = (uint8_t *)solo_alloc(s, idn + s->store_len);
     if (raw != NULL) {
         memcpy(raw, s->def->id, idn);
         memcpy(raw + idn, s->store, s->store_len);
     }
     if (raw == NULL || s->plat.store_put(s->plat.ctx, K_STORE, raw, idn + s->store_len) != 0) {
-        solo_logf(s, "app %s: could not save its store", s->def->id);
+        s->store_failed = 1;
+        s->store_failed_at = solo_now(s);
+        solo_logf(s, last ? "app %s: could not save its store; what it changed is lost" : "app %s: could not save its store, trying again later", s->def->id);
+    } else {
+        s->store_dirty = 0;                  /* saved only once it is written */
+        s->store_failed = 0;
     }
     solo_free(s, raw);
 }
@@ -343,7 +350,7 @@ static void store_set(ew_solo *s, const ew_app_msg *m)
 
 /* ---- the runtime's platform */
 
-static double rt_now(void *ctx) { return (double)solo_now((ew_solo *)ctx) / 1000.0; }
+static uint32_t rt_now_ms(void *ctx) { return solo_now((ew_solo *)ctx); }
 static void *rt_raw(void *ctx, void *p, size_t n) { ew_solo *s = (ew_solo *)ctx; return s->c.alloc(s->c.ctx, p, n); }
 static void rt_unload(void *ctx, const char *buf) { (void)ctx; (void)buf; }
 
@@ -492,7 +499,7 @@ static void stop_app(ew_solo *s)
 {
     rt *old;
 
-    store_save(s);
+    store_save(s, 1);
     solo_lock(s);
     old = s->rt;
     s->rt = NULL;
@@ -510,6 +517,7 @@ static void stop_app(ew_solo *s)
     s->store = NULL;
     s->store_len = 0;
     s->store_dirty = 0;
+    s->store_failed = 0;
     s->nsub = 0;
     s->nh = 0;
     s->sample_due = 0;
@@ -628,15 +636,15 @@ static void start_app(ew_solo *s)
     store_load(s, s->def->id);
     limit = s->def->heap_limit != 0 ? s->def->heap_limit : s->info.app_max;
     memset(&pl, 0, sizeof(pl));
+    memset(&lim, 0, sizeof(lim));
     pl.ctx = s;
-    pl.now = rt_now;
+    pl.now_ms = rt_now_ms;
     pl.send = rt_send;
     pl.load = rt_file;
     pl.unload = rt_unload;
     pl.raw_alloc = rt_raw;
     lim.mem_limit = limit;
     lim.instr_limit = s->c.instr_limit != 0 ? s->c.instr_limit : RT_DEFAULT_INSTR_LIMIT;
-    lim.time_limit_s = 0.0;
     s->fail[0] = '\0';
     solo_logf(s, "app %s %s: starting; it can have %u KB of memory, this device can give %u KB", s->def->id, s->def->version, (unsigned)(limit / 1024u), (unsigned)(s->info.app_max / 1024u));
     r = rt_new(&pl, &lim, 0);
@@ -685,7 +693,7 @@ static void turn_end(ew_solo *s)
     if (s->rt == NULL) {
         return;
     }
-    store_save(s);
+    store_save(s, 0);
     rt_stats_get(s->rt, &st);
     solo_lock(s);
     s->info.used = st.mem_used;

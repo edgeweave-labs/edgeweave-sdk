@@ -16,10 +16,10 @@ int ew_fg_is_home(const ew_system *s, const char *id)
 
 /* ---- rt_platform（核心要的東西，全由系統層轉給平台） */
 
-static double rt_now(void *ctx)
+static uint32_t rt_now_ms(void *ctx)
 {
     ew_system *s = (ew_system *)ctx;
-    return (double)s->p.now_ms(s->p.ctx) / 1000.0;
+    return s->p.now_ms(s->p.ctx);
 }
 
 static int rt_load(void *ctx, const char *relpath, const char **buf, size_t *len, const char **why)
@@ -108,7 +108,7 @@ void ew_fg_stop(ew_system *s)
 {
     rt *old;
 
-    ew_store_flush(s);                      /* 這個 app 的 weave.store 改過還沒存的先存好 */
+    ew_store_flush(s, 1);                   /* 這個 app 的 weave.store 改過還沒存的先存好 */
     ew_blob_session_end(s);                 /* its blobs and its recording go with it (the generation is still its own) */
     ew_lock(s);
     old = s->rt;
@@ -350,15 +350,17 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
     ew_store_load(s, def);
     ew_app_minute_arm(s);
     heap = ew_fg_heap_limit(s, def);
+    memset(&pl, 0, sizeof(pl));
+    memset(&lim, 0, sizeof(lim));
     pl.ctx = s;
-    pl.now = rt_now;
+    pl.now_ms = rt_now_ms;
     pl.send = ew_apphost_send;
     pl.load = rt_load;
     pl.unload = rt_unload;
     pl.raw_alloc = rt_alloc;
     lim.mem_limit = heap;
     lim.instr_limit = s->p.instr_limit != 0 ? s->p.instr_limit : EW_SYS_DEFAULT_INSTR_LIMIT;
-    lim.time_limit_s = 0.0;                 /* 裝置沒有可靠的每 task CPU 時間，用指令數 */
+                                            /* no time_limit_s：裝置沒有可靠的每 task CPU 時間，用單位數 */
     s->fg_def = def;                        /* rt_new 載入內建 Lua 檔不會用到它，但 app 的 main.lua 載入時（init 之後）會 */
     r = rt_new(&pl, &lim, 0);
     if (r == NULL || rt_init_error(r) != NULL) {
@@ -505,7 +507,7 @@ void ew_fg_after_turn(ew_system *s)
     } else {
         after_turn_inner(s);
     }
-    ew_store_flush(s);                      /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
+    ew_store_flush(s, 0);                   /* 這一輪裡 weave.store.set 改的，一輪結束才寫進持久的 kv（同一輪改十個鍵只寫一次） */
 }
 
 /* 把 Hub 上的 app 借這塊螢幕送來的最後一張畫面變成前景 */

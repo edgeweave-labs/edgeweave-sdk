@@ -181,7 +181,7 @@ static int advance_of(const ew_font *f, uint32_t cp, unsigned *missing)
     return cp >= 0x2E80u ? (int)f->px : (int)f->px / 2;
 }
 
-/* ---- 斷行（和 sim/raster.py 的 wrap_lines 同一套規則；寬度用字距相加） */
+/* ---- 斷行（和平台 hostnode/raster.py 的 wrap_lines 同一套規則；寬度用字距相加） */
 
 typedef struct {
     ew_line *lines;

@@ -118,6 +118,9 @@ void ew_blob_seal(ew_system *s, ew_blob *b, uint32_t len)
 {
     uint8_t *smaller;
 
+    if (b->state != BLOB_FILLING) {                      /* only the one that fills a blob seals it, once: an entry that is free again, or one an app already holds, is not his any more */
+        return;
+    }
     if (len > b->cap) {
         len = b->cap;
     }
@@ -278,7 +281,7 @@ void ew_blob_session_end(ew_system *s)
 {
     unsigned i;
 
-    ew_mic_drop(s);                                      /* a recording of this session goes with it */
+    ew_mic_drop(s);                                      /* a recording of this session goes with it (each of the three leaves what another session started alone) */
     ew_speaker_drop(s);                                  /* and so does a playback (its bytes are not in the table any more, but they are this session's) */
     ew_camera_drop(s);                                   /* and so does a camera shot (and its picture) */
     ew_lock(s);
