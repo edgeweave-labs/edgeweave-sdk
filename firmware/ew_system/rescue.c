@@ -8,11 +8,25 @@
 
 #include "ew_sys_priv.h"
 
+/* The first seconds after the boot are over, with no hold going on: then they are over for this boot. Said once and kept (rescue_done), because now_ms comes round after 49.7 days and shows a time
+ * inside them again. */
+static int window_over(ew_system *s, uint32_t now)
+{
+    if (s->vold_t == 0u && (uint32_t)(now - s->boot_ms) > s->p.shell->keys.rescue_window_ms) {
+        s->rescue_done = 1;
+        return 1;
+    }
+    return 0;
+}
+
 void ew_rescue_key(ew_system *s, int pkey, int code, uint32_t t)
 {
     const ew_keys *keys = &s->p.shell->keys;
 
     if (keys->rescue_pkey < 0 || pkey != keys->rescue_pkey || s->rescue_done) {
+        return;
+    }
+    if (window_over(s, t)) {
         return;
     }
     if (code == EW_KEY_DOWN && (uint32_t)(t - s->boot_ms) <= keys->rescue_window_ms) {
@@ -41,12 +55,19 @@ static void trigger(ew_system *s)
     }
 }
 
+/* `now` is the time the caller has, and the caller is a step of the ui task that took it when it began: the key may have gone down after that (the input task writes when), so the difference is
+ * a signed one. Taken as unsigned, a key that went down during a busy step had been held for 49 days at the end of that step, and a tap right after the boot switched the device to its factory image. */
 void ew_rescue_step(ew_system *s, uint32_t now)
 {
     const uint32_t t = s->vold_t;
 
-    if (t != 0 && !s->rescue_done && (uint32_t)(now - t) >= s->p.shell->keys.rescue_hold_ms) {
+    if (s->rescue_done || s->p.shell->keys.rescue_pkey < 0) {
+        return;
+    }
+    if (t != 0 && (int32_t)(now - t) >= 0 && (uint32_t)(now - t) >= s->p.shell->keys.rescue_hold_ms) {
         trigger(s);
+    } else if (t == 0) {
+        (void)window_over(s, now);
     }
 }
 
