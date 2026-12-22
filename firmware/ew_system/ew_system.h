@@ -337,6 +337,8 @@ int ew_system_lock_clock_paused(ew_system *s);
 void ew_system_timer_wake(ew_system *s);
 void ew_system_lock_redraw(ew_system *s);
 int ew_system_busy(ew_system *s);
+/* When the last input was posted (now_ms; 0 = none since the boot): a finger, a key, or one that came over the debug line. "Is somebody using it" is asked with this and not with what the board's pins saw. Any task. */
+uint32_t ew_system_input_ms(ew_system *s);
 unsigned ew_system_lock_ticks(const ew_system *s);
 /* 互動延遲（電源紀錄的 lat，契約 PowerRecord.lat）：take 取走自上一次成功回報以來的直方圖（沒送成功的下一次會連同新量的一起帶）；commit 在 woke 送出之後呼叫，歸零。任何 task 都可以呼叫。 */
 void ew_system_latency_take(ew_system *s, node_lat_record *out);

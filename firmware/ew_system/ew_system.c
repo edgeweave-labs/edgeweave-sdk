@@ -300,6 +300,16 @@ int ew_system_busy(ew_system *s)
     return ew_system_queued(s) || s->wake_req != s->wake_done;
 }
 
+uint32_t ew_system_input_ms(ew_system *s)
+{
+    uint32_t t;
+
+    ew_lock(s);
+    t = s->input_ms;
+    ew_unlock(s);
+    return t;
+}
+
 unsigned ew_system_lock_ticks(const ew_system *s)
 {
     return s->lock_ticks;
@@ -853,9 +863,10 @@ static void lat_record(ew_system *s, int kind, uint32_t t_in, uint32_t t_pop, co
     ew_latency_add_interaction(&s->latency, kind, t_in, after->t_draw, after->t_start, after->t_end);
     ew_latency_add_why(&s->latency, kind, why_class);
     ew_unlock(s);
+    /* render is 0 when the picture was there before the event was taken: HOME stopped a busy turn and home was opened at its end */
     ew_logf(s, "lat kind=%s in=%u drawn=%u epd_start=%u epd_end=%u total=%u mode=%s why=%s area=%u%% debt=%u pop=%u wait=%u render=%u queue=%u epd=%u", kind_names[kind], (unsigned)t_in,
             (unsigned)after->t_draw, (unsigned)after->t_start, (unsigned)after->t_end, (unsigned)(after->t_end - t_in), after->partial ? "partial" : (after->fast ? "full_fast" : "full"),
-            node_refresh_why_name(after->why), after->area_pct, after->ghost, (unsigned)t_pop, (unsigned)(t_pop - t_in), (unsigned)(after->t_draw - t_pop), (unsigned)(after->t_start - after->t_draw),
+            node_refresh_why_name(after->why), after->area_pct, after->ghost, (unsigned)t_pop, (unsigned)(t_pop - t_in), (unsigned)((int32_t)(after->t_draw - t_pop) > 0 ? after->t_draw - t_pop : 0u), (unsigned)(after->t_start - after->t_draw),
             (unsigned)(after->t_end - after->t_start));
 }
 
