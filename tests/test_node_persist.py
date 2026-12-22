@@ -377,5 +377,29 @@ class TheTimingOfAPresentIsLogged(Base):
         self.assertRegex(lines[0], r"^epd persist: \d+ bytes snapshot=\d+ms write=\d+ms rc=0$")
 
 
+class TheRamOutlivesThePause(unittest.TestCase):
+    """A node that stays awake does not sleep between two rounds, it waits: the picture in RAM is still the one on the panel. It was read back from the store all the same, which on a board that keeps no
+    picture is an empty page, and the offline marker of the third failed round put that page on the panel."""
+
+    def rounds(self, deep):
+        n = Node()
+        self.addCleanup(n.close)
+        n.ask("deep %d" % deep, "deep")
+        n.proc.stdin.write("fail_fb 1000\n")                            # no store for the picture (this command answers nothing)
+        n.boot()
+        n.show(rect(10, 20, 30, 20))
+        self.assertEqual(n.ask("px 20 30", "px")[-1]["v"], 1)
+        presents = []
+        for _ in range(4):
+            presents += kinds(n.ask("cycle", "cycle"), "present")
+        return n.ask("px 20 30", "px")[-1]["v"], len(presents)
+
+    def test_the_offline_marker_goes_on_the_picture_that_is_there(self):
+        self.assertEqual(self.rounds(0), (1, 1))                        # one refresh, for the marker
+
+    def test_a_node_that_really_slept_has_only_its_store(self):
+        self.assertEqual(self.rounds(1)[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

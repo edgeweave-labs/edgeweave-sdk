@@ -18,6 +18,8 @@
  *   hook_show <hex>         when the next write of "fb" starts, a show happens (a present racing the flush)
  *   step <ms>               the fake clock advances this much on every read
  *   no_room                 the next boot gives the node only width*height bytes
+ *   deep <0|1>              the next boot is a node that sleeps between two rounds (1), its RAM gone afterwards, or one that stays awake (0, the default)
+ *   px <x> <y>              one pixel of the framebuffer
  *   quit
  */
 #include <stdio.h>
@@ -39,7 +41,7 @@ static node N;
 static uint8_t *FB;
 static size_t fb_bytes;
 static entry STORE[MAXKEYS], AT_PRESENT[MAXKEYS];
-static int have_at_present, lock_depth, fail_fb, no_room, in_hook;
+static int deep, have_at_present, lock_depth, fail_fb, no_room, in_hook;
 static uint32_t clock_ms, step_ms = 1u;
 static int gets_fb, puts_fb, puts_state, puts_mark, presents;
 static char hook_hex[8192];
@@ -185,7 +187,8 @@ static void boot(void)
     cfg.board = &EDGEWEAVE_BOARD;
     cfg.name = "persist-test";
     cfg.token = "";
-    cfg.awake_forever = 1;
+    cfg.deep = deep;
+    cfg.awake_forever = !deep;
     cfg.fw_version = "persist-test";
     memset(&plat, 0, sizeof(plat));
     plat.net_connect = p_connect; plat.net_send = p_send; plat.net_recv = p_recv; plat.net_close = p_close;
@@ -258,6 +261,13 @@ int main(void)
             int rc = node_run_cycle(&N);
 
             jbegin("cycle"); printf(",\"rc\":%d", rc); jend();
+        } else if (sscanf(line, "deep %d", &deep) == 1) {
+            jbegin("deep"); jend();
+        } else if (strncmp(line, "px ", 3) == 0) {
+            int x = 0, y = 0;
+
+            (void)sscanf(line + 3, "%d %d", &x, &y);
+            jbegin("px"); printf(",\"v\":%d", FB[y * EDGEWEAVE_BOARD.scene.width + x]); jend();
         } else if (strcmp(line, "compare") == 0) {
             entry *fb = find(STORE, "fb", 0);
             size_t pk = packed_bytes(), led = node_ghost_bytes(&N.ghost);

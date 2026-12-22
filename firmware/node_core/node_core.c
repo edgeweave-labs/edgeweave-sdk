@@ -4299,13 +4299,19 @@ static int holding(node *n)
     return n->hold_until != 0u && (int32_t)(n->hold_until - now(n)) > 0;
 }
 
+/* Between two rounds this node sleeps, and a sleep is a restart: what is in RAM is gone. The other nodes only wait. */
+static int sleeps(const node *n)
+{
+    return n->cfg.deep && !n->cfg.awake_forever;
+}
+
 /* 螢幕亮著就不收尾這一輪（cfg.battery_mode，owner 裁示 R10）：連線與 app 一直開著（觸控、畫面、RPC 照常流動），不深睡；
  * 螢幕一滅（閒置到時或 off）才收尾，之後照常睡。和供電來源無關：USB 的 SOF 會因主機自動 suspend 而時有時無，
  * 「有沒有 USB」不能決定螢幕亮著時睡不睡（2026-11-21 真機：插著 USB 也每輪重連、畫面不動）。
  * 電池與 USB 的差別只剩閒置永不（0）在電池上封頂（node_idle_effective_s）。 */
 static int screen_hold_active(const node *n)
 {
-    return n->cfg.battery_mode && n->cfg.deep && !n->cfg.awake_forever && n->plat.screen_is_on != NULL &&
+    return n->cfg.battery_mode && sleeps(n) && n->plat.screen_is_on != NULL &&
            n->plat.screen_is_on(n->plat.ctx);
 }
 
@@ -4498,7 +4504,7 @@ static int node_cycle_once(node *n)
         unlock_(n);
     }
     lock_(n);
-    if (n->cfg.deep && !n->cfg.awake_forever && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
+    if (sleeps(n) && publish_woke(n, reason) != 0) {   /* failures／offline 是「連上之前」的值 */
         n->fail_code = WEAVE_FAILCODE_LINK_LOST;
         n->fail_step = WEAVE_FAILSTEP_LINK;
         unlock_(n);
@@ -4696,7 +4702,7 @@ sleep_now:
     n->result.offline = n->offline;
     /* 有線待命（A）：USB 接著就不要深睡——深睡時原生 USB 消失，host 無從喚醒。
      * 改在這裡等序列魔術字／按鈕；USB 離開才照原本的間隔深睡。 */
-    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
+    if (sleeps(n) && n->plat.wired_present != NULL && n->plat.wired_wait != NULL &&
         n->plat.wired_present(n->plat.ctx)) {
         logf_(n, "wired standby: usb present, not deep sleeping");
         /* SOF 暫時消失（最常見：host 把閒置序列埠 suspend）不要立刻深睡，否則桌上插著線
@@ -4745,7 +4751,7 @@ sleep_now:
     /* 螢幕待命：這一輪結束了（連線中途斷了、連不上），但螢幕還亮著——使用者正看著，不能就這樣深睡把螢幕關掉（USB 的 SOF 掉了也一樣）。
      * 留在這裡等：觸控、按鈕、新的 BLE link 叫醒就再跑一輪；定時 check-in 到了也自己再跑一輪（重連；失敗照退避，不緊密迴圈）；
      * 螢幕滅了（閒置到時，平台在 wired_wait 裡顧）才睡。 */
-    if (n->cfg.deep && !n->cfg.awake_forever && n->plat.wired_wait != NULL && screen_hold_active(n)) {
+    if (sleeps(n) && n->plat.wired_wait != NULL && screen_hold_active(n)) {
         const uint32_t standby_start = now(n);
         const uint32_t due_s = standby_due_s(n);
 
@@ -4767,7 +4773,11 @@ sleep_now:
     }
     (void)node_persist_flush(n);             /* RAM does not survive a deep sleep: the picture and its ledger go to the store first */
     n->plat.deep_sleep(n->plat.ctx, n->result.sleep_seconds);
-    n->fb_live = 0;                          /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原 */
+    if (sleeps(n)) {
+        lock_(n);
+        n->fb_live = 0;                      /* 裝置上不會返回；主機版返回就是「睡過一覺」：下一輪照新開機從存檔還原。不睡的節點只是等了一下，RAM 裡的還是面板上的畫面 */
+        unlock_(n);
+    }
     return 0;
 }
 
