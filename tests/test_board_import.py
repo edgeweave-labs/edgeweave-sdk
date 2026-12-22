@@ -1,0 +1,103 @@
+"""What a board profile may hold (contract/boardprofile.py) and that the file an import saves is the one that was validated (contract/boardlib.py)."""
+import json
+import re
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+import contract
+from contract import boardlib as lib, boardprofile as bp
+
+HEAD = 'id = "x1"\nname = "x"\nchip = "none"\n'
+CAP = '\n[[capability]]\nid = "t"\nkind = "sense.temperature"\n'
+# The string of `source` ends in a line that looks like the field `status`. Whoever replaces that line moves the end of the string, and what was the text of `revision` becomes fields.
+MOVED = HEAD + 'source = """\nstatus = """\nrevision = """\nhomepage = "javascript:alert(1)"\nstatus = "draft"\nrevision = """\n# """\n' + CAP
+
+
+def screen(**spec):
+    s = {"width": 200, "height": 100, "palette": ["white", "black"], "font_tiers": ["small"], "max_elements": 4, "max_mask_bytes": 50, "refresh": "fast", "sleepy": False}
+    s.update(spec)
+    return {"id": "s", "kind": "display.scene", "spec": s}
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ew-board-import-")
+        self.addCleanup(d.cleanup)
+        self.mine = Path(d.name)
+
+    def put(self, text, **kw):
+        return lib.import_text(text, [(self.mine, lib.MINE)], self.mine, **kw)
+
+    def saved(self, model):
+        return tomllib.loads((self.mine / (model + ".toml")).read_text(encoding="utf-8"))
+
+    def test_what_is_saved_is_what_was_validated_and_the_status(self):
+        self.assertEqual(lib.check_text(MOVED)[1], [])
+        self.put(MOVED)
+        self.assertEqual(self.saved("x1"), {**tomllib.loads(MOVED), "status": "draft"})
+        self.assertNotIn("homepage", self.saved("x1"))
+
+    def test_the_same_for_the_id(self):
+        text = 'name = "x"\nchip = "none"\nsource = """\nid = """\nrevision = """\nhomepage = "javascript:alert(1)"\nrevision = """\n# """\nid = "x1"\n' + CAP
+        self.put(text, model_id="x2")
+        self.assertEqual(self.saved("x2"), {**tomllib.loads(text), "id": "x2", "status": "draft"})
+
+    def test_a_line_in_a_text_is_not_the_field(self):
+        text = HEAD + 'source = """\nstatus = "verified"\n"""\nstatus = "verified"  # mine\n' + CAP
+        self.put(text)
+        self.assertEqual(self.saved("x1"), {**tomllib.loads(text), "status": "draft"})
+        self.assertIn('status = "draft"  # mine', (self.mine / "x1.toml").read_text(encoding="utf-8"))
+
+    def test_an_edit_that_cannot_be_made_is_refused_and_nothing_is_saved(self):
+        with self.assertRaises(lib.LibraryError) as cm:
+            self.put(HEAD + "status = \'\'\'\ndraft\'\'\'\n" + CAP)
+        self.assertIn(cm.exception.code, ("edit_failed", "invalid"))
+        self.assertEqual(list(self.mine.iterdir()), [])
+
+    def test_a_name_with_a_line_feed_behind_it_is_no_name(self):
+        for text, kw in ((HEAD.replace('"x1"', '"x1\\n"') + CAP, {}), (HEAD + CAP, {"model_id": "x1\n"})):
+            with self.subTest(kw), self.assertRaises(lib.LibraryError):
+                self.put(text, **kw)
+        self.assertEqual(list(self.mine.iterdir()), [])
+
+
+class RuleTests(unittest.TestCase):
+    def codes(self, *caps):
+        return [(p["path"], p["code"]) for p in bp.validate({"id": "x", "name": "x", "chip": "none", "capability": list(caps)})]
+
+    def test_every_pattern_ends_where_the_text_ends(self):
+        """`$` of Python also matches before a line feed at the end; in the schema it says the end."""
+        patterns = re.findall(r'"pattern": "((?:[^"\\]|\\.)*)"', bp.SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertGreater(len(patterns), 5)
+        for p in patterns:
+            self.assertNotIn("$", json.loads('"%s"' % p)[:-1], p)                      # only at the end: that is what check_schema translates
+        node = {"type": "string", "pattern": "^[a-z]+$"}
+        self.assertEqual(bp.check_schema("abc", node, node), [])
+        self.assertEqual([x["code"] for x in bp.check_schema("abc\n", node, node)], ["pattern"])
+
+    def test_a_screen_has_a_size_and_colours_and_its_picture_fits_into_a_message(self):
+        self.assertEqual(self.codes(screen()), [])
+        self.assertEqual(self.codes(screen(width=1000, height=1000)), [])
+        at = "capability[0].spec."
+        for spec, want in ((dict(width=0), [(at + "width", "min")]), (dict(height=-1), [(at + "height", "min")]), (dict(width=5000, height=1), [(at + "width", "max")]),
+                           (dict(palette=[]), [(at + "palette", "min_items")]), (dict(palette=["white"] * 257), [(at + "palette", "max_items")]),
+                           (dict(width=1001, height=1000), [(at + "pixels", "max")])):
+            with self.subTest(str(spec)[:60]):
+                self.assertEqual(self.codes(screen(**spec)), want)
+
+    def test_a_board_has_at_most_64_capabilities(self):
+        caps = [{"id": "t%d" % i, "kind": "sense.temperature"} for i in range(65)]
+        self.assertEqual(self.codes(*caps[:64]), [])
+        self.assertEqual(self.codes(*caps), [("capability", "max_items")])
+
+    def test_the_limits_are_asked_the_same_way_for_a_declaration(self):
+        self.assertEqual(contract.checker().limits("display.scene", screen()["spec"]), [])
+        self.assertEqual(contract.checker().limits("display.scene", screen(width=0)["spec"]), [("width", "min", {"min": 1, "got": 0})])
+        self.assertEqual(contract.checker().limits("sense.temperature", {}), [])
+        self.assertEqual(contract.checker().limits("plugin.kind", {"width": 0}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

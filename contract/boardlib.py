@@ -16,7 +16,7 @@ from contract import boardprofile as bp
 
 BUILTIN, MINE = "builtin", "mine"                      # origin names of the platform's own folder and of my models
 MAX_BYTES = 256 * 1024
-SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+SAFE_ID = re.compile(r"[a-z0-9][a-z0-9._-]*\Z")
 
 
 class LibraryError(Exception):
@@ -127,26 +127,38 @@ _TABLE = re.compile(r"^\s*\[")
 
 def set_top_level(text, key, value_toml):
     """Set a top-level `key = <value_toml>` in TOML text: replace the line (its trailing comment stays), or add the line after the
-    last top-level line. The caller checks the result by parsing it."""
+    last top-level line. The result says what the text said and nothing else than this key has changed; LibraryError('edit_failed') when no line does that.
+
+    A line that looks like the key may be part of a multi-line string, and replacing it there moves the end of that string: what was text becomes fields. So every edit is read
+    back and compared as a whole, and the first one that changes only this key is taken."""
+    old, _ = bp.parse_toml(text)
+    want, _ = bp.parse_toml("%s = %s" % (key, value_toml))
+    if old is not None and want is not None:
+        for new in _edits(text, key, value_toml):
+            if bp.parse_toml(new)[0] == {**old, **want}:
+                return new
+    raise LibraryError("edit_failed", key=key)
+
+
+def _edits(text, key, value_toml):
+    """The places where the key may go: every line that looks like it, behind the last top-level line, the very beginning (always top level)."""
     lines = text.split("\n")
     end = next((i for i, l in enumerate(lines) if _TABLE.match(l)), len(lines))
     pat = re.compile(r"^(\s*%s\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^#\n]*?)(\s*(?:#.*)?)$" % re.escape(key))
     for i in range(end):
         m = pat.match(lines[i])
         if m:
-            lines[i] = m.group(1) + value_toml + (m.group(3) if m.group(3).strip() else "")
-            return "\n".join(lines)
+            yield "\n".join(lines[:i] + [m.group(1) + value_toml + (m.group(3) if m.group(3).strip() else "")] + lines[i + 1:])
     at = end
     while at > 0 and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")):
         at -= 1
-    lines.insert(at, "%s = %s" % (key, value_toml))
-    return "\n".join(lines)
+    for i in (at, 0):
+        yield "\n".join(lines[:i] + ["%s = %s" % (key, value_toml)] + lines[i:])
 
 
 def _edited(text, key, value, toml_value):
     new = set_top_level(text, key, toml_value)
-    data, problems = bp.parse_toml(new)
-    if problems or data.get(key) != value:
+    if bp.parse_toml(new)[0].get(key) != value:
         raise LibraryError("edit_failed", key=key)
     return new
 
@@ -212,6 +224,9 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
     keep = trust_status and data.get("status") == "verified" and not data.get("todo")
     status = "verified" if keep else "draft"
     text = _edited(text, "status", status, _quote(status))
+    problems = check_text(text)[1]                       # the last word is about the text that is saved, not the one that came in
+    if problems:
+        raise LibraryError("invalid", problems)
     _write(dest, text if text.endswith("\n") else text + "\n")
     return {"id": mid, "path": str(dest), "status": status, "todo_count": len(data.get("todo") or []), "replaced": exists}
 

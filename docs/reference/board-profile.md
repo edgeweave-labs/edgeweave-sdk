@@ -38,7 +38,7 @@ platform ignores them).
 | `i2c_scan` | array of tables | no | `[[i2c_scan]]` with `name`, `sda`, `scl`: I2C pin pairs the firmware scans at boot. | `firmware/tools/gen_board.py` |
 | `firmware` | table | no | What the firmware build cannot work out from the chip and the memory sizes: see [`[firmware]`](#firmware). | `firmware/tools/board_build.py` |
 | `device` | table | no | What `weave device` needs to build, flash and back up a real board: see [`[device]`](#device). A board without a firmware (a simulated or a host board) has none. | `weave device ...` |
-| `capability` | array of tables | yes, at least one | What the board can do. | simulated devices, deploy checks, workbench |
+| `capability` | array of tables | yes, 1 to 64 | What the board can do. The numbers of a screen have limits (`[capability."display.scene".limits]` in `contract/capabilities.toml`): each side 1 to 4096, 1,000,000 pixels together, 1 to 256 colours. | simulated devices, deploy checks, workbench |
 
 ### `[device]`
 

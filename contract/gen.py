@@ -47,6 +47,7 @@ def parse_capabilities(raw_caps):
             "local": cap.get("local", False) is True,       # 只有裝置上的系統層提供，不宣告給 Hub
             "permission": cap["permission"],
             "spec": dict(cap.get("spec", {})),
+            "limits": {f: list(v) for f, v in cap.get("limits", {}).items()},
             "data": data,
             "methods": methods,
         }
@@ -95,6 +96,9 @@ def find_problems(c):
             problems.append("%s：permission %r 不在 [permissions] 裡" % (kind, cap["permission"]))
         for f, t in cap["spec"].items():
             need(t, "%s.spec.%s" % (kind, f))
+        for f, v in cap.get("limits", {}).items():
+            if (f not in cap["spec"] and f != "pixels") or len(v) != 2 or not all(isinstance(x, int) for x in v) or v[0] > v[1]:
+                problems.append("%s.limits.%s: a field of the spec (or pixels) with [least, most]" % (kind, f))
         for d, dd in cap["data"].items():
             need(dd["type"], "%s.data.%s" % (kind, d))
         for m, md in cap["methods"].items():

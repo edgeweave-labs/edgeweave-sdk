@@ -89,6 +89,7 @@ permission = "control"                       # one of the classes in [permission
 | `summary`, `label` | Free text. `summary` appears in `api.md`; `label` (used by plugins) is the name shown in the workbench and in install plans. |
 | `permission` | The permission class every call and every subscription of this kind is checked against. |
 | `spec` | Fixed facts a node states in its capability announcement: `width`, `palette`, `max_elements`, ... Apps read them from `obj.spec` and use them to choose a layout; they never hard-code a board. A `spec` field may be optional (`int?`): a node that does not declare it simply does not have the feature. |
+| `limits` | The least and the most of a `spec` field (`width = [1, 4096]`; for a list, of its entries; `pixels` is width × height). The board profile check and the Hub ask them (`Checker.limits`): a capability outside its limits is refused, the other ones of the device are not. Narrowing a limit can refuse a device that is out there, so look at every known board first. |
 | `methods` | Calls: `args` in, `result` out. The order of `args` is the positional order in the Lua call. |
 | `data` | Data points: the node publishes them on its own; each has a `type` and an optional `unit`. Apps subscribe with `obj:on("name", fn)`. |
 
