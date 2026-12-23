@@ -23,7 +23,7 @@ platform ignores them).
 
 | field | type | required | meaning | used by |
 | --- | --- | --- | --- | --- |
-| `id` | text, `^[a-z0-9][a-z0-9._-]*$`, up to 64 | yes | The model id. It is also the file name (`<id>.toml`) and what `weave sim`, `weave device build` and the workbench call the model. | everything |
+| `id` | text, `^[a-z0-9][a-z0-9._-]*$`, up to 64 | yes | The model id. It is also the file name (`<id>.toml`) and what `weave device build` and the workbench call the model. | everything |
 | `name` | text, 1–80 | yes | Name shown to people. | workbench, `weave board list` |
 | `chip` | text, `^[a-z0-9_-]+$` | yes | Chip family: `esp32s3`, `esp32c6`, ... `host` marks a service node that runs on the computer (it is started with the simulated devices and used as a stand-in for capabilities), `none` a made-up simulated board. | pre-install simulation check, workbench field, firmware builds |
 | `flash_mb`, `psram_mb` | integer 0–4096 | no | Memory sizes in MB (0 when not applicable). A generated build takes the flash size, the partition table and the support level of the board from them ([board-support.md](../design/board-support.md)). | `firmware/tools/board_build.py`, the system layer |

@@ -29,11 +29,13 @@ ABS = re.compile(r"https://github\.com/edgeweave-labs/[A-Za-z0-9_.-]+(?:\.git|/[
 SPAN = re.compile(r"`([^`\n]*?weave\s+[^`\n]*?)`")
 FENCE = re.compile(r"^\s*(```|~~~)")
 # Mirrors the verbs of the platform's cli/main.py (plus its plugins' stable
-# ones); the SDK's own documents only ever name these.
+# ones); the SDK's own documents only ever name these. There is no `sim`
+# verb, so it stays out: allowing it would hide a document that teaches a
+# command the open-source release does not have.
 WEAVE_VERBS = {
     "app", "ble-bridge", "board", "config", "deploy", "device", "doctor",
     "fetch", "hub", "icon", "image", "launch", "plugins", "pool", "service",
-    "set", "shot", "show", "sim", "ui", "vibe",
+    "set", "shot", "show", "ui", "vibe",
 }
 FIXED_SUBS = {
     "app": {"run", "new", "pack", "install", "remove", "rollback", "on", "test"},

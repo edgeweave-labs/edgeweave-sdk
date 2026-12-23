@@ -22,9 +22,10 @@ There is no release yet and interfaces still change, so pin a commit.
 You need Linux, `git`, `gcc`, `g++`, `make`, Python 3.11 or newer and Pillow. On Debian or Ubuntu:
 
 ```sh
-sudo apt install build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation
+sudo apt install git
 git clone --recurse-submodules https://github.com/edgeweave-labs/edgeweave-sdk.git
 cd edgeweave-sdk
+sudo tools/outsider-deps.sh   # the system packages above, from one list
 make          # generated contract files, the renderer and the app runtime
 make test     # no Hub, no board and no platform needed
 ```

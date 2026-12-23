@@ -1,4 +1,6 @@
-# Outsider route: a stranger's first run, on every push.
+# Outsider route: a stranger's first run, on every push to main and every pull
+# request. A pull request from a branch of this same repository runs once (as
+# the pull request, not also as the push).
 #
 # Clean Debian 13 and Ubuntu 24.04 containers follow the README word for word:
 # install, `make`, the documented commands and links, then `make test`. No
@@ -6,13 +8,17 @@
 # exact commit (no floating tags).
 name: outsider-route
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   outsider:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -25,13 +31,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: recursive
+      # The checkout belongs to another user in this container, and git
+      # refuses to work in such a folder; register this folder so the tests
+      # that read git can run. Only this folder: nothing else on the machine.
+      - name: Let git work in the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # The same file the README tells a newcomer to run: one install list.
       - name: Install what the README lists
-        run: |
-          set -eu
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation ca-certificates
-          python3 --version
+        run: ./tools/outsider-deps.sh
       - name: make (runtime only, no test drivers)
         run: make
       - name: documents teach only commands that exist and link nowhere a stranger cannot open

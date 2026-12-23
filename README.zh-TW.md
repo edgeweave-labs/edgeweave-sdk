@@ -10,9 +10,10 @@ EdgeWeave 讓小裝置分享自己的能力。裝置告訴 **Hub** 自己有什�
 目前還沒有正式版，介面仍會改，請固定用某一個提交。裝置系統層在 ESP32-S3 板子上實際跑過；其他 ESP32 系列只確認能編譯與連結，還沒上實機。
 
 ```sh
-sudo apt install build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation
+sudo apt install git
 git clone --recurse-submodules https://github.com/edgeweave-labs/edgeweave-sdk.git
 cd edgeweave-sdk
+sudo tools/outsider-deps.sh   # 系統套件，都寫在這一個檔案裡
 make              # 契約產生檔、渲染器、App 執行環境
 make test         # SDK 自己的測試，不需要 Hub、板子或平台
 ```
