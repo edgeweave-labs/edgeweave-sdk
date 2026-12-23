@@ -1,5 +1,6 @@
 # EdgeWeave SDK: contract, portable device-firmware core, scene renderer, app runtime, generic device system layer.
-# `make` builds what the SDK itself owns; `make test` runs the SDK's own tests (no Hub, no board, no platform needed).
+# `make` builds what running needs (generated files, the renderer, the runtime, the shared libraries); the C test drivers
+# stay for `make test`. `make test` runs the SDK's own tests (no Hub, no board, no platform needed).
 #
 # Output goes to $(BUILD) (default: ./build). A downstream repository that pins this one as the submodule deps/edgeweave-sdk builds the shared
 # pieces with `make -C deps/edgeweave-sdk BUILD=<its build dir> ...` (see mk/fw.mk for the rules a board or product reuses); the Python modules
@@ -15,15 +16,18 @@ export PYTHONDONTWRITEBYTECODE := 1
 SYS_PURE = ew_power:power_policy ew_swipe:ew_swipe ew_latency:ew_latency ew_pivot:ew_pivot ew_panic:panic_record ew_triallog:ew_triallog ew_debugmode:ew_debugmode ew_usbdbg:ew_usbdbg ew_powerlog:powerlog ew_keyroute:keyroute ew_inbox:ew_inbox ew_wifi:wifi_level ew_wifisel:wifi_select ew_wifistore:wifi_store ew_netroute:net_route ew_wifiwait:wifi_wait ew_cellmodem:cell_modem ew_cellframe:cell_frame
 SYS_PURE_LIBS = $(foreach p,$(SYS_PURE),$(if $(wildcard firmware/ew_system/$(word 2,$(subst :, ,$(p))).c),$(BUILD)/lib$(word 1,$(subst :, ,$(p))).so))
 
-.PHONY: all gen test clean check-clean check-docs matrix emulate
+.PHONY: all gen test clean check-clean check-docs check-outsider-route matrix emulate
 
-all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-persist-lit-test $(BUILD)/fw/node-panel-test $(BUILD)/fw/recent-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/save-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/rt-scheduler-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/compat-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS) $(BUILD)/fw/node-refresh-order-test $(BUILD)/fw/node-shown-test
+# The test-only C drivers (also the two that need a C++ compiler): `make` never builds them, `make test` does.
+TESTBINS = $(BUILD)/fw/node-persist-test $(BUILD)/fw/node-persist-lit-test $(BUILD)/fw/node-panel-test $(BUILD)/fw/recent-test $(BUILD)/fw/node-crash-test $(BUILD)/fw/node-trial-test $(BUILD)/fw/node-audio-test $(BUILD)/fw/node-sensor-test $(BUILD)/fw/node-debug-test $(BUILD)/fw/node-auth-test $(BUILD)/fw/node-caps-test $(BUILD)/fw/blob-test $(BUILD)/fw/install-test $(BUILD)/fw/save-test $(BUILD)/fw/icons-embed-test $(BUILD)/fw/lua-flash-test $(BUILD)/fw/solo-test $(BUILD)/fw/rt-scheduler-test $(BUILD)/fw/borrow-net-test $(BUILD)/fw/chrome-test $(BUILD)/fw/rescue-test $(BUILD)/fw/ble-gatt-test $(BUILD)/fw/compat-test $(BUILD)/fw/sha256-test $(BUILD)/fw/touch-cal-test $(BUILD)/fw/ncbor-test $(BUILD)/fw/node-refresh-order-test $(BUILD)/fw/node-shown-test
+
+all: gen $(BUILD)/libew_font.so $(BUILD)/libweave_scene.so $(BUILD)/weave-rt $(BUILD)/libborrowlink_wire.so $(BUILD)/libborrowlink_http.so $(BUILD)/libmolt_logring.so $(BUILD)/libnode_refresh.so $(BUILD)/libew_borrow.so $(SYS_PURE_LIBS)
 
 gen:
 	$(PY) contract/gen.py
 
 # The full output goes to $(BUILD)/test.log; only the last lines stay on the screen (when a test fails: its name and the reason)
-test: check-clean all
+test: check-clean all $(TESTBINS)
 	@mkdir -p $(BUILD)
 	@$(PY) -W ignore::ResourceWarning -m unittest discover -s tests -t . > $(BUILD)/test.log 2>&1; rc=$$?; \
 	  if [ $$rc -ne 0 ]; then grep -E "^(ERROR|FAIL):" $(BUILD)/test.log | head -20; fi; tail -n 4 $(BUILD)/test.log; exit $$rc
@@ -43,6 +47,10 @@ emulate:
 # Documentation check: every relative link in the Markdown documents resolves
 check-docs:
 	@$(PY) tools/check_doc_links.py
+
+# Outsider route: documents teach only commands that exist and link nowhere an outsider cannot open (needs the network)
+check-outsider-route:
+	@$(PY) tools/check_outsider_route.py
 
 clean:
 	rm -rf $(BUILD)
@@ -215,9 +223,10 @@ LUA_OBJS = $(patsubst deps/lua/src/%.c,$(BUILD)/lua/%.o,$(LUA_SRCS))
 RT_LUA = $(sort $(wildcard runtime/lua/*.lua))
 RT_ICONS = $(sort $(wildcard runtime/icons/*.art))
 
+# -fPIC: these objects also link into PIE executables (the default on current distros)
 $(BUILD)/lua/%.o: deps/lua/src/%.c $(wildcard deps/lua/src/*.h)
 	@mkdir -p $(BUILD)/lua
-	$(CC) -std=gnu99 -O2 -DLUA_USE_POSIX -c $< -o $@
+	$(CC) -std=gnu99 -O2 -DLUA_USE_POSIX -fPIC -c $< -o $@
 
 # The built-in Lua files are compiled (without debug info) at build time: the runtime never parses source text of its own libraries (runtime/embed.py, runtime/luastrip.c)
 $(BUILD)/luastrip: runtime/luastrip.c $(LUA_OBJS)

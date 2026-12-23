@@ -16,31 +16,31 @@
 
 namespace {
 
-ota::PushUpdate g_push;
+molt::ota::PushUpdate g_push;
 bool g_unfit = false;      // 這次重開機是映像自己的判決（ew_compat_give_up），不是一般的重開機
 int (*g_ota_gate)(void *ctx, char *why, size_t cap) = nullptr;
 int (*g_ota_ask)(void *ctx, const char *version, uint32_t size, int confirmed) = nullptr;
 // 遠端 log 緩衝放 RTC 記憶體（RTC_NOINIT：重開機、當機、看門狗、深睡都不清；斷電才會丟），所以重開之後 weave device log
 // 還讀得到上一次開機的最後幾行。是否採用這塊記憶體（魔術字＋檢查碼）、開機分隔行都是 Molt 的事。
-EW_LOG_RING_NO_RTC RTC_NOINIT_ATTR remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
+EW_LOG_RING_NO_RTC RTC_NOINIT_ATTR molt::remote_log::PersistentStore<kEwLogRingBytes> g_log_store;
 
 int ota_begin(void *, uint32_t size) { return g_push.begin(size) == ESP_OK ? 0 : -1; }
 int ota_write(void *, uint32_t, const uint8_t *data, size_t len) { return g_push.write(data, len) == ESP_OK ? 0 : -1; }
 int ota_finish(void *) { return g_push.finish() == ESP_OK ? 0 : -1; }
 void ota_abort(void *) { g_push.abort(); }
-int ota_mark_valid(void *) { return ota::PushUpdate::confirm() == ESP_OK ? 0 : -1; }
+int ota_mark_valid(void *) { return molt::ota::PushUpdate::confirm() == ESP_OK ? 0 : -1; }
 // 試用中的一般重開機也會退回上一版，但 Molt 只算試了一次（三次才不再用這一版）；判決一次就算（見 ew_compat_give_up）。
-void restart(void *) { g_unfit ? ota::rollback_and_reboot() : esp_restart(); }
+void restart(void *) { g_unfit ? molt::ota::rollback_and_reboot() : esp_restart(); }
 int ota_gate(void *ctx, char *why, size_t cap) { return g_ota_gate != nullptr ? g_ota_gate(ctx, why, cap) : 0; }
 int ota_ask(void *ctx, const char *version, uint32_t size, int confirmed) { return g_ota_ask != nullptr ? g_ota_ask(ctx, version, size, confirmed) : 0; }
-int ota_boot_factory(void *) { return ota::boot_factory() == ESP_OK ? 0 : -1; }
+int ota_boot_factory(void *) { return molt::ota::boot_factory() == ESP_OK ? 0 : -1; }
 void boot_info(void *, const char **reset, uint32_t *boot) {
-  *reset = reset_reason::name();
-  *boot = remote_log::boot_count();
+  *reset = molt::reset_reason::name();
+  *boot = molt::remote_log::boot_count();
 }
 
 void ota_info(void *, char *slot, size_t slot_cap, int *pending, char *image, size_t image_cap, int *rejected) {
-  const ota::PushUpdate::Status s = ota::PushUpdate::status();
+  const molt::ota::PushUpdate::Status s = molt::ota::PushUpdate::status();
   snprintf(slot, slot_cap, "%s", s.slot.c_str());
   snprintf(image, image_cap, "%s", s.image.empty() ? "unknown" : s.image.c_str());
   *pending = s.pending ? 1 : 0;
@@ -62,7 +62,7 @@ static_assert(sizeof(node_logread) == sizeof(molt_logread) && offsetof(node_logr
 
 int log_tail(void *, int has_after, uint32_t after, uint32_t epoch, uint32_t max_lines, char *text, size_t text_cap,
              node_logline *lines, uint32_t lines_cap, node_logread *res) {
-  return remote_log::read(has_after != 0, after, epoch, max_lines, text, text_cap, reinterpret_cast<molt_logline *>(lines),
+  return molt::remote_log::read(has_after != 0, after, epoch, max_lines, text, text_cap, reinterpret_cast<molt_logline *>(lines),
                           lines_cap, reinterpret_cast<molt_logread *>(res))
              ? 0
              : -1;
@@ -71,14 +71,14 @@ int log_tail(void *, int has_after, uint32_t after, uint32_t epoch, uint32_t max
 }  // namespace
 
 void ew_compat_init() {
-  remote_log::install_persistent(g_log_store);
+  molt::remote_log::install_persistent(g_log_store);
   ew_nvs_start();
-  ota::PushUpdate::report_boot();
+  molt::ota::PushUpdate::report_boot();
 }
 
 bool ew_compat_on_trial() {
   bool readable = false;
-  return ota::pending_verify(readable);
+  return molt::ota::pending_verify(readable);
 }
 
 void ew_compat_give_up(const node_platform *plat, const char *why) {

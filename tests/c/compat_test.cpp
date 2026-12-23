@@ -22,7 +22,7 @@ bool can_write = true;          /* the boot record can be written */
 bool have_old = true;           /* there is an image to go back to */
 bool nvs_up, nvs_blocked;       /* the store runs; it does not start before it has been erased */
 esp_err_t nvs_error = ESP_OK;
-ota::LastUpdate last;
+molt::ota::LastUpdate last;
 std::string log_text, did;      /* what happened, in order */
 void note(const char *what) { did += did.empty() ? "" : " "; did += what; }
 void (*wrapped)(void *);
@@ -49,7 +49,7 @@ esp_err_t nvs_flash_init() {
 esp_err_t nvs_flash_erase() { note("erase"); nvs_blocked = nvs_error == ESP_FAIL; return ESP_OK; }
 
 /* ---- Molt */
-namespace ota {
+namespace molt::ota {
 Session::~Session() = default;
 esp_err_t PushUpdate::begin(std::size_t) { return ESP_OK; }
 esp_err_t PushUpdate::write(const uint8_t *, std::size_t) { return ESP_OK; }
@@ -70,13 +70,13 @@ PushUpdate::Status PushUpdate::status() {
 bool pending_verify(bool &readable) { readable = trial != 2; return trial == 1; }
 void rollback_and_reboot() { note(have_old ? "verdict" : "nowhere-to-go"); }
 esp_err_t boot_factory() { return ESP_OK; }
-}  // namespace ota
-namespace remote_log {
+}  // namespace molt::ota
+namespace molt::remote_log {
 bool install_persistent(molt_logring_persist *, std::uint8_t *, std::size_t) { note("log"); return true; }
 bool read(bool, uint32_t, uint32_t, uint32_t, char *, std::size_t, molt_logline *, uint32_t, molt_logread *) { return false; }
 uint32_t boot_count() { return 1; }
-}  // namespace remote_log
-namespace reset_reason { const char *name() { return "software"; } }
+}  // namespace molt::remote_log
+namespace molt::reset_reason { const char *name() { return "software"; } }
 
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "boot") == 0) {

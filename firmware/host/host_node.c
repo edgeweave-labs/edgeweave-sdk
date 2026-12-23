@@ -1624,10 +1624,10 @@ int main(int argc, char **argv)
         if (G.debug_state != NULL && (sf = fopen(G.debug_state, "r+b")) != NULL) {
             ew_db_state saved;
             uint32_t saved_boots = 0u;
-            if (fread(&saved, sizeof(saved), 1, sf) == 1) {
+            if (fread(&saved, sizeof(saved), 1, sf) == 1 &&
+                fread(&saved_boots, sizeof(saved_boots), 1, sf) == 1 &&
+                fread(&dbg_session_boot, sizeof(dbg_session_boot), 1, sf) == 1) {
                 ew_db_init(&DBS, &saved);
-                (void)fread(&saved_boots, sizeof(saved_boots), 1, sf);
-                (void)fread(&dbg_session_boot, sizeof(dbg_session_boot), 1, sf);
             }
             fclose(sf);
             dbg_boots = saved_boots;

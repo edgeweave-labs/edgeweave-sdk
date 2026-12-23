@@ -1,0 +1,40 @@
+# Outsider route: a stranger's first run, on every push.
+#
+# Clean Debian 13 and Ubuntu 24.04 containers follow the README word for word:
+# install, `make`, the documented commands and links, then `make test`. No
+# secrets, read-only permission, and every external action is pinned to an
+# exact commit (no floating tags).
+name: outsider-route
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  outsider:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:24.04"]
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/library/${{ matrix.image }}
+    steps:
+      # actions/checkout v4 (2026-09-03).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          submodules: recursive
+      - name: Install what the README lists
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential git python3 python3-pil fonts-noto-cjk fonts-liberation ca-certificates
+          python3 --version
+      - name: make (runtime only, no test drivers)
+        run: make
+      - name: documents teach only commands that exist and link nowhere a stranger cannot open
+        run: python3 tools/check_outsider_route.py
+      - name: make test
+        run: make test
