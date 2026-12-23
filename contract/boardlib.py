@@ -16,7 +16,7 @@ from contract import boardprofile as bp
 
 BUILTIN, MINE = "builtin", "mine"                      # origin names of the platform's own folder and of my models
 MAX_BYTES = 256 * 1024
-SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+SAFE_ID = re.compile(r"[a-z0-9][a-z0-9._-]*\Z")
 
 
 class LibraryError(Exception):
@@ -55,19 +55,19 @@ def revision_uncertain(data):
     return isinstance(src, dict) and src.get("confidence", "unknown") in ("unknown", "inferred")
 
 
-def board_files(folder):
+def board_files(folder, origin=None):
     """The board profile files of a folder. A **board pack** (a folder with a `board.toml`, one board per repository) is that one file;
-    any other folder (the platform's boards/, a plugin's, my models) holds one `<id>.toml` per board."""
+    any other folder (the platform's boards/, a plugin's) holds one `<id>.toml` per board, and so does the folder of my models, whatever a file there is called."""
     folder = Path(folder)
     one = folder / "board.toml"
-    if one.is_file():
+    if origin != MINE and one.is_file():
         return [one]
     return sorted(folder.glob("*.toml")) if folder.is_dir() else []
 
 
-def file_for(folder, board_id):
+def file_for(folder, board_id, origin=None):
     """The profile file of `board_id` in a folder (a pack matches by the id inside its board.toml), or None."""
-    for path in board_files(folder):
+    for path in board_files(folder, origin):
         if path.name == "board.toml":
             try:
                 if tomllib.loads(path.read_text(encoding="utf-8")).get("id") == board_id:
@@ -85,7 +85,7 @@ def list_models(folders):
     the same id from an earlier folder wins), shadowed_by (that origin), screen (screen_of), capability_kinds."""
     out, first = [], {}
     for folder, origin in folders:
-        for path in board_files(folder):
+        for path in board_files(folder, origin):
             data, problems = bp.load_and_validate(path)
             d = data if isinstance(data, dict) else {}
             mid = d.get("id") if isinstance(d.get("id"), str) else path.stem
@@ -122,31 +122,76 @@ def find_model(model_id, folders):
 
 # ---------------------------------------------------------------- editing TOML text without losing comments
 
-_TABLE = re.compile(r"^\s*\[")
+# What decides where a statement of a TOML text ends: strings of the four kinds, comments, brackets, line ends. No part of it is read twice (`*+`), whatever the text is.
+_TOKEN = re.compile(r'''"""(?:[^"\\]|\\.|"(?!""))*+"{3,5}|\'{3}(?:[^\']|\'(?!\'\'))*+\'{3,5}|"(?:[^"\\\n]|\\.)*+"|\'[^\'\n]*+\'|\#[^\n]*+|[\[\]{}\n]''', re.S)
+
+
+def _statements(text):
+    """[(start, end)] of the statements in front of the first table of a valid TOML text, blank lines and comments too, each with its line end."""
+    out, start, depth = [], 0, 0
+    for m in _TOKEN.finditer(text):
+        c = m.group()
+        if c in ("[", "{"):
+            if depth == 0 and not text[start:m.start()].strip():         # nothing in front of it: a table begins
+                return out
+            depth += 1
+        elif c in ("]", "}"):
+            depth -= 1
+        elif c == "\n" and depth == 0:
+            out.append((start, m.end()))
+            start = m.end()
+    return out + [(start, len(text))]
+
+
+def _edit(text, data, key, value_toml):
+    """(new text, what it says) with a top-level `key = <value_toml>`; `data` is what `text` says. The line of the key is replaced (its trailing comment stays), or a line is added behind the last
+    top-level one. LibraryError('edit_failed') when that does not change this key and nothing else.
+
+    A line that looks like the key may be part of a multi-line string, and replacing it there would move the end of that string: what was text would become fields. So the statements are told
+    apart first, and the result is read back and compared as a whole. The text is a stranger's: it is read once for each edit, whatever is in it."""
+    want, _ = bp.parse_toml("%s = %s" % (key, value_toml))
+    if data is None or want is None:
+        raise LibraryError("edit_failed", key=key)
+    pat, at = re.compile(r"\s*%s\s*=\s*" % re.escape(key)), 0
+    for start, end in _statements(text):
+        line = text[start:end]
+        m = pat.match(line)
+        if m:
+            new = text[:start] + m.group() + value_toml + _comment(line[m.end():].removesuffix("\n")) + line[len(line.removesuffix("\n")):] + text[end:]
+            break
+        if line.strip() and not line.lstrip().startswith("#"):
+            at = end
+    else:
+        head = text[:at]
+        line = "%s = %s" % (key, value_toml)
+        new = head + line + "\n" + text[at:] if not head or head.endswith("\n") else head + "\n" + line + text[at:]
+    said = bp.parse_toml(new)[0]
+    if said is None or _words(said) != _words({**data, **want}):
+        raise LibraryError("edit_failed", key=key)
+    return new, said
+
+
+def _words(data):
+    """What a TOML text says, to be compared: a nan is the same as itself."""
+    return {k: repr(v) for k, v in data.items()}
 
 
 def set_top_level(text, key, value_toml):
-    """Set a top-level `key = <value_toml>` in TOML text: replace the line (its trailing comment stays), or add the line after the
-    last top-level line. The caller checks the result by parsing it."""
-    lines = text.split("\n")
-    end = next((i for i, l in enumerate(lines) if _TABLE.match(l)), len(lines))
-    pat = re.compile(r"^(\s*%s\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^#\n]*?)(\s*(?:#.*)?)$" % re.escape(key))
-    for i in range(end):
-        m = pat.match(lines[i])
-        if m:
-            lines[i] = m.group(1) + value_toml + (m.group(3) if m.group(3).strip() else "")
-            return "\n".join(lines)
-    at = end
-    while at > 0 and (not lines[at - 1].strip() or lines[at - 1].lstrip().startswith("#")):
-        at -= 1
-    lines.insert(at, "%s = %s" % (key, value_toml))
-    return "\n".join(lines)
+    """Set a top-level `key = <value_toml>` in TOML text (see `_edit`)."""
+    return _edit(text, bp.parse_toml(text)[0], key, value_toml)[0]
+
+
+def _comment(rest):
+    """The comment behind a value, with the blanks in front of it, or nothing."""
+    at = None
+    for m in _TOKEN.finditer(rest):
+        at = m.start() if m.group()[0] == "#" else None
+    return rest[len(rest[:at].rstrip()):] if at is not None else ""
 
 
 def _edited(text, key, value, toml_value):
-    new = set_top_level(text, key, toml_value)
-    data, problems = bp.parse_toml(new)
-    if problems or data.get(key) != value:
+    new, said = _edit(text, bp.parse_toml(text)[0], key, toml_value)
+    if said[key] != value:
         raise LibraryError("edit_failed", key=key)
     return new
 
@@ -173,6 +218,11 @@ def _write(path, text):
 
 # ---------------------------------------------------------------- import / verify
 
+def _fits(text):
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise LibraryError("too_big", kb=MAX_BYTES // 1024)
+
+
 def check_text(text):
     """(data, problems) of uploaded text; raises LibraryError('too_big' / 'not_text')."""
     if isinstance(text, bytes):
@@ -180,8 +230,7 @@ def check_text(text):
             text = text.decode("utf-8")
         except UnicodeDecodeError:
             raise LibraryError("not_text") from None
-    if len(text.encode("utf-8")) > MAX_BYTES:
-        raise LibraryError("too_big", kb=MAX_BYTES // 1024)
+    _fits(text)
     data, problems = bp.parse_toml(text)
     if problems:
         return None, problems
@@ -200,8 +249,10 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
     mid = model_id if model_id else data["id"]
     if not SAFE_ID.match(mid) or len(mid) > 64:
         raise LibraryError("bad_id", id=mid)
+    if mid == "board":                                   # board.toml makes a folder a pack (board_files)
+        raise LibraryError("reserved_id", id=mid)
     if mid != data["id"]:
-        text = _edited(text, "id", mid, _quote(mid))
+        text, data = _edit(text, data, "id", _quote(mid))
     for e in list_models(folders):
         if e["id"] == mid and e["origin"] != MINE and not e["shadowed"]:
             raise LibraryError("id_taken", id=mid, origin=e["origin"])
@@ -211,7 +262,11 @@ def import_text(text, folders, mine_dir, model_id=None, force=False, trust_statu
         raise LibraryError("exists", id=mid)
     keep = trust_status and data.get("status") == "verified" and not data.get("todo")
     status = "verified" if keep else "draft"
-    text = _edited(text, "status", status, _quote(status))
+    text, data = _edit(text, data, "status", _quote(status))
+    _fits(text)
+    problems = bp.validate(data)                         # the last word is about the text that is saved, not the one that came in
+    if problems:
+        raise LibraryError("invalid", problems)
     _write(dest, text if text.endswith("\n") else text + "\n")
     return {"id": mid, "path": str(dest), "status": status, "todo_count": len(data.get("todo") or []), "replaced": exists}
 

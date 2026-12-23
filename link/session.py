@@ -14,6 +14,8 @@ DEFAULT_MAX_RX = 2048          # 我們願意收的單一 frame payload 上限�
 # 單一邏輯訊息（可跨很多 frame）的上限；這是實作的設定，不是 BorrowLink 線格式的限制（協定只規定每個 frame ≤ max_rx_payload，
 # 邏輯訊息的上限由各端自己定）。800×480 的 snapshot（idx8、每像素 1 byte）是 384,000 bytes，原本的 256 KiB 會被 RESET：LIMIT_EXCEEDED。
 # 1 MiB 夠到約 100 萬像素的 snapshot；再大的螢幕要先改 snapshot 的格式（打包），不要再加大這個數字。
+# The limit is not part of the handshake. A receiver can only end the session over it, with everything else that was under way, so the one that keeps to it is the sender:
+# both ends of a Message session send no more than this (MessageTooLarge, before a byte leaves).
 DEFAULT_MAX_MESSAGE = 1024 * 1024
 MAX_RECORD = 0xFFFF            # length 欄位只有 2 bytes
 HANDSHAKE_TIMEOUT = 5.0
@@ -33,6 +35,14 @@ class LinkReset(Exception):
         self.local = local
 
 
+class MessageTooLarge(Exception):
+    """send_message was given more than the other side takes. Nothing was sent and the session goes on: only the one thing that did not fit fails."""
+
+    def __init__(self, size, limit):
+        super().__init__("message of %d bytes, the limit is %d" % (size, limit))
+        self.size, self.limit = size, limit
+
+
 def _channel_for(opcode):
     return CH_CONTROL if opcode in wire.CONTROL_OPCODES else CH_RELIABLE
 
@@ -47,13 +57,14 @@ def _reset_reason_for(err):
 
 class Session:
     def __init__(self, reader, writer, *, role, xid, profile, delivery, my_node_id, peer_node_id,
-                 peer_max_rx, my_max_rx, max_message=DEFAULT_MAX_MESSAGE):
+                 peer_max_rx, my_max_rx, max_message=DEFAULT_MAX_MESSAGE, max_send=None):
+        """max_send: the longest message the other side takes; None = the sender has no limit (the HTTP profile, whose body is a stream to its reader)."""
         self.reader, self.writer = reader, writer
         self.role = role
         self.xid, self.profile, self.delivery = xid, profile, delivery
         self.my_node_id, self.peer_node_id = my_node_id, peer_node_id
         self.peer_max_rx, self.my_max_rx = peer_max_rx, my_max_rx
-        self.max_message = max_message
+        self.max_message, self.max_send = max_message, max_send
         self.tx_seq = 1            # HELLO／ACCEPT 已用掉 seq 0
         self.rx_seq = 1
         self._buf = bytearray()
@@ -103,9 +114,12 @@ class Session:
     async def send_message(self, payload, end_stream=False):
         """把一則邏輯訊息切成 DATA…DATA_END_MESSAGE 送出（每個 frame ≤ 對方的 max_rx_payload）。
         end_stream＝True：最後一個 frame 是 DATA_END_MESSAGE_STREAM，本方向同時結束（HTTP profile 的 request 與 response 都是這樣收尾：
-        DATA_END_STREAM 是唯一的結束標記）；之後 close() 不會再送一個 DATA_END_STREAM。"""
+        DATA_END_STREAM 是唯一的結束標記）；之後 close() 不會再送一個 DATA_END_STREAM。
+        超過 max_send 丟 MessageTooLarge：一個 byte 都沒送出，session 照常。"""
         if self.closed:
             raise LinkClosed("session 已結束")
+        if self.max_send is not None and len(payload) > self.max_send:
+            raise MessageTooLarge(len(payload), self.max_send)
         payload = bytes(payload)
         step = self.peer_max_rx
         end_op = wire.OP_DATA_END_MESSAGE_STREAM if end_stream else wire.OP_DATA_END_MESSAGE
@@ -219,6 +233,10 @@ async def _read_control(reader, max_frame):
     return f
 
 
+def _max_send(profile):
+    return DEFAULT_MAX_MESSAGE if profile == wire.PROFILE_MESSAGE else None
+
+
 async def initiate(reader, writer, node_id, *, profile=wire.PROFILE_MESSAGE, delivery=wire.DELIVERY_RELIABLE,
                    xid=None, max_rx=DEFAULT_MAX_RX, timeout=HANDSHAKE_TIMEOUT, max_message=DEFAULT_MAX_MESSAGE):
     """發起端：送 HELLO，等 ACCEPT，回傳 Session。"""
@@ -246,7 +264,7 @@ async def initiate(reader, writer, node_id, *, profile=wire.PROFILE_MESSAGE, del
         raise LinkReset(wire.RESET_PROTOCOL_ERROR, "ACCEPT 與 HELLO 不符", local=True)
     return Session(reader, writer, role="initiator", xid=xid, profile=profile, delivery=acc["delivery"],
                    my_node_id=node_id, peer_node_id=acc["node_id"], peer_max_rx=acc["max_rx_payload"],
-                   my_max_rx=max_rx, max_message=max_message)
+                   my_max_rx=max_rx, max_message=max_message, max_send=_max_send(profile))
 
 
 async def respond(reader, writer, node_id, *, profiles=(wire.PROFILE_MESSAGE,), max_rx=DEFAULT_MAX_RX,
@@ -281,4 +299,4 @@ async def respond(reader, writer, node_id, *, profiles=(wire.PROFILE_MESSAGE,), 
     await writer.drain()
     return Session(reader, writer, role="responder", xid=hello["xid"], profile=hello["profile"], delivery=delivery,
                    my_node_id=node_id, peer_node_id=hello["node_id"], peer_max_rx=hello["max_rx_payload"],
-                   my_max_rx=max_rx, max_message=max_message)
+                   my_max_rx=max_rx, max_message=max_message, max_send=_max_send(hello["profile"]))

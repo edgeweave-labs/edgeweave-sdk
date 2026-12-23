@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "board-profile.schema.json",
   "title": "EdgeWeave board profile (one model per .toml file)",
-  "description": "Read by contract/boardprofile.py (stdlib only; it supports the keywords used here: type, required, properties, patternProperties, additionalProperties, items, enum, minimum, maximum, minLength, maxLength, minItems, pattern, anyOf, $ref). Rules a schema cannot say (unique capability ids, capability kinds and specs against the contract, `verified` needs an empty `todo`) are in boardprofile.py and listed in docs/reference/board-profile.md.",
+  "description": "Read by contract/boardprofile.py (stdlib only; it supports the keywords used here: type, required, properties, patternProperties, additionalProperties, items, enum, minimum, maximum, minLength, maxLength, minItems, maxItems, pattern, anyOf, $ref). Rules a schema cannot say (unique capability ids, capability kinds and specs against the contract, `verified` needs an empty `todo`) are in boardprofile.py and listed in docs/reference/board-profile.md.",
   "type": "object",
   "required": ["id", "name", "chip", "capability"],
   "properties": {
@@ -23,7 +23,7 @@
     "i2c_scan": {"type": "array", "items": {"$ref": "#/$defs/i2c_scan_entry"}, "description": "I2C pin pairs the firmware scans at boot."},
     "device": {"$ref": "#/$defs/device", "description": "What the platform's `weave device` commands need to know to build, flash and back up a real board. Only a board with a firmware has it."},
     "firmware": {"$ref": "#/$defs/firmware", "description": "What the SDK's firmware build cannot work out from the chip and the memory sizes (docs/design/board-support.md). Every key has a default."},
-    "capability": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
+    "capability": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/capability"}, "description": "What the board can do."}
   },
   "patternProperties": {
     "^x_": {"description": "Free area for your own notes and tools: any key starting with x_ is ignored by the platform."}

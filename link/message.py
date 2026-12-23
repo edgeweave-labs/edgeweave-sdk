@@ -17,6 +17,7 @@ _UNSUB = struct.Struct(">BHQH")      # = 13
 _PUB = struct.Struct(">BHH")         # = 5 + payload
 _DELIVER = struct.Struct(">BHQH")    # = 13 + payload
 _ACK = struct.Struct(">BHB")         # = 4
+DELIVER_HEADER = _DELIVER.size       # what the Hub puts in front of a payload that it passes on (8 more than the PUBLISH it came in)
 
 
 class MessageError(ValueError):

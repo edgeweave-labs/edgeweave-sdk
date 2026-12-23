@@ -54,6 +54,10 @@ def forget_unknown_fields():
     _SEEN.clear()
 
 
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def is_version(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
@@ -81,6 +85,25 @@ class Checker:
     def for_peer(self, peer, peer_version):
         """The same contract, checking what one peer sent: tolerant only when that peer declared a newer contract_version."""
         return Checker(self.c, self.lenient, peer, peer_version)
+
+    def limits(self, kind, spec):
+        """What of a declared spec is outside the limits of its kind ([capability."<kind>".limits] in capabilities.toml): [(field, code, params)], codes min, max, min_items, max_items.
+        For a list the limits count its entries; `pixels` is width × height. A field that is missing or of another type is not looked at (check says that)."""
+        out = []
+        for field, (lo, hi) in self.c["capabilities"].get(kind, {}).get("limits", {}).items():
+            v = spec.get(field)
+            if field == "pixels":
+                w, h = spec.get("width"), spec.get("height")
+                v = w * h if _is_int(w) and _is_int(h) and w > 0 and h > 0 else None
+            many = isinstance(v, list)
+            n = len(v) if many else v
+            if not many and not _is_int(n):
+                continue
+            if n < lo:
+                out.append((field, "min_items" if many else "min", {"min": lo, "got": n}))
+            elif n > hi:
+                out.append((field, "max_items" if many else "max", {"max": hi, "got": n}))
+        return out
 
     def _unknown(self, tname, field, path):
         key = (self.peer or "", tname or _shape(path), field)

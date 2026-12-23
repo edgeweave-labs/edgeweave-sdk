@@ -70,6 +70,11 @@ def _resolve(node, root):
     return node
 
 
+def _pattern(p):
+    """A pattern of the schema. Its `$` is the end of the text; the one of Python also matches before a line feed that ends the text, so "x" and "x\n" would both pass."""
+    return re.compile(p[:-1] + r"\Z" if p.endswith("$") and not p.endswith(r"\$") else p)
+
+
 def check_schema(value, node, root, path=""):
     """Problems of `value` against `node` (a subset of JSON Schema: see the schema's description)."""
     node = _resolve(node, root)
@@ -89,7 +94,7 @@ def check_schema(value, node, root, path=""):
             out.append(problem(path, "too_short", min=node["minLength"]))
         if "maxLength" in node and len(value) > node["maxLength"]:
             out.append(problem(path, "too_long", max=node["maxLength"]))
-        if "pattern" in node and not re.search(node["pattern"], value):
+        if "pattern" in node and not _pattern(node["pattern"]).search(value):
             out.append(problem(path, "pattern", pattern=node["pattern"], got=_short(value)))
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in node and value < node["minimum"]:
@@ -99,6 +104,8 @@ def check_schema(value, node, root, path=""):
     elif isinstance(value, list):
         if "minItems" in node and len(value) < node["minItems"]:
             out.append(problem(path, "min_items", min=node["minItems"]))
+        if "maxItems" in node and len(value) > node["maxItems"]:
+            return out + [problem(path, "max_items", max=node["maxItems"], got=len(value))]
         if "items" in node:
             for i, v in enumerate(value):
                 out += check_schema(v, node["items"], root, "%s[%d]" % (path, i))
@@ -112,7 +119,7 @@ def check_schema(value, node, root, path=""):
             if k in props:
                 out += check_schema(v, props[k], root, _join(path, k))
                 continue
-            hit = [sub for pat, sub in pats.items() if re.search(pat, k)]
+            hit = [sub for pat, sub in pats.items() if _pattern(pat).search(k)]
             if hit:
                 for sub in hit:
                     out += check_schema(v, sub, root, _join(path, k))
@@ -169,6 +176,8 @@ def _capability_rules(data, contract_=None):
                 ck.check(fields[k], v)
             except ValueError:
                 out.append(problem("%s.spec.%s" % (base, k), "bad_spec_value", expected=_type_word(split_optional(fields[k])[0]), got=_short(v)))
+        for field, code, params in ck.limits(kind, spec):
+            out.append(problem("%s.spec.%s" % (base, field), code, **params))
         if kind in STRICT_KINDS:
             for k, t in fields.items():
                 if k not in spec and not split_optional(t)[1]:
