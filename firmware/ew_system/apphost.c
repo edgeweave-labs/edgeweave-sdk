@@ -603,7 +603,17 @@ static void send_msg(ew_system *s, size_t len)
 
 static void reply_result(ew_system *s, int64_t id, size_t rlen)
 {
-    send_msg(s, ew_msg_reply(s->msgbuf, EW_MSG_MAX, id, s->outbuf, rlen, NULL));
+    size_t n = ew_msg_reply(s->msgbuf, EW_MSG_MAX, id, s->outbuf, rlen, NULL);
+
+    if (s->reply_mark != 0u) {
+        size_t with_mark = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "mark", s->reply_mark);
+
+        if (with_mark != 0u) {
+            n = with_mark;
+        }   /* 放不下就照常送、不帶 mark（ui 不記這一張）：絕不能因為加一欄而把整筆回覆丟掉 */
+        s->reply_mark = 0u;
+    }
+    send_msg(s, n);
 }
 
 static void reply_error(ew_system *s, int64_t id, const char *error)
@@ -706,6 +716,7 @@ static int do_call(ew_system *s, ew_pending *c)
                     out_args = s->msgbuf;
                     out_len = clen;
                 }
+                node_show_mark(s->node, ++s->marks);
             }
             if (is_show && ew_scene_element_count(out_args, out_len) > (int)ew_scene_fg_max(s)) {
                 /* the node takes more than the app-visible limit (the room the board keeps for an overlay): the foreground is held to the limit here, in the words the node uses */
@@ -721,6 +732,7 @@ static int do_call(ew_system *s, ew_pending *c)
             if (ew_cbor_map_find(s->outbuf, rlen, "ok", &ok, &okn) == 0 && okn == 1 && ok[0] == 0xf5) {
                 remember_show(s, s->argbuf, alen);
                 ++s->shown_gen;
+                s->pic_no = s->reply_mark = s->marks;
             }
         }
         break;
@@ -851,7 +863,7 @@ int ew_apphost_pump(ew_system *s)
 
 /* ---- 系統 → app 的資料與連線狀態 */
 
-void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len)
+static void deliver(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len, const uint32_t *seen)
 {
     unsigned i;
 
@@ -860,11 +872,33 @@ void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, 
         if (s->handles[sb->handle - 1].cap != cap || strcmp(sb->name, name) != 0) {
             continue;
         }
-        send_msg(s, ew_msg_data(s->msgbuf, EW_MSG_MAX, sb->handle, name, cbor, len));
+        {
+            size_t n = ew_msg_data(s->msgbuf, EW_MSG_MAX, sb->handle, name, cbor, len);
+
+            if (seen != NULL) {
+                size_t with_seen = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "seen", *seen);
+
+                if (with_seen != 0u) {
+                    n = with_seen;
+                }   /* 放不下就照常送、不帶 seen（退回照舊不判斷）：絕不能因為加一欄而把整筆觸控丟掉 */
+            }
+            send_msg(s, n);
+        }
         if (s->fail[0] != '\0') {
             break;
         }
     }
+}
+
+void ew_apphost_deliver_data(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len)
+{
+    deliver(s, cap, name, cbor, len, NULL);
+}
+
+/* A touch: the message also says which picture the finger saw when it came down (the runtime's own field, the app does not see it: weave.ui uses it) */
+void ew_apphost_deliver_touch(ew_system *s, const ew_cap *cap, const char *name, const uint8_t *cbor, size_t len)
+{
+    deliver(s, cap, name, cbor, len, s->press.known ? &s->press.seen : NULL);
 }
 
 /* 啟動時 Hub 不在：向 Hub 借的能力一開始就是離線（weave.lua 預設在線，所以補一個 lost） */
@@ -940,6 +974,11 @@ int ew_present_last_ex(ew_system *s, const char *refresh, char *err, size_t err_
         src = s->msgbuf;
         alen = clen;
     }
+#if EW_CAP_SYS_OVERLAY
+    node_show_mark(s->node, s->ovl.open ? s->ovl.mark : s->pic_no);
+#else
+    node_show_mark(s->node, s->pic_no);
+#endif
     if (node_local_call(s->node, screen->id, "show", src, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
         return 0;
     }

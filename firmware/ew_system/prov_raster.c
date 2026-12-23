@@ -116,6 +116,7 @@ int ew_show_text(ew_system *s, const char *title, const char *line)
         return -1;
     }
     (void)nel;
+    node_show_mark(s->node, s->pic_no = ++s->marks);
     if (node_local_call(s->node, "screen", "show", s->msgbuf, w.len, s->outbuf, EW_OUT_MAX, &out_len) != 0) {
         return -1;
     }

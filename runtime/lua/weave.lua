@@ -30,8 +30,10 @@ local ready_last = ready                 -- 尾端：排進去不用走完整條
 local sleepers = { next = false }
 local waiting = { next = false }
 
+local current = false
+local seen_of = false   -- task -> 它那一下觸控按的時候看到的畫面編號（訊息的 seen），只在 task 跨越多次 resume（睡眠/等待回覆）時才建（沒有 seen 的訊息不建）。剛建好的事件 task 先把 seen 放在 id 欄位（-1＝沒有；第一次跑它時才讀（那時正值只可能是 seen，不是呼叫 id），step 隨即搬進這張表並把 id 還原；task 表形狀不變，排程器的精確記帳不動）。seen 跟著事件與 task 走：defer 從排它的 task 繼承，tick/別的事件/別的 task 拿不到。
 local function new_task(label, fn, arg, period)
-  return { fn = fn, arg = arg, label = label, co = false, at = 0, id = 0, period = period or false, next = false }
+  return { fn = fn, arg = arg, label = label, co = false, at = 0, id = -1, period = period or false, next = false }
 end
 
 local function put_ready(task)           -- 只在主執行緒叫
@@ -40,9 +42,11 @@ local function put_ready(task)           -- 只在主執行緒叫
 end
 
 -- 一件事發生了，要叫 app 的 fn（只在主執行緒叫）
-local function put_event(label, fn, arg)
+local function put_event(label, fn, arg, seen)
   if not fits() then error("not enough memory", 0) end
-  return put_ready(new_task(label, fn, arg))
+  local task = new_task(label, fn, arg)
+  if seen ~= nil then task.id = seen end   -- 借 id 欄位放這一下的 seen（step 第一次跑它時搬進 seen_of 並把 id 還原）
+  put_ready(task)
 end
 
 -- 時間一樣的，先排的先跑
@@ -69,9 +73,17 @@ local function step(task, arg)
   local co = task.co
   local how, what, value                 -- how：true 讓出來了、nil 跑完了、false 出錯了（what 是錯誤）
   if co or fits() then
+    local fresh = not co   -- 第一次跑這件 task（co 還沒建）：id 欄位可能是事件的 seen；醒來時 id 是呼叫 id，不能誤讀
     co = co or co_create(task.fn)
     task.co = co
+    current = task
+    local seen = seen_of and seen_of[task] or nil   -- 這件 task 自己的 seen（事件建立時綁的、或睡著/等回覆時存著的）；0 也是合法的畫面編號
+    if seen == nil and fresh and task.id >= 0 then seen = task.id seen_of = seen_of or {} seen_of[task] = seen end
+    task.id = -1   -- id 還給等待回覆的呼叫用；seen 從這一刻起只住 seen_of，之後每次 resume 都從那裡讀
+    weave._seen_now = seen
     if arg == nil then how, what, value = resume(co) else how, what, value = resume(co, arg) end
+    current = false
+    weave._seen_now = nil
   else
     how, what = false, "not enough memory"          -- 這一次失敗，不是整個排程器失敗
   end
@@ -90,7 +102,10 @@ local function step(task, arg)
     task.co = false
     put_sleeping(task, P.now() + task.period)
   end
-  if how == nil and not over then return end
+  if how == nil then
+    if seen_of then seen_of[task] = nil end
+    if not over then return end
+  end
   -- 協程沒有好好跑完，要丟掉了：它的 <close> 變數由這裡收（在它自己的執行緒上跑，一樣有上限，不能再等待）。被上限中止的不收：app 的程式這一輪不會再跑
   if co and not over then
     local err = close(co)
@@ -104,6 +119,7 @@ local function step(task, arg)
   else
     failed(task, what)
   end
+  if seen_of then seen_of[task] = nil end
 end
 
 -- ready 的跑完，再依時間跑到期的（到 now 為止）。每一個開始之前先問這一輪還行不行；不行就留在串列裡，下一輪從這裡接著做。
@@ -167,7 +183,10 @@ end
 -- 系統處理完這一串（同一輪）才呼叫 fn 一次，所以一串按鍵只畫一次、一個字都不掉。fn 是一般的回呼（可以呼叫能力、可以睡）；Hub 上的 app 也能用（沒有排隊的輸入時，等於馬上做）。
 function weave.defer(fn)
   if type(fn) ~= "function" then error("weave.defer 的參數要是函式", 2) end
-  put_sleeping(new_task("defer", fn), P.now())
+  local task = new_task("defer", fn)
+  local seen = seen_of and current and seen_of[current] or nil   -- 繼承排它的那個 task 的 seen：defer 睡醒後還是它被排時那一下的畫面
+  if seen ~= nil then seen_of[task] = seen end
+  put_sleeping(task, P.now())
 end
 
 function weave.every(period, fn)
@@ -395,7 +414,7 @@ function weave._on_message(msg)
   elseif op == "data" then
     local list = subs[tostring(msg.handle) .. ":" .. tostring(msg.name)]
     if list then
-      for _, fn in ipairs(list) do put_event("on:" .. tostring(msg.name), fn, msg.value) end
+      for _, fn in ipairs(list) do put_event("on:" .. tostring(msg.name), fn, msg.value, msg.seen) end   -- seen（這一下按的時候看到的畫面）：綁到每個 handler task 上；型別/範圍的拒絕在 rt_core（decode 前掃描），到這裡的都是合法的 unsigned int 或沒有
     end
   elseif op == "reply" then
     local before = waiting

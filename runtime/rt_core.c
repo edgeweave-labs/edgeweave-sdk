@@ -906,12 +906,185 @@ static int refuse(rt *r, const uint8_t *cbor, size_t n, int status, const char *
     return 0;
 }
 
+/* ---- a top-level "key" of a message, read from the raw CBOR (no Lua values made: a message without the key
+ * costs nothing, which the scheduler's exact-memory tests rely on; definite lengths only, the way the system
+ * layer writes them). seen/mark are validated here, before decode: present but not an unsigned int, over
+ * uint32, or written twice is refused -- never silently treated as absent (for seen that would bring back
+ * the stale tap this field exists to prevent). Unreadable structure returns 0 and decode_body says why. ---- */
+static int cbor_head(const uint8_t *p, const uint8_t *end, unsigned *major, uint64_t *arg, const uint8_t **next)
+{
+    unsigned ai;
+    int i;
+
+    if (p >= end) return 0;
+    *major = (unsigned)(*p >> 5);
+    ai = (unsigned)(*p & 31u);
+    p++;
+    if (ai < 24) {
+        *arg = ai;
+    } else if (ai == 24) {
+        if (end - p < 1) return 0;
+        *arg = *p++;
+    } else if (ai == 25) {
+        if (end - p < 2) return 0;
+        *arg = ((uint64_t)p[0] << 8) | p[1];
+        p += 2;
+    } else if (ai == 26) {
+        if (end - p < 4) return 0;
+        *arg = ((uint64_t)p[0] << 24) | ((uint64_t)p[1] << 16) | ((uint64_t)p[2] << 8) | p[3];
+        p += 4;
+    } else if (ai == 27) {
+        uint64_t v = 0;
+
+        if (end - p < 8) return 0;
+        for (i = 0; i < 8; i++) v = (v << 8) | p[i];
+        *arg = v;
+        p += 8;
+    } else {
+        return 0;   /* reserved or indefinite: not ours to guess */
+    }
+    *next = p;
+    return 1;
+}
+
+static const uint8_t *cbor_skip(const uint8_t *p, const uint8_t *end, int depth)
+{
+    unsigned major;
+    uint64_t arg, i;
+    const uint8_t *q;
+
+    if (depth > 32 || !cbor_head(p, end, &major, &arg, &q)) return NULL;
+    switch (major) {
+    case 0:
+    case 1:
+        return q;
+    case 6:
+        return cbor_skip(q, end, depth + 1);   /* a tag: its item follows */
+    case 2:
+    case 3:
+        return arg <= (uint64_t)(end - q) ? q + arg : NULL;
+    case 4:
+        for (i = 0; i < arg; i++) {
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+        }
+        return q;
+    case 5:
+        for (i = 0; i < arg; i++) {
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+            q = cbor_skip(q, end, depth + 1);
+            if (q == NULL) return NULL;
+        }
+        return q;
+    default:
+        return q;   /* simple/float: the head already took its bytes */
+    }
+}
+
+/* 1: key present, value an unsigned int in uint32 range (*out set). 0: absent, or the message is not readable
+ * as a definite-length map (decode_body refuses it with its own reason). -1: present but refused. */
+static int cbor_top_uint(const uint8_t *cbor, size_t n, const char *key, uint32_t *out)
+{
+    unsigned major;
+    uint64_t cnt, i;
+    const uint8_t *p = cbor, *end = cbor + n, *q;
+    int found = 0;
+
+    if (!cbor_head(p, end, &major, &cnt, &q) || major != 5) return 0;
+    p = q;
+    for (i = 0; i < cnt; i++) {
+        unsigned km;
+        uint64_t kn;
+        const uint8_t *kstart = p, *after_key;
+
+        if (!cbor_head(p, end, &km, &kn, &q)) return 0;
+        after_key = cbor_skip(kstart, end, 0);
+        if (after_key == NULL) return 0;
+        if (km == 3 && kn == strlen(key) && (uint64_t)(end - q) >= kn && memcmp(q, key, kn) == 0) {
+            unsigned vm;
+            uint64_t vv;
+            const uint8_t *vq;
+
+            if (found) return -1;   /* written twice: one reading only, and it is not this */
+            if (!cbor_head(after_key, end, &vm, &vv, &vq)) return 0;
+            if (vm != 0 || vv > 4294967295ull) return -1;
+            *out = (uint32_t)vv;
+            found = 1;
+        }
+        p = cbor_skip(after_key, end, 0);
+        if (p == NULL) return 0;
+    }
+    return found;
+}
+
+/* Is the top-level "op" this text? (A duplicated op, or an unreadable message, is neither.) */
+static int cbor_top_text_eq(const uint8_t *cbor, size_t n, const char *key, const char *want)
+{
+    unsigned major;
+    uint64_t cnt, i;
+    const uint8_t *p = cbor, *end = cbor + n, *q;
+    int found = 0, yes = 0;
+
+    if (!cbor_head(p, end, &major, &cnt, &q) || major != 5) return 0;
+    p = q;
+    for (i = 0; i < cnt; i++) {
+        unsigned km;
+        uint64_t kn;
+        const uint8_t *kstart = p, *after_key;
+
+        if (!cbor_head(p, end, &km, &kn, &q)) return 0;
+        after_key = cbor_skip(kstart, end, 0);
+        if (after_key == NULL) return 0;
+        if (km == 3 && kn == strlen(key) && (uint64_t)(end - q) >= kn && memcmp(q, key, kn) == 0) {
+            unsigned vm;
+            uint64_t vv;
+            const uint8_t *vq;
+
+            if (found) return 0;
+            found = 1;
+            if (cbor_head(after_key, end, &vm, &vv, &vq) && vm == 3 && vv == strlen(want) &&
+                (uint64_t)(end - vq) >= vv && memcmp(vq, want, vv) == 0) {
+                yes = 1;
+            }
+        }
+        p = cbor_skip(after_key, end, 0);
+        if (p == NULL) return 0;
+    }
+    return yes;
+}
+
+/* seen（觸控那一下看到的畫面編號）與 mark（show 的畫面編號）就是訊息裡的欄位：seen 的型別/範圍先在這裡拒絕，合法的由 weave.lua 從解好的訊息綁到 handler task（不經任何全域暫存）；mark 摺進該 reply 的 result。不合法一律走 refuse，不當作沒有。 */
 int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
 {
     lua_State *L = r->L;
     decode_job j;
     int top = lua_gettop(L), st;
+    uint32_t mark_v;
+    int mark_on = 0;
 
+    if (cbor_top_text_eq(cbor, n, "op", "data")) {
+        uint32_t seen_v;
+
+        if (cbor_top_uint(cbor, n, "seen", &seen_v) < 0) {
+            (void)refuse(r, cbor, n, LUA_OK, "seen 不是畫面編號（unsigned int，不超過 4294967295）：這則觸控不處理");
+            lua_settop(L, top);
+            return 0;
+        }
+    } else if (cbor_top_text_eq(cbor, n, "op", "reply")) {
+        int mark_st = cbor_top_uint(cbor, n, "mark", &mark_v);
+
+        if (mark_st < 0) {
+            if (refuse(r, cbor, n, LUA_OK, "mark 不是畫面編號（unsigned int，不超過 4294967295）")) {
+                if (call_weave(r, r->fn_message, 1) != LUA_OK) {
+                    emit_failure(r);
+                }
+            }
+            lua_settop(L, top);
+            return 0;
+        }
+        mark_on = mark_st;
+    }
     j.cbor = cbor;
     j.n = n;
     j.err = NULL;
@@ -923,6 +1096,17 @@ int rt_deliver(rt *r, const uint8_t *cbor, size_t n)
     if ((st != LUA_OK || j.err != NULL) && !refuse(r, cbor, n, st, j.err)) {
         lua_settop(L, top);
         return -1;
+    }
+    if (mark_on) {   /* a reply's mark (the picture a show made) folds into its result, where weave.ui's flush reads it (validated above: one unsigned int in uint32 range, written once) */
+        int base = lua_gettop(L);
+
+        lua_getfield(L, base, "result");
+        if (lua_istable(L, base + 1)) {
+            lua_pushinteger(L, (lua_Integer)mark_v);
+            lua_setfield(L, base + 1, "mark");
+        }
+        lua_pop(L, 1);
+        lua_settop(L, base);
     }
     if (call_weave(r, r->fn_message, 1) != LUA_OK) {
         emit_failure(r);

@@ -180,6 +180,24 @@ size_t ew_msg_reply(uint8_t *out, size_t cap, int64_t id, const uint8_t *result,
     return w.overflow ? 0u : w.len;
 }
 
+/* One more field at the end of a message of four (a reply, a data point): the map head becomes five. 0 = does not fit. */
+size_t ew_msg_add_uint(uint8_t *msg, size_t len, size_t cap, const char *key, uint32_t value)
+{
+    ncbor_w w;
+
+    if (len == 0u || msg[0] != 0xA4u) {
+        return 0u;
+    }
+    ncbor_w_init(&w, msg + len, cap - len);
+    ncbor_w_text(&w, key);
+    ncbor_w_uint(&w, value);
+    if (w.overflow) {
+        return 0u;
+    }
+    msg[0] = 0xA5u;
+    return len + w.len;
+}
+
 size_t ew_msg_data(uint8_t *out, size_t cap, int handle, const char *name, const uint8_t *value, size_t len)
 {
     ncbor_w w;

@@ -344,6 +344,10 @@ static void start_app(ew_system *s, const ew_app_def *def, const char *notice, i
         s->launch_len = s->next_launch_len;
         s->next_launch_len = 0;
     }
+    if (!pass) {                            /* what is pressed on an older picture is not for this app */
+        s->pic_no = s->pic_first = s->launch_mark != 0u ? s->launch_mark : ++s->marks;
+        s->launch_mark = 0u;
+    }
     ew_chrome_reset(s, def);                /* 外框回到 app.toml 的預設；權限、weave.store 讀進來；整分鐘從現在算起 */
     ew_perm_load(s, def);
     s->fg_def = def;
@@ -545,6 +549,7 @@ void ew_fg_open_remote(ew_system *s)
             alen = clen;
         }
     }
+    node_show_mark(s->node, ++s->marks);
     if (w.overflow || node_local_call(s->node, "screen", "show", s->argbuf, alen, s->outbuf, EW_OUT_MAX, &rlen) != 0) {
         ew_logf(s, "cannot show the remote screen");
     }

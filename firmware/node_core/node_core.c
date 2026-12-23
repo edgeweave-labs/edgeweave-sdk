@@ -3755,6 +3755,21 @@ static void ghost_account(node *n, const node_refresh_plan *p, const uint8_t *ol
     n->result.ghost_max = ghost_max_now(n);
 }
 
+/* The panel shows the picture `mark` since `t` (lock held). A refresh that failed counts too: what the panel shows then is not known, and nobody may be left without a way to press. */
+static void lit_add(node *n, uint32_t mark, uint32_t t)
+{
+    if (n->lit_n > 0u && n->lit[n->lit_n - 1u].mark == mark) {
+        return;                                          /* the same picture again (the status bar, a wash): it is there since the first time */
+    }
+    if (n->lit_n == NODE_LIT_KEEP) {
+        memmove(&n->lit[0], &n->lit[1], sizeof(n->lit[0]) * (NODE_LIT_KEEP - 1u));
+        --n->lit_n;
+    }
+    n->lit[n->lit_n].mark = mark;
+    n->lit[n->lit_n].t = t;
+    ++n->lit_n;
+}
+
 /* The end of a refresh that was not waited for (lock held): 1 = still moving. The baseline was committed when the picture was handed over (the marker in the store says "behind" until the next flush, so a power loss
  * in the middle is a full refresh at the next boot); a refresh that failed makes the panel unsure, exactly as a failed one that was waited for. */
 static int panel_settle(node *n, int wait)
@@ -3772,6 +3787,7 @@ static int panel_settle(node *n, int wait)
     }
     n->panel_open = 0;
     n->lat.t_end = ended;
+    lit_add(n, n->mark_open, ended);
     if (rc < 0) {
         n->panel_unsure = 1;
     }
@@ -3793,6 +3809,7 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
     info.nowait = n->handing && !with_marker && n->plat.display_present_ex != NULL;
     (void)panel_settle(n, 1);                            /* a refresh in flight ends first: how it ended belongs to it, not to this one */
+    n->mark_open = n->mark;
     n->lat.t_start = now(n);
     n->lat.t_draw = n->draw_ms != 0u ? n->draw_ms : n->lat.t_start;
     n->draw_ms = 0u;
@@ -3813,6 +3830,9 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     n->panel_unsure = rc != 0;
     n->panel_open = info.nowait && rc == 0;
     n->lat.t_end = now(n);
+    if (!n->panel_open) {
+        lit_add(n, n->mark_open, n->lat.t_end);
+    }
     n->lat.partial = info.partial;
     n->lat.why = p->why;
     n->lat.fast = info.fast;
@@ -3983,6 +4003,9 @@ static void present_cycle(node *n)
     p = node_refresh_decide(&in);
     if (p.mode == NODE_PRESENT_SKIP) {
         logf_(n, "epd skip unchanged debt=%u", p.ghost_max);
+        if (n->lit_n > 0u) {                             /* not one pixel is different: the panel showed this picture already */
+            n->lit[n->lit_n - 1u].mark = n->mark;
+        }
         if (!n->result.presented) {                      /* an earlier refresh of this round did happen (an early one during a hold): the result records that one, not the "unchanged" that came after */
             n->result.present_mode = NODE_PRESENT_SKIP;
             n->result.ghost_max = ghost_max_now(n);
@@ -5032,6 +5055,7 @@ static void local_present(node *n)
     if (!n->fb_dirty) {
         return;
     }
+    n->mark = n->mark_next;
     n->draw_ms = now(n);                     /* 畫面剛畫進 framebuffer：之後是比對、存檔、刷新（量測互動延遲用） */
     local_hand(n);
 }
@@ -5044,6 +5068,24 @@ void node_present_nowait(node *n, int on)
     lock_(n);
     n->present_nowait = on != 0;
     unlock_(n);
+}
+
+void node_show_mark(node *n, uint32_t mark) { n->mark_next = mark; }     /* the task that shows local pictures sets it and shows: no lock */
+
+int node_shown_at(node *n, uint32_t t, uint32_t *mark)
+{
+    unsigned i;
+
+    lock_(n);
+    (void)panel_settle(n, 0);                            /* a refresh that ended meanwhile is on the list */
+    i = n->lit_n;
+    while (i > 0u && (int32_t)(n->lit[i - 1u].t - t) > 0) {
+        --i;
+    }
+    *mark = i > 0u ? n->lit[i - 1u].mark : 0u;
+    i = n->lit_n;
+    unlock_(n);
+    return i > 0u ? 0 : -1;
 }
 
 int node_panel_moving(node *n)

@@ -144,7 +144,9 @@ void ew_recent_show(ew_system *s, const ew_app_def *def)
     memcpy(s->lastshow, src, n);
     s->lastshow_len = n;
     s->banner_hold = 1;                              /* a line for the top of the screen belongs to the app's own picture, it is shown once */
+    s->pic_no = ++s->marks;
     shown = ew_present_last_ex(s, NULL, why, sizeof(why));
+    s->launch_mark = shown == 1 ? s->pic_no : 0u;
     s->banner_hold = 0;
     s->lastshow_len = 0;
     ew_softkeys_clear(s);

@@ -10,6 +10,7 @@
 --   ui:flush()                                   -- 交給螢幕；點擊區域（hotspot）留著，之後 ui:tap(x, y) 找得到
 local weave = ...
 local nav = weave.nav
+weave._seen = function() return weave._seen_now end   -- 現在跑的這件觸控任務按下時看到的畫面編號（weave.lua 的 step 在任務跑的時候依它自己的 task 把 _seen_now 放上）：ui:pressed 用
 local U = {}
 U.__index = U
 
@@ -25,6 +26,7 @@ function U.new(screen, text, o)
   self.W, self.H = screen.spec.width, screen.spec.height
   self.els = {}
   self.hot = {}
+  self.shown = {}             -- 交給螢幕的每一張：{ mark=, hot= }，舊的在前（ui:pressed）
   self.cache, self.cache_n = {}, 0
   self.cache_max = (o and o.cache) or 80
   return self
@@ -115,10 +117,29 @@ function U:take()
   return els
 end
 
+-- 記下這一張可以按的東西（只有位置、id、view）。和上一張一樣就不用再記一次：打字、撥開關時一直是同一份。
+local function remember(self, hot, mark)
+  local list, last = {}, self.shown[#self.shown]
+  local same = last ~= nil and #last.hot == #hot
+  for i, h in ipairs(hot) do
+    list[i] = { x = h.x, y = h.y, w = h.w, h = h.h, id = h.id, z = h.z, view = h.view }
+    local o = same and last.hot[i]
+    same = same and o.id == h.id and o.view == h.view and o.x == h.x and o.y == h.y and o.w == h.w and o.h == h.h
+  end
+  if same then return end
+  self.shown[#self.shown + 1] = { mark = mark, hot = list }
+  if #self.shown > 8 then
+    table.remove(self.shown, 1)
+    self.forgot = true
+  end
+end
+
 function U:flush()
+  local hot = self.hot
   local r = self.screen:show({ background = "white", elements = self.els })
   self.els = {}
   if not r.ok then weave.log("畫面被拒絕：" .. tostring(r.error)) end
+  if r.ok and r.mark then remember(self, hot, r.mark) end
   return r
 end
 
@@ -363,13 +384,17 @@ end
 
 -- ================================================================ 點擊區域與觸控
 
--- 登記一個可以點的區域（絕對座標）。id 給你自己認；fn 是點到時呼叫的函式（選用，收到這個區域的表）；z 大的在上面。畫的函式（button、row…）會自己登記。
+-- 登記一個可以點的區域（絕對座標）。id 說明「按了會做什麼」；fn 是點到時呼叫的函式（選用，收到這個區域的表）；z 大的在上面。畫的函式（button、row…）會自己登記（id 預設是上面的字）。
 function U:hotspot(x, y, w, h, id, fn, z)
-  self.hot[#self.hot + 1] = { x = x, y = y, w = w, h = h, id = id, fn = fn, z = z }
+  self.hot[#self.hot + 1] = { x = x, y = y, w = w, h = h, id = id, fn = fn, z = z, view = self.view }
 end
 
-function U:clear_hotspots()
+-- 開始排新的一張畫面。view（字串，選用）是「這是哪一頁、在問什麼」：同一個位置、同樣字的按鈕換了意思（下一題的「允許」、下一頁的「返回」）就要給不同的 view；
+-- 同一頁重畫（打字、翻頁、開關變了）給同一個，連續快按才不會被當成按在舊畫面上。
+-- 畫好的頁留著重用的 app，把那一頁的清單直接放回 ui.hot（每一項和 ui:hotspot 登記的一樣，可以有自己的欄位）。
+function U:clear_hotspots(view)
   self.hot = {}
+  self.view = view
 end
 
 -- 點到哪一個區域（重疊時 z 大的、同 z 取後登記的）；沒有回 nil
@@ -377,11 +402,36 @@ function U:hit(x, y)
   return nav.hit(self.hot, x, y)
 end
 
+-- 這一下按到的是哪一個區域。電子紙要半秒才換好畫面，所以問的是「手指按下的時候，已經完整刷在面板上的那張畫面，這一點是什麼」（同 view、同 id 就是同一個東西），再把它現在的那一份回傳：
+--   同一顆按鈕連按幾下都算；它在新畫面上換了位置，照樣是它；新畫面上已經沒有它（下一題、下一頁），這一下不算，不會落到人還沒看到的東西上。
+-- 判斷用的是「看到的是哪一張」，不是過了多久。回傳 區域, x, y（換了位置就換算成在新位置上的那一點）；沒有回 nil。沒有這項資料的環境（Hub 上的 app）和 ui:hit 一樣。只在觸控的回呼裡有意義。
+function U:pressed(x, y)
+  local r, seen = self:hit(x, y), weave._seen and weave._seen()   -- 沒有這項資料（Hub 上的 app、不是觸控任務）就是照舊不判斷；_seen 在本檔案載入時裝上，值依正在跑的那個 task 而定
+  if not seen or not self.shown[1] then return r, x, y end
+  local was
+  for _, p in ipairs(self.shown) do
+    if p.mark - seen <= 0 then was = p end
+  end
+  if not was and not self.forgot then was = self.shown[1] end     -- 比第一張還早：系統開啟 app 時先放上的「上次的樣子」（別的 app 的畫面，系統已經擋掉）
+  was = was and nav.hit(was.hot, x, y)
+  if not was then
+    if r then weave.log(string.format("按的時候那裡還沒有東西，不算：%d,%d", x, y)) end
+    return nil
+  end
+  if r and r.id == was.id and r.view == was.view then return r, x, y end
+  local now, more
+  for _, h in ipairs(self.hot) do
+    if h.id == was.id and h.view == was.view then now, more = h, now end
+  end
+  if now and not more then return now, x - was.x + now.x, y - was.y + now.y end
+  weave.log(string.format("按的那一個已經不在畫面上，不算：%d,%d", x, y))
+end
+
 -- 一次輕點：找到區域就呼叫它的 fn(區域, x, y)（pcall：一個動作出錯不會讓整個回呼死掉；大塊的區域，例如鍵盤，要知道點在哪裡），回傳那個區域；沒有回 nil
 function U:tap(x, y)
-  local r = self:hit(x, y)
+  local r, px, py = self:pressed(x, y)
   if r and r.fn then
-    local ok, err = pcall(r.fn, r, x, y)
+    local ok, err = pcall(r.fn, r, px, py)
     if not ok then weave.log("點擊處理出錯：" .. tostring(err)) end
   end
   return r
@@ -412,10 +462,10 @@ function U:on_touch(touch, handlers)
       local d = down
       down = nil
       if d and handlers.long and not d.moved and weave.now() - d.at >= long_s then
-        handlers.long(self:hit(d.x, d.y), d.x, d.y)
+        handlers.long(self:pressed(d.x, d.y), d.x, d.y)
       end
     elseif t.kind == "tap" then
-      if handlers.tap then handlers.tap(self:hit(t.x, t.y), t.x, t.y) else self:tap(t.x, t.y) end
+      if handlers.tap then handlers.tap(self:pressed(t.x, t.y), t.x, t.y) else self:tap(t.x, t.y) end
     end
   end)
 end
@@ -475,8 +525,8 @@ function U:segmented_h(labels, w)
   return seg_fits(self, labels, w) and SEG_H or #labels * 48
 end
 
--- 分段按鈕（選一個）：labels 是選項的字，sel 是目前選的編號（1 起）；pick(i) 在點下去時呼叫。每個選項平分寬度；字放不下就改成直排。回傳用掉的高度。
-function U:segmented(x, y, w, labels, sel, pick)
+-- 分段按鈕（選一個）：labels 是選項的字，sel 是目前選的編號（1 起）；pick(i) 在點下去時呼叫。每個選項平分寬度；字放不下就改成直排。name（選用）是這一組選項的名字，區域的 id 是「name#編號」。回傳用掉的高度。
+function U:segmented(x, y, w, labels, sel, pick, name)
   local n, body = #labels, self.body
   if seg_fits(self, labels, w) then
     local cell = w // n
@@ -492,7 +542,7 @@ function U:segmented(x, y, w, labels, sel, pick)
         self:text(cx + cw // 2, ty, l, body, { center = true })
       end
       if i > 1 then self:rect(cx, y + 2, 1, SEG_H - 4, { filled = true }) end
-      self:hotspot(cx, y, cw, SEG_H, i, function() pick(i) end)
+      self:hotspot(cx, y, cw, SEG_H, (name or "") .. "#" .. i, function() pick(i) end)
     end
     return SEG_H
   end
@@ -507,7 +557,7 @@ function U:segmented(x, y, w, labels, sel, pick)
     else
       self:text(x + 16, ry + (rh - self:text_h(l, px)) // 2, l, px, { max_width = w - 32 })
     end
-    self:hotspot(x, ry, w, rh, i, function() pick(i) end)
+    self:hotspot(x, ry, w, rh, (name or "") .. "#" .. i, function() pick(i) end)
   end
   return #labels * 48
 end
@@ -521,7 +571,7 @@ end
 -- 選一個：標題（內文字級）在上、分段按鈕在下。回傳用掉的高度（標題＋按鈕＋16 的間隔）。
 function U:choice(x, y, w, label, labels, sel, pick)
   local by = draw_label(self, x, y, w, label)
-  return by - y + self:segmented(x, by, w, labels, sel, pick) + 16
+  return by - y + self:segmented(x, by, w, labels, sel, pick, label) + 16
 end
 
 function U:choice_h(labels, w)
@@ -532,7 +582,7 @@ end
 function U:toggle(x, y, w, label, on, pick)
   local px = self:body_px(label, w - 170)
   self:text(x, y + 8 + (SEG_H - self:text_h(label, px, w - 170)) // 2, label, px, { max_width = w - 170 })
-  self:segmented(x + w - 160, y + 8, 160, { "開", "關" }, on and 1 or 2, function(i) pick(i == 1) end)
+  self:segmented(x + w - 160, y + 8, 160, { "開", "關" }, on and 1 or 2, function(i) pick(i == 1) end, label)
   return 68
 end
 
@@ -545,8 +595,8 @@ function U:stepper(x, y, w, label, value, unit, lo, hi, step, pick)
   self:text(x + w - bw // 2, by + 6, "＋", 28, { center = true })
   local str = tostring(value) .. ((unit and unit ~= "") and (" " .. unit) or "")
   self:text(x + w // 2, by + 10, str, 28, { center = true })
-  if value > lo then self:hotspot(x, by, bw, SEG_H, "minus", function() pick(math.max(lo, value - step)) end) end
-  if value < hi then self:hotspot(x + w - bw, by, bw, SEG_H, "plus", function() pick(math.min(hi, value + step)) end) end
+  if value > lo then self:hotspot(x, by, bw, SEG_H, label .. "#minus", function() pick(math.max(lo, value - step)) end) end
+  if value < hi then self:hotspot(x + w - bw, by, bw, SEG_H, label .. "#plus", function() pick(math.min(hi, value + step)) end) end
   return by - y + SEG_H + 16
 end
 
