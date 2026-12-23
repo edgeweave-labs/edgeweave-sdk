@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# One run per branch: a new push on the same pull request cancels the older
+# run instead of testing it twice.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   outsider:
     timeout-minutes: 30
