@@ -42,6 +42,7 @@ static const sys_item k_sys[EW_SYSSET_COUNT] = {
     {"notify", "要我決定的", 2, 0, {"震動", "不震"}},
     {"update", "更新方式", 2, EW_UPDATE_AUTO, {"自動", "先問我"}},   /* 選項編號＝EW_UPDATE_*；行為在 ew_update.c（ew_system_ota_ask） */
     {"lockshow", "鎖定畫面", EW_LOCKSHOW_MODES, EW_LOCKSHOW_CLOCK, {"時鐘", "省電"}},   /* 選項編號＝EW_LOCKSHOW_*；行為在 lockscreen.c（時鐘區塊）與 power_policy.c（待機睡眠計時） */
+    {"quick", "換頁反應", EW_QUICK_MODES, EW_QUICK_ON, {"快", "原本"}},   /* 選項編號＝EW_QUICK_*；行為在 node_core（node_set_quick_start）與板子的面板層（node_present.late_end） */
 };
 static const unsigned k_ghost_scale_pct[3] = {200u, 100u, 50u};   /* 殘影清除 少／平衡／多：殘影債門檻（板子宣告的 ghost_low、ghost_hard）的比例；少＝門檻放寬一倍、少洗，多＝減半、多洗 */
 static const unsigned k_standby_min[3] = {1u, 3u, 10u};
@@ -295,6 +296,7 @@ static void apply_sys(ew_system *s)
     ew_keyroute_set_map(&s->kr, &km);
     ew_unlock(s);
     node_set_ghost_scale(s->node, k_ghost_scale_pct[s->sysset[EW_SYSSET_AFTERIMAGE] % 3u]);
+    node_set_quick_start(s->node, s->sysset[EW_SYSSET_QUICK] == EW_QUICK_ON);
 }
 
 /* 存一組系統設定（還沒有套用的）：0＝存好了 */

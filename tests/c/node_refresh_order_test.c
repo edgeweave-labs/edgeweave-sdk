@@ -9,6 +9,7 @@
  *   full                    present_full of the framebuffer (what the hold of a sleeping screen does)
  *   cycle                   node_run_cycle (the hub is unreachable: after a few of them the offline marker is drawn)
  *   nowait <0|1>            node_present_nowait
+ *   quick <0|1>             node_set_quick_start
  *   busy <n>                the panel answers "still moving" to the next n questions that do not wait
  *   due | finish | flush    node_present_due_now | node_present_finish | node_persist_flush
  *   fail <n>                the next n presents fail
@@ -97,8 +98,8 @@ static int p_present(void *c, const uint8_t *fb, int w, int h, const node_presen
 
     (void)c; (void)fb; (void)w; (void)h;
     memcpy(AT_PRESENT, STORE, sizeof(STORE));
-    printf("{\"event\":\"present\",\"partial\":%d,\"rect\":[%d,%d,%d,%d],\"nowait\":%d,\"overlap\":%d,\"mark\":%d", info->partial, info->rect.x, info->rect.y, info->rect.w, info->rect.h, info->nowait,
-           open_nowait, mark != NULL && mark->data[0] == 1u);
+    printf("{\"event\":\"present\",\"partial\":%d,\"rect\":[%d,%d,%d,%d],\"nowait\":%d,\"late_end\":%d,\"overlap\":%d,\"mark\":%d", info->partial, info->rect.x, info->rect.y, info->rect.w, info->rect.h, info->nowait,
+           info->late_end, open_nowait, mark != NULL && mark->data[0] == 1u);
     say_state();
     say_end();
     if (fail_present > 0) { --fail_present; return -1; }
@@ -193,6 +194,8 @@ int main(void)
             rc = node_run_cycle(&N);
         } else if (strncmp(line, "nowait ", 7) == 0) {
             node_present_nowait(&N, atoi(line + 7));
+        } else if (strncmp(line, "quick ", 6) == 0) {
+            node_set_quick_start(&N, atoi(line + 6));
         } else if (strncmp(line, "busy ", 5) == 0) {
             busy = atoi(line + 5);
         } else if (strcmp(line, "due") == 0) {

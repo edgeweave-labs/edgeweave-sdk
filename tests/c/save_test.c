@@ -127,6 +127,7 @@ int ew_usb_calling(const ew_system *s) { (void)s; return 0; }
 int ew_usb_hides(const ew_system *s, const ew_app_def *owner) { (void)s; (void)owner; return 0; }
 #endif
 void node_set_ghost_scale(node *n, unsigned pct) { (void)n; (void)pct; }
+void node_set_quick_start(node *n, int on) { (void)n; (void)on; }
 int rt_deliver(rt *r, const uint8_t *msg, size_t n) { (void)r; (void)msg; (void)n; return 0; }
 size_t ew_result_error(ew_system *s, const char *error)
 {

@@ -210,6 +210,51 @@ class PresentsThatNobodyWaitsFor(Base):
         self.assertEqual((done["ledger"], done["base"]), before)
 
 
+class TheOldOrderIsStillThere(unittest.TestCase):
+    """node_set_quick_start(0), what a device setting turns off: the accounting comes before the panel again, and the board is told to leave the end of a refresh to the next picture."""
+
+    def pair(self):
+        nodes = [Node(self), Node(self)]
+        for n in nodes:
+            self.addCleanup(n.close)
+        nodes[1].raw("quick 0")
+        return nodes
+
+    def test_the_accounting_is_done_when_the_panel_is_told(self):
+        quick, old = self.pair()
+        for n in (quick, old):
+            n.raw("show " + cbor.dumps({"scene": scene((10, 10, 30, 20))}).hex())
+        line = "show " + cbor.dumps({"scene": scene((10, 10, 30, 24))}).hex()
+        (a,), done_a = quick.raw(line)
+        (b,), done_b = old.raw(line)
+        self.assertEqual((a["late_end"], b["late_end"]), (0, 1))
+        self.assertEqual(b["ledger"], ledger_after(a["ledger"], a), "already counted when the panel is told")
+        self.assertEqual(a["base"], b["base"], "the old picture is still there")
+        self.assertEqual(b["mark"], 1)
+        self.assertEqual(done_a, done_b)
+
+    def test_it_is_a_matter_of_order_only(self):
+        """The same few hundred steps on both, the switch of one of them thrown now and then: the panel gets the same refreshes, and after every step ledger, picture and result are the same."""
+        rnd = random.Random(521)
+        quick, other = self.pair()
+        seen = {0: 0, 1: 0}
+        for _ in range(400):
+            step = rnd.random()
+            if step < 0.75:
+                rects = [(rnd.randrange(80), rnd.randrange(48), rnd.randrange(1, 60), rnd.randrange(1, 40)) for _ in range(rnd.randrange(1, 4))]
+                line = "show " + cbor.dumps({"scene": scene(*rects), "refresh": rnd.choice(["auto", "auto", "partial", "full"])}).hex()
+            else:
+                line = rnd.choice(["nowait 0", "nowait 1", "busy 2", "due", "finish", "flush", "fail 1", "fail_end 1", "cycle", "cycle"])
+            if rnd.random() < 0.1:
+                other.raw("quick %d" % rnd.randrange(2))
+            (a, done_a), (b, done_b) = quick.raw(line), other.raw(line)
+            self.assertEqual(done_a, done_b, line)
+            self.assertEqual([(e["partial"], e["rect"], e["nowait"], e["fb"]) for e in a], [(e["partial"], e["rect"], e["nowait"], e["fb"]) for e in b], line)
+            for e in b:
+                seen[e["late_end"]] += 1
+        self.assertGreater(min(seen.values()), 20)
+
+
 class ThePowerFailsInTheRefresh(Base):
     def test_the_next_boot_knows_that_the_store_is_behind(self):
         n = self.node

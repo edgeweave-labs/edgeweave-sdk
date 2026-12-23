@@ -153,6 +153,7 @@ typedef struct {
     node_rect rect;                   /* 改變的外框（沒對齊；板子自己依面板的限制放大，例如 E1002 的 x 要 8 的倍數） */
     unsigned ghost;                   /* 這一次刷新之後，全螢幕最大的格子殘影債（整頁＝0；log 用） */
     int fast;                         /* 整頁時：1＝清殘影，板子可以用快速整頁（只有板子宣告 clean_fast 才會是 1）；板子沒有快速整頁就當一般整頁 */
+    int late_end;                     /* 1 = the person turned the quick start off (node_set_quick_start): a panel layer that cleans up as soon as the panel stops leaves that to the next refresh. A layer that has no such step ignores it */
     int nowait;                       /* 1 = the panel may still be moving when the call returns (only for a platform with display_settle): the pixels are taken over, the caller goes on, display_settle says how it ended */
 } node_present;
 
@@ -551,6 +552,7 @@ struct node {
     size_t fb_size;
     int band_rows;                    /* 0 = fb is the whole screen; otherwise fb holds this many rows and the picture goes to the panel in pieces (display_rows) */
     volatile unsigned ghost_scale_pct;    /* node_set_ghost_scale：殘影債門檻的比例（％）；0＝照板子 */
+    volatile int slow_start;              /* node_set_quick_start(0): the accounting before the panel, the end of a refresh with the next one */
     node_ghost ghost;                     /* 殘影債的帳本：刷新層唯一的一份（node_refresh.h）；ghost_ok＝這塊板子有帳本（不是發光螢幕、支援局部、放得下） */
     int ghost_ok;
     node_present_stat lat;                /* 最近一次交給面板的刷新（node_last_present） */
@@ -763,6 +765,10 @@ int node_request_rescue(node *n);
 /* 殘影債門檻的比例（系統設定「殘影清除」：少／平衡／多＝200／100／50）：板子宣告的 ghost_low、ghost_hard 乘上 pct％（node_ghost_limit）；0＝照板子。
  * 這只是 node_refresh_decide 輸入的門檻的縮放（沒有第二份決策）；板子不支援局部刷新時沒有作用。可以從任何 task 呼叫（只是一個整數）。 */
 void node_set_ghost_scale(node *n, unsigned pct);
+/* What is done while a person waits for the panel to start. On (the default): the panel is told first, the ghost accounting comes after it, and the panel layer cleans up as soon as the panel stops. Off: the order
+ * from before that change, accounting first and the clean-up at the start of the next refresh. Which refreshes happen, and what is counted, is the same either way: this is a way back on a device, for a person who
+ * sees something wrong on the panel. Any task may call it (it is one int); it holds from the next refresh on. */
+void node_set_quick_start(node *n, int on);
 /* 目前生效的兩個門檻（已套用比例）：給系統層與測試看；板子沒有帳本時都是 0。 */
 void node_ghost_limits(const node *n, unsigned *low, unsigned *hard);
 /* The panel moves for 0.5 to 1 s per refresh. With nowait on (the system layer, while somebody operates the screen) a local show hands its picture over and returns; a show that is drawn while the panel still moves

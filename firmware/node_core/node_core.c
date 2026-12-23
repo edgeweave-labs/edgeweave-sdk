@@ -3724,6 +3724,13 @@ void node_set_ghost_scale(node *n, unsigned pct)
     }
 }
 
+void node_set_quick_start(node *n, int on)
+{
+    if (n != NULL) {
+        n->slow_start = on == 0;
+    }
+}
+
 static unsigned ghost_max_now(const node *n)
 {
     unsigned all = 0u, touched = 0u;
@@ -3807,6 +3814,7 @@ static void present_with(node *n, const node_refresh_plan *p, int with_marker)
     info.rect = p->rect;
     info.ghost = p->ghost_max;
     info.fast = p->mode == NODE_PRESENT_FULL && p->fast;
+    info.late_end = n->slow_start;
     info.nowait = n->handing && !with_marker && n->plat.display_present_ex != NULL;
     (void)panel_settle(n, 1);                            /* a refresh in flight ends first: how it ended belongs to it, not to this one */
     n->mark_open = n->mark;
@@ -3946,9 +3954,20 @@ static void present_offline_marker(node *n)
     }
 }
 
+/* The accounts of one refresh of present_cycle; the old picture is still in n->base (it is replaced after the refresh). Without an old picture every pixel of the outline counts. */
+static void cycle_account(node *n, const node_refresh_plan *p, int have_old, const node_rect *changed)
+{
+    ghost_account(n, p, have_old ? n->base : NULL, changed);     /* partial: only the changed outline counts, nothing outside it changed */
+    if (have_old && n->offline) {
+        node_rect m = marker_rect(n->cfg.board);
+
+        ghost_account(n, p, NULL, &m);                   /* a new scene that also erases the marker: the change of the marker is not in the picture difference, count it apart */
+    }
+}
+
 /* End of a round (or a local show): decide whether the panel moves and how (rules in node_refresh.h): compare with the picture of the panel that is in RAM (n->base), nothing changed = no
  * refresh. Order: diff and decision, the marker, the refresh, and only when the panel was told: the ghost accounting (it needs the old picture), then the baseline is replaced by the new picture.
- * What a person waits for is the panel starting to move, so nothing that is not needed for that comes before it. Nothing in here reads or writes
+ * What a person waits for is the panel starting to move, so nothing that is not needed for that comes before it. (node_set_quick_start(0) puts the accounting back before the marker.) Nothing in here reads or writes
  * flash except the one-byte marker that is written before the first refresh after a flush (persist_mark); the picture itself reaches the store later (node_persist_flush). */
 static void present_cycle(node *n)
 {
@@ -3960,7 +3979,7 @@ static void present_cycle(node *n)
     /* partial_clean: this round has not refreshed the panel yet (when an early refresh was a partial one it must not be followed by a full one right away), what the panel shows is trusted and
      * the debt of the whole screen reached the low threshold: even without a new scene (or with an unchanged one) take the decision once, so that a full refresh washes the stains. */
     int clean_ok = b->partial_clean && !n->result.presented;
-    int clean_due = 0;
+    int clean_due = 0, slow;
     uint32_t t0, t_diff, t_plan, t_mark, t_shown, t_ghost;
 
     if (!has_picture(n)) {                               /* n->offline is still counted and stored; there is no panel, or no picture, to put the marker on */
@@ -4013,18 +4032,20 @@ static void present_cycle(node *n)
         return;
     }
     t_plan = now(n);
+    slow = n->slow_start;                                /* once: another task may throw the switch in between, and this refresh is counted exactly one time */
+    if (slow) {
+        cycle_account(n, &p, have_old, &in.changed);
+    }
     persist_mark(n);                                     /* from here the store is behind the panel: written before the panel moves, so a power loss in the refresh is found at the next boot */
     t_mark = now(n);
     present_with(n, &p, 0);
     t_shown = now(n);
-    ghost_account(n, &p, have_old ? n->base : NULL, &in.changed);   /* partial: only the changed outline counts, nothing outside it changed; the old picture is still in n->base (it is replaced after the refresh); without an old picture the outline is the marker and every pixel of it counts */
-    if (have_old && n->offline) {
-        node_rect m = marker_rect(b);
-
-        ghost_account(n, &p, NULL, &m);                  /* a new scene that also erases the marker: the change of the marker is not in the picture difference, count it apart */
+    if (!slow) {
+        cycle_account(n, &p, have_old, &in.changed);
     }
     t_ghost = now(n);
     persist_commit(n);                                   /* the picture and the ledger as they are now are the baseline; flash is written later */
+    /* with the quick start off the accounting is in `mark`, and `ghost` is 0 */
     logf_(n, "epd cycle diff=%ums plan=%ums mark=%ums | after the refresh ghost=%ums pack=%ums", (unsigned)(t_diff - t0), (unsigned)(t_plan - t_diff), (unsigned)(t_mark - t_plan),
           (unsigned)(t_ghost - t_shown), (unsigned)(now(n) - t_ghost));
 }
