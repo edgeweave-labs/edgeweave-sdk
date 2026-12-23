@@ -81,11 +81,11 @@ class RuleTests(unittest.TestCase):
 
     def test_a_screen_has_a_size_and_colours_and_its_picture_fits_into_a_message(self):
         self.assertEqual(self.codes(screen()), [])
-        self.assertEqual(self.codes(screen(width=1000, height=1000)), [])
+        self.assertEqual(self.codes(screen(width=1280, height=800)), [])
         at = "capability[0].spec."
         for spec, want in ((dict(width=0), [(at + "width", "min")]), (dict(height=-1), [(at + "height", "min")]), (dict(width=5000, height=1), [(at + "width", "max")]),
                            (dict(palette=[]), [(at + "palette", "min_items")]), (dict(palette=["white"] * 257), [(at + "palette", "max_items")]),
-                           (dict(width=1001, height=1000), [(at + "pixels", "max")])):
+                           (dict(width=1041, height=1000), [(at + "pixels", "max")])):
             with self.subTest(str(spec)[:60]):
                 self.assertEqual(self.codes(screen(**spec)), want)
 

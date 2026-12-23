@@ -372,12 +372,13 @@ permission = "control"
   clean_fast   = "bool?"        # 電子紙：true＝因為殘影債（搭便車、格子債太高、partial_clean）而整頁的那幾次，平台可以用快速整頁（SSD1677 的 FULL_FAST）；省略或 false＝照舊
   emissive     = "bool?"        # true＝螢幕自己發光（LCD／OLED，白底很刺眼）；省略或 false＝反射式（電子紙）。只是事實宣告，配色由 app 選
 
-  # The least and the most of a field (for a list: of its entries); pixels = width × height. A snapshot is one message of one byte per pixel, and a message holds 1 MiB (link/session.py).
+  # The least and the most of a field (for a list: of its entries); pixels = width × height. A snapshot is one message of one byte per pixel, and a message holds 1 MiB (link/session.py): 1280 × 800 fits, and
+  # 8 KB are left for the names of 256 colours and the rest of the answer.
   # Whoever reads a declaration asks these too (contract/types.py Checker.limits): the board profile check, and the Hub for the screens of a device that connects.
   [capability."display.scene".limits]
   width   = [1, 4096]
   height  = [1, 4096]
-  pixels  = [1, 1000000]
+  pixels  = [1, 1040000]
   palette = [1, 256]            # a pixel is an index of one byte
 
   [capability."display.scene".methods.show]
