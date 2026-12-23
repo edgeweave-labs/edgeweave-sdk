@@ -10,8 +10,7 @@
 --   ui:flush()                                   -- 交給螢幕；點擊區域（hotspot）留著，之後 ui:tap(x, y) 找得到
 local weave = ...
 local nav = weave.nav
-weave._seen = function() return weave._seen_now end   -- 現在跑的這件觸控任務按下時看到的畫面編號（weave.lua 的 step 在任務跑的時候放上 _seen_now）：ui:pressed 用
-weave._seen = function() return weave._seen_now end   -- 現在跑的這件觸控任務按下時看到的畫面編號（weave.lua 的 step 在任務跑的時候放上 _seen_now）：ui:pressed 用
+weave._seen = function() return weave._seen_now end   -- 現在跑的這件觸控任務按下時看到的畫面編號（weave.lua 的 step 在任務跑的時候依它自己的 task 把 _seen_now 放上）：ui:pressed 用
 local U = {}
 U.__index = U
 
@@ -407,7 +406,7 @@ end
 --   同一顆按鈕連按幾下都算；它在新畫面上換了位置，照樣是它；新畫面上已經沒有它（下一題、下一頁），這一下不算，不會落到人還沒看到的東西上。
 -- 判斷用的是「看到的是哪一張」，不是過了多久。回傳 區域, x, y（換了位置就換算成在新位置上的那一點）；沒有回 nil。沒有這項資料的環境（Hub 上的 app）和 ui:hit 一樣。只在觸控的回呼裡有意義。
 function U:pressed(x, y)
-  local r, seen = self:hit(x, y), weave._seen and weave._seen()   -- _seen 在第一筆帶 seen 的觸控才由 weave.lua 裝上；還沒裝就是沒有這項資料，照舊不判斷
+  local r, seen = self:hit(x, y), weave._seen and weave._seen()   -- 沒有這項資料（Hub 上的 app、不是觸控任務）就是照舊不判斷；_seen 在本檔案載入時裝上，值依正在跑的那個 task 而定
   if not seen or not self.shown[1] then return r, x, y end
   local was
   for _, p in ipairs(self.shown) do

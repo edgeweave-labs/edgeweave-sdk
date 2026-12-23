@@ -606,7 +606,11 @@ static void reply_result(ew_system *s, int64_t id, size_t rlen)
     size_t n = ew_msg_reply(s->msgbuf, EW_MSG_MAX, id, s->outbuf, rlen, NULL);
 
     if (s->reply_mark != 0u) {
-        n = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "mark", s->reply_mark);
+        size_t with_mark = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "mark", s->reply_mark);
+
+        if (with_mark != 0u) {
+            n = with_mark;
+        }   /* 放不下就照常送、不帶 mark（ui 不記這一張）：絕不能因為加一欄而把整筆回覆丟掉 */
         s->reply_mark = 0u;
     }
     send_msg(s, n);
@@ -872,7 +876,11 @@ static void deliver(ew_system *s, const ew_cap *cap, const char *name, const uin
             size_t n = ew_msg_data(s->msgbuf, EW_MSG_MAX, sb->handle, name, cbor, len);
 
             if (seen != NULL) {
-                n = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "seen", *seen);
+                size_t with_seen = ew_msg_add_uint(s->msgbuf, n, EW_MSG_MAX, "seen", *seen);
+
+                if (with_seen != 0u) {
+                    n = with_seen;
+                }   /* 放不下就照常送、不帶 seen（退回照舊不判斷）：絕不能因為加一欄而把整筆觸控丟掉 */
             }
             send_msg(s, n);
         }
