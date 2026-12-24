@@ -37,11 +37,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: recursive
-      # The checkout belongs to another user in this container, and git
-      # refuses to work in such a folder; register this folder so the tests
-      # that read git can run. Only this folder: nothing else on the machine.
-      - name: Let git work in the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # The checkout may belong to another user in this container, and git
+      # refuses to work in such folders. Trust only this checkout: the top
+      # folder first, then every submodule inside it, one by one. `foreach`
+      # only reads the top repository, so it runs before the nested folders
+      # are trusted; a bare `*` would trust the whole machine instead.
+      - name: Let git trust only this checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule foreach --recursive 'git config --global --add safe.directory "$toplevel/$path"'
       # The same file the README tells a newcomer to run: one install list.
       - name: Install what the README lists
         run: ./tools/outsider-deps.sh
