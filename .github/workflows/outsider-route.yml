@@ -33,6 +33,10 @@ jobs:
     container:
       image: docker.io/library/${{ matrix.image }}
     steps:
+      # Plain debian:13 and ubuntu:24.04 images ship without git, and the
+      # checkout below cannot fetch submodules without it. Install it first.
+      - name: git so the checkout can fetch
+        run: apt-get update && apt-get install -y git ca-certificates
       # actions/checkout v4 (2026-09-03).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
